@@ -3,13 +3,7 @@ import { attachSoftwareVideo } from '../softwareVideo.mjs';
 
 let playerModule;
 const loadPlayer = async () => {
-  if (!playerModule) {
-    playerModule = import(/* @vite-ignore */ new URL('software/avplayer/avplayer.js', document.baseURI).href)
-      .catch(error => {
-        playerModule = null;
-        throw error;
-      });
-  }
+  playerModule ||= import(/* @vite-ignore */ new URL('software/avplayer/avplayer.js', document.baseURI).href);
   return (await playerModule).default;
 };
 

@@ -45,6 +45,21 @@ test('public fallback rejects expired, private, unsupported or failed responses'
     { code: 'PUBLIC_ACCESS_LIMITED', upstreamCode: 'public_fallback_unavailable' });
 });
 
+test('public fallback accepts opaque protected episode ids (v1_*)', async () => {
+  const f = fixture({ base_resp: { StatusCode: 0 }, main_url: media, url_expire: Math.floor(Date.now() / 1000) + 60 });
+  const result = await f.native.fetchPublicFallbackPlayUrl('v1_jzyM9Wbf_ff2FF-R3yC', AbortSignal.timeout(5000));
+  assert.equal(result.url, media);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].data, { item_id: 'v1_jzyM9Wbf_ff2FF-R3yC' });
+});
+
+test('public fallback refuses malformed episode ids before any request', async () => {
+  const f = fixture({ base_resp: { StatusCode: 0 }, main_url: media, url_expire: Math.floor(Date.now() / 1000) + 60 });
+  assert.equal(await f.native.fetchPublicFallbackPlayUrl('v1_bad id', AbortSignal.timeout(5000)), null);
+  assert.equal(await f.native.fetchPublicFallbackPlayUrl('../etc/passwd', AbortSignal.timeout(5000)), null);
+  assert.equal(f.calls.length, 0);
+});
+
 test('a restricted public episode stops before the player-page fallback hides the reason', async () => {
   const f = fixture({ error: 'public_fallback_unavailable' }, 403);
   let failure;

@@ -18,11 +18,9 @@ function load(axios, { realDevice = false, getPlaybackDevice, registerPlaybackDe
       if (name === 'node:crypto') return crypto;
       if (name === './sm3') return require('../src/native/sm3');
       if (name === './download-quality') return require('../src/native/download-quality');
-      if (name === './source-policy') return require('../src/native/source-policy');
       if (name === './request-signal') return require('../src/native/request-signal');
       if (name === './playback-v5') return require('../src/native/playback-v5');
       if (name === './playback-signature') return require('../src/native/playback-signature');
-      if (name === './sdk-playback') return { resolveSdkPlayback: async () => null };
       if (name === './playback-device') return getPlaybackDevice || registerPlaybackDevice ? {
         getPlaybackDevice: getPlaybackDevice || (async () => ({ device_id: '1000000000000001', iid: '1000000000000002', cdid: 'fixture' })),
         registerPlaybackDevice: registerPlaybackDevice || (async () => ({ device_id: '1000000000000001', iid: '1000000000000002', cdid: 'fixture' })),
@@ -109,37 +107,33 @@ function row(definition, width, height, suffix) {
     data: { [id]: { video_model: { video_list: rows, fallback_api: 'https://vod.snssdk.com/must-not-fetch' } } } }) });
   const plain = { ...row('1080p', 1080, 1920, 'inline'), encrypt_info: { encrypt: false } };
   const identities = [{ device_id: '11', iid: '12', cdid: 'fixture' }, { device_id: '21', iid: '22', cdid: 'fixture' }];
-  let recoverCalls = 0, recoveryRegistrations = 0;
+  let recoverCalls = 0, renewals = 0, recoveryRegistrations = 0;
   const recovery = load(async config => {
     recoverCalls++;
-    const url = new URL(config.url);
-    if (url.pathname === '/novel/player/multi_video_model/preload/v1'
-        || url.pathname === '/novel/player/multi_video_model/player/v1'
-        || url.pathname === '/reading/bookapi/video_tab/multi_video_model/v1/') {
-      return { status: 200, headers: {}, data: '' };
-    }
+    if (new URL(config.url).searchParams.get('device_id') === '11') return { status: 200, headers: {}, data: '' };
     return inlineResponse([plain]);
-  }, { getPlaybackDevice: async () => {
+  }, { registerPlaybackDevice: async () => {
     recoveryRegistrations++;
-    return identities[0];
+    if (recoveryRegistrations > 1) renewals++;
+    return identities[recoveryRegistrations - 1];
   } });
-  assert.equal((await recovery.fetchAppPlayUrl(vid)).url, plain.main_url, 'empty current routes recover through the official single-episode model');
-  assert.equal(recoverCalls, 10, 'bounded current-route probes and the recovery model');
-  assert.equal(recoveryRegistrations, 2, 'one empty round rotates the identity once before recovery');
+  assert.equal((await recovery.fetchAppPlayUrl(vid)).url, plain.main_url, 'empty model response renews the device and recovers');
+  assert.equal(recoverCalls, 4);
+  assert.equal(renewals, 1);
   for (const status of [200, 403, 404]) {
     let calls = 0, registrations = 0;
     const unavailable = load(async () => { calls++; return { status, headers: {}, data: '' }; },
-      { getPlaybackDevice: async () => ({
+      { registerPlaybackDevice: async () => ({
         device_id: String(100 + ++registrations), iid: String(200 + registrations), cdid: 'fixture',
       }) });
     await assert.rejects(unavailable.fetchAppPlayUrl(vid), error => status === 200 ? error.code === 'EMPTY_RESPONSE' : error.status === status);
-    assert.equal(calls, status === 200 ? 15 : 1, 'the V8 circuit-break probe remains bounded; HTTP rejection must not retry');
-    assert.equal(registrations, status === 200 ? 2 : 1);
+    assert.equal(calls, status === 200 ? 12 : 1, 'three bounded anonymous rounds; HTTP rejection must not retry');
+    assert.equal(registrations, status === 200 ? 6 : 1);
   }
   let cooldownCalls = 0;
   await assert.rejects(load(async () => { cooldownCalls++; return { status: 200, headers: {}, data: '' }; },
     { getPlaybackDevice: async () => identities[0] }).fetchAppPlayUrl(vid), error => error.code === 'EMPTY_RESPONSE');
-  assert.equal(cooldownCalls, 15, 'empty responses use one bounded V8 circuit-break probe');
+  assert.equal(cooldownCalls, 12, 'empty responses permit three bounded anonymous rounds');
   let clock = Date.now(), slowCalls = 0;
   const slowRegistration = load(async config => {
     slowCalls++;
@@ -151,24 +145,12 @@ function row(definition, width, height, suffix) {
   const routes = [];
   const alternate = load(async config => {
     routes.push([config.method, new URL(config.url).pathname]);
-    if (['/novel/player/multi_video_model/preload/v1',
-      '/novel/player/multi_video_model/player/v1',
-      '/reading/bookapi/video_tab/multi_video_model/v1/'].includes(new URL(config.url).pathname)) {
-      return { status: 200, headers: {}, data: '' };
-    }
+    if (new URL(config.url).pathname === '/novel/player/multi_video_model/player/v1') return { status: 200, headers: {}, data: '' };
     return inlineResponse([plain]);
   }, { getPlaybackDevice: async () => identities[0] });
   assert.equal((await alternate.fetchAppPlayUrl(vid)).url, plain.main_url);
-  assert.deepEqual(routes, [['POST', '/novel/player/multi_video_model/preload/v1'],
-    ['POST', '/novel/player/multi_video_model/preload/v1'],
-    ['POST', '/novel/player/multi_video_model/preload/v1'],
-    ['GET', '/reading/bookapi/video_tab/multi_video_model/v1/'],
-    ['GET', '/reading/bookapi/video_tab/multi_video_model/v1/'],
-    ['POST', '/novel/player/multi_video_model/player/v1'],
-    ['POST', '/novel/player/multi_video_model/player/v1'],
-    ['POST', '/novel/player/multi_video_model/player/v1'],
-    ['POST', '/novel/player/multi_video_model/player/v1'],
-    ['POST', '/novel/player/video_model/v1/']]);
+  assert.deepEqual(routes, [['POST', '/novel/player/multi_video_model/player/v1'],
+    ['POST', '/novel/player/multi_video_model/player/v1'], ['GET', '/reading/bookapi/video_tab/multi_video_model/v1/']]);
   let inlineCalls = 0;
   const direct = load(async config => {
     inlineCalls++;
@@ -183,14 +165,14 @@ function row(definition, width, height, suffix) {
   assert.equal(inlineCalls, 1, 'inline model must not fetch the obsolete fallback endpoint');
   assert.equal((await direct.fetchAppPlayUrl(vid, { quality: '1080p' })).width, 1080);
 
-  let registrations = 1;
+  let registrations = 0;
   const oneUseDevice = load(async config => inlineResponse([plain]), {
-    getPlaybackDevice: async () => identities[0],
-    registerPlaybackDevice: async () => assert.fail('playback must not replace a valid cached device'),
+    getPlaybackDevice: async () => assert.fail('playback model must not reuse the cached device'),
+    registerPlaybackDevice: async () => ({ device_id: String(++registrations), iid: '2', cdid: 'fixture' }),
   });
   await oneUseDevice.fetchAppPlayUrl(vid);
   await oneUseDevice.fetchAppPlayUrl(vid);
-  assert.equal(registrations, 1, 'playback requests reuse the same device identity');
+  assert.equal(registrations, 2, 'each model request registers a device because the upstream may allow one request per identity');
 
   // Encode a synthetic Spade key, so the real decoder is exercised without captured credentials.
   const keyHex = '0123456789abcdef0123456789abcdef';
@@ -229,7 +211,7 @@ function row(definition, width, height, suffix) {
     return inlineResponse([plain]);
   }, { realDevice: true });
   const simultaneous = await Promise.all([registered.fetchAppPlayUrl(vid), registered.fetchAppPlayUrl(vid)]);
-  assert.equal(registrations, 1, 'concurrent playback uses one shared device identity');
+  assert.equal(registrations, 2, 'each model request uses a separately registered device');
   assert.equal(modelCalls, 2);
   assert.ok(simultaneous.every(result => result.url === plain.main_url));
   assert.doesNotMatch(JSON.stringify(simultaneous), /synthetic-unused-token/);

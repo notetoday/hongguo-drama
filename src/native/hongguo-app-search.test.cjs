@@ -63,36 +63,21 @@ test('App search parses titles, ids, covers and cursors', () => {
   assert.deepEqual(result.cursor, { search_id: 'sid-1', passback: 'pb-1', next_offset: 20 });
 });
 
-test('HEIC covers become a placeholder instead of a broken image', () => {
+test('unresolvable HEIC covers become a placeholder instead of a broken image', () => {
   const result = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data: [
     { search_high_light: { title: { text: 'HEIC 剧' } }, video_data: [{ series_id: '456', cover: 'https://img.example/a.heic?x=1' }] },
   ] }] });
   assert.equal(result.results[0].cover, '');
 });
 
-test('creator collections map their album identity and episode count', () => {
+test('signed HEIC novel covers fall back to the public JPEG variant', () => {
   const result = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data: [
-    { search_high_light: { title: { text: '创作者合集' } },
-      video_data: [{ series_id: '7676321126145854488', title: '创作者合集', content_type: 1003, episode_cnt: 0, duration: 0,
-        album_info: { album_id_str: '7676321126145854488', title: '创作者合集', episode_cnt: 20 } }] },
-    { search_high_light: { title: { text: '正常短剧' } },
-      video_data: [{ series_id: '7670427740574600216', title: '正常短剧', content_type: 1004, episode_cnt: 71 }] },
+    { search_high_light: { title: { text: 'HEIC 剧' } }, video_data: [{
+      series_id: '789',
+      cover: 'https://p3-reading-sign.fqnovelpic.com/novel-pic/abc123~tplv-81nmtwyey9-superreso-aifit:600:0.heic?lk3s=a&x-expires=1&x-signature=b',
+    }] },
   ] }] });
-  assert.deepEqual(result.results.map(item => [item.series_title, item.series_id, item.content_type, item.episode_count]), [
-    ['创作者合集', '7676321126145854488', '1003', 20],
-    ['正常短剧', '7670427740574600216', '1004', 71],
-  ]);
-});
-
-test('short-drama results remain visible while episode count is not filled yet', () => {
-  const result = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data: [
-    { search_high_light: { title: { text: '刚上线的新剧' } },
-      video_data: [{ series_id: '7670427740574600217', title: '刚上线的新剧', content_type: 1004, episode_cnt: 0 }] },
-  ] }] });
-  assert.equal(result.results.length, 1);
-  assert.equal(result.results[0].series_id, '7670427740574600217');
-  assert.equal(result.results[0].content_type, '1004');
-  assert.equal(result.results[0].episode_count, 0);
+  assert.equal(result.results[0].cover, 'https://p3-novel.byteimg.com/novel-pic/abc123~tplv-shrink:640:0.image');
 });
 
 test('the signed request uses branch-0 search headers and carries the keyword', async () => {

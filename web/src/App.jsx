@@ -1,0 +1,2673 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+const CATEGORIES = [
+  { id: 'real-drama', label: '推荐' },
+  { id: 'hot-drama', label: '热播' },
+  { id: 'comic-drama', label: '漫剧' },
+  { id: 'ai-drama', label: 'AI剧' },
+];
+
+function detectDirectPlayback() {
+  try {
+    const video = document.createElement('video');
+    const hvc1 = video.canPlayType('video/mp4; codecs="hvc1"');
+    const hev1 = video.canPlayType('video/mp4; codecs="hev1"');
+    if (hvc1 === 'probably' || hev1 === 'probably') return true;
+    const ua = navigator.userAgent || '';
+    const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|Edg|Android/i.test(ua);
+    return isSafari && (hvc1 === 'maybe' || hev1 === 'maybe');
+  } catch {
+    return false;
+  }
+}
+
+let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
+// 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
+let hasStartedPlayback = false;
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    ...options,
+  });
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('服务返回了无法解析的数据');
+  }
+  if (!response.ok && !(response.status === 202 && data?.success)) {
+    throw new Error(data?.error || `请求失败（HTTP ${response.status}）`);
+  }
+  return data;
+}
+
+const Icon = ({ children, size = 26, fill = 'currentColor', className = '', viewBox = '0 0 24 24' }) => (
+  <svg className={className} width={size} height={size} viewBox={viewBox} fill={fill} aria-hidden="true">
+    {children}
+  </svg>
+);
+
+const HeartIcon = ({ filled }) => (
+  <Icon fill={filled ? '#fe2c55' : 'currentColor'}>
+    <path d="M12 21s-7.2-4.35-9.33-9.02C1.1 8.4 3.03 4.8 6.5 4.8c2 0 3.36 1.05 4.5 2.55C12.14 5.85 13.5 4.8 15.5 4.8c3.47 0 5.4 3.6 3.83 7.18C19.2 16.65 12 21 12 21z" />
+  </Icon>
+);
+
+const CommentIcon = () => (
+  <Icon>
+    <path d="M12 3C6.9 3 3 6.36 3 10.5c0 2.27 1.2 4.3 3.1 5.66L5.4 20.4a.6.6 0 0 0 .9.66l4.2-2.3c.48.05.98.08 1.5.08 5.1 0 9-3.36 9-7.5S17.1 3 12 3z" />
+  </Icon>
+);
+
+const ShareIcon = () => (
+  <Icon>
+    <path d="M14 3.5 21 9l-7 5.5v-3.2C9.7 11.3 6.4 12.7 4 16c.4-4.6 3.4-7.6 10-8.1V3.5z" />
+  </Icon>
+);
+
+const SeriesIcon = () => (
+  <Icon>
+    <path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
+  </Icon>
+);
+
+const SearchIcon = ({ size = 22 }) => (
+  <Icon size={size}>
+    <path d="M10.5 3a7.5 7.5 0 0 1 5.98 12.02l4.25 4.25-1.42 1.42-4.25-4.25A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z" />
+  </Icon>
+);
+
+const PlayIcon = ({ size = 78 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="rgba(255,255,255,0.92)" aria-hidden="true">
+    <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.8-6.86a1 1 0 0 0 0-1.7L9.52 4.3A1 1 0 0 0 8 5.14z" />
+  </svg>
+);
+
+const SpeakerIcon = ({ size = 22 }) => (
+  <Icon size={size} fill="currentColor">
+    <path d="M4 9v6h3.6L13 19V5L7.6 9H4zm11.5-1.6a6 6 0 0 1 0 9.2v-1.9a4 4 0 0 0 0-5.4V7.4z" />
+  </Icon>
+);
+
+const FullscreenIcon = () => (
+  <Icon>
+    <path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm16 0v6h-6v-2h4v-4h2z" />
+  </Icon>
+);
+
+const ExitFullscreenIcon = () => (
+  <Icon>
+    <path d="M10 4v6H4V8h4V4h2zm4 0h2v4h4v2h-6V4zM4 14h6v6H8v-4H4v-2zm10 0h6v2h-4v4h-2v-6z" />
+  </Icon>
+);
+
+const CloseIcon = () => (
+  <Icon size={24}>
+    <path d="M6.4 4.99 12 10.58l5.59-5.59 1.42 1.42L13.41 12l5.6 5.59-1.42 1.42L12 13.41l-5.59 5.6-1.42-1.42L10.58 12 4.99 6.41z" />
+  </Icon>
+);
+
+const BackIcon = () => (
+  <Icon size={24}>
+    <path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" />
+  </Icon>
+);
+
+const HistoryIcon = () => (
+  <Icon size={22}>
+    <path d="M13 3a9 9 0 1 0 8.94 10.06l-1.98-.2A7 7 0 1 1 13 5v3l4.5-3.5L13 1v2zm-1 4h2v5.2l3.5 2.1-1 1.7-4.5-2.7V7z" />
+  </Icon>
+);
+
+function formatRelativeTime(timestamp) {
+  const diff = Date.now() - Number(timestamp || 0);
+  if (!Number.isFinite(diff) || diff < 0) return '';
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (diff < minute) return '刚刚';
+  if (diff < hour) return `${Math.floor(diff / minute)} 分钟前`;
+  if (diff < day) return `${Math.floor(diff / hour)} 小时前`;
+  if (diff < 7 * day) return `${Math.floor(diff / day)} 天前`;
+  return new Date(Number(timestamp)).toLocaleDateString();
+}
+
+function formatNumber(value) {
+  const number = Number(value) || 0;
+  if (number >= 100000000) return `${(number / 100000000).toFixed(1)}亿`;
+  if (number >= 10000) return `${(number / 10000).toFixed(1)}万`;
+  return String(number);
+}
+
+function readStore(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStore(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // 存储不可用时忽略，播放不受影响
+  }
+}
+
+const PLAY_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+function formatRate(rate) {
+  const value = Number(rate) || 1;
+  return `${Number.isInteger(value) ? value.toFixed(1) : String(value)}x`;
+}
+
+function makeSeedReel(item) {
+  return {
+    key: `${item.sid}:1`,
+    sid: String(item.sid),
+    epIndex: 1,
+    vid: null,
+    title: item.title,
+    cover: item.cover || '',
+    description: item.description || '',
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    total: Number(item.episodes) || 0,
+    play: null,
+  };
+}
+
+function parseStandaloneHash() {
+  if (typeof window === 'undefined') return null;
+  const hash = window.location.hash || '';
+  const hashParams = new URLSearchParams(hash.startsWith('#fs=') ? hash.slice(4) : '');
+  const searchParams = new URLSearchParams(window.location.search || '');
+  const fromSearch = !hashParams.get('sid') && Boolean(searchParams.get('sid'));
+  const params = fromSearch ? searchParams : hashParams;
+  const sid = params.get('sid') || '';
+  if (!/^\d{1,30}$/.test(sid)) return null;
+  const epIndex = Math.max(1, Math.min(9999, Number(params.get('ep')) || 1));
+  return {
+    sid,
+    epIndex,
+    title: params.get('title') || '',
+    cover: params.get('cover') || '',
+    description: params.get('desc') || '',
+    share: params.get('share') === '1' || fromSearch,
+  };
+}
+
+function coverUrl(url) {
+  if (!url || !/^https:\/\//i.test(url)) return url || '';
+  return `/api/image?url=${encodeURIComponent(url)}`;
+}
+
+function groupByFamily(items, { collectionsFirst = false } = {}) {
+  const map = new Map();
+  const groups = [];
+  for (const item of items || []) {
+    const family = item.family || `sid:${item.sid}`;
+    const existing = map.get(family);
+    if (existing) {
+      if (!existing.seasons.some((season) => String(season.sid) === String(item.sid))) {
+        existing.seasons.push(item);
+      }
+      continue;
+    }
+    const group = { ...item, seasons: [item] };
+    map.set(family, group);
+    groups.push(group);
+  }
+  for (const group of groups) {
+    group.seasons.sort((left, right) => (left.season || 1) - (right.season || 1));
+    if (group.seasons.length > 1) {
+      const first = group.seasons[0];
+      group.sid = first.sid;
+      group.title = first.title;
+      group.cover = first.cover;
+      group.description = first.description;
+      group.episodes = first.episodes;
+    }
+  }
+  if (collectionsFirst) {
+    const rank = (group) => (group.seasons.length > 1 ? 0 : group.seasonExplicit ? 1 : 2);
+    return groups
+      .map((group, index) => ({ group, index }))
+      .sort((left, right) => rank(left.group) - rank(right.group) || left.index - right.index)
+      .map((entry) => entry.group);
+  }
+  return groups;
+}
+
+function makeSeriesReel(sid, series, epIndex, previous = {}) {
+  const episode = series?.episodes?.[epIndex - 1];
+  return {
+    key: `${sid}:${epIndex}`,
+    sid: String(sid),
+    epIndex,
+    vid: episode ? String(episode.vid) : null,
+    title: series?.title || previous.title || '红果短剧',
+    cover: series?.cover || previous.cover || '',
+    description: series?.description || previous.description || '',
+    tags: previous.tags || [],
+    total: series?.total || previous.total || 0,
+    play: null,
+  };
+}
+
+function Reel({
+  reel,
+  active,
+  suspended,
+  preload,
+  liked,
+  fullscreen,
+  onToggleFullscreen,
+  onToggleLike,
+  onOpenSeries,
+  onOpenComments,
+  onShare,
+  onEnded,
+  onNextEpisode,
+  onRetry,
+  registerRef,
+  registerVideo,
+  nativeFullscreen,
+  getResumeTime,
+  onProgress,
+  onNearEnd,
+  playRate,
+  onPlayRateChange,
+}) {
+  const videoRef = useRef(null);
+  const progressRef = useRef(null);
+  const [paused, setPaused] = useState(true);
+  const [boostSpeed, setBoostSpeed] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [landscape, setLandscape] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
+  const resumedRef = useRef(false);
+  const nearEndRef = useRef(false);
+  const lastSavedRef = useRef(0);
+  const stallRef = useRef({ lastTime: 0, lastAt: 0, attempts: 0 });
+  const errorRef = useRef(0);
+  const pressTimerRef = useRef(null);
+  const pressActiveRef = useRef(false);
+  const suppressTapRef = useRef(false);
+  const baseRateRef = useRef(1);
+  const pressCleanupRef = useRef(null);
+  const autoplayRef = useRef(false);
+  const autoplayTimersRef = useRef([]);
+  const [needsTap, setNeedsTap] = useState(false);
+  const [needsSound, setNeedsSound] = useState(false);
+  const soundRef = useRef(false);
+  const soundTapRef = useRef(false);
+
+  const src = reel.play?.status === 'ready' ? reel.play.url : null;
+  const loading = !src && reel.play?.status !== 'error';
+  const error = reel.play?.status === 'error' ? reel.play.error : null;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return undefined;
+    video.disablePictureInPicture = true;
+    const leaveFullscreen = () => {
+      if (nativeFullscreen?.current) {
+        nativeFullscreen.current = false;
+        return;
+      }
+      if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === 'function') {
+        video.webkitExitFullscreen();
+      }
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+    const leavePip = () => {
+      if (document.pictureInPictureElement && typeof document.exitPictureInPicture === 'function') {
+        document.exitPictureInPicture().catch(() => {});
+      }
+    };
+    video.addEventListener('webkitbeginfullscreen', leaveFullscreen);
+    video.addEventListener('enterpictureinpicture', leavePip);
+    return () => {
+      video.removeEventListener('webkitbeginfullscreen', leaveFullscreen);
+      video.removeEventListener('enterpictureinpicture', leavePip);
+    };
+  }, [src]);
+
+  useEffect(() => {
+    resumedRef.current = false;
+    nearEndRef.current = false;
+    lastSavedRef.current = 0;
+    stallRef.current = { lastTime: 0, lastAt: 0, attempts: 0, lastBuffered: 0 };
+    errorRef.current = 0;
+    pressActiveRef.current = false;
+    suppressTapRef.current = false;
+    setBoostSpeed(false);
+  }, [src]);
+
+  useEffect(() => {
+    if (!active) setSpeedOpen(false);
+  }, [active]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) video.playbackRate = playRate || 1;
+  }, [playRate, src]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !src) {
+      setFrameReady(false);
+      return undefined;
+    }
+    setFrameReady(false);
+    const markReady = () => setFrameReady(true);
+    let frameId;
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      frameId = video.requestVideoFrameCallback(markReady);
+    } else {
+      video.addEventListener('loadeddata', markReady, { once: true });
+    }
+    return () => {
+      if (frameId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(frameId);
+      }
+      video.removeEventListener('loadeddata', markReady);
+    };
+  }, [src]);
+
+  function clearAutoplayTimers() {
+    for (const id of autoplayTimersRef.current) window.clearTimeout(id);
+    autoplayTimersRef.current = [];
+  }
+
+  function unlockSound() {
+    const video = videoRef.current;
+    soundRef.current = false;
+    setNeedsSound(false);
+    soundTapRef.current = true;
+    window.setTimeout(() => { soundTapRef.current = false; }, 500);
+    if (!video) return;
+    try { video.muted = false; } catch {
+      // 浏览器拒绝恢复声音时保持静音播放
+    }
+    if (video.paused && active && !suspended) attemptPlay();
+  }
+
+  function attemptPlay() {
+    const video = videoRef.current;
+    if (!video || !active || suspended || !src) return;
+    if (!video.paused) {
+      setNeedsTap(false);
+      return;
+    }
+    const begin = () => {
+      try {
+        return Promise.resolve(video.play());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    };
+    begin().then(() => {
+      setNeedsTap(false);
+    }).catch(() => {
+      const node = videoRef.current;
+      if (!node || !autoplayRef.current || node.ended || !node.paused) return;
+      if (!hasStartedPlayback) {
+        setNeedsTap(true);
+        return;
+      }
+      // 续集自动播放被浏览器拦截时先静音起播，保证不中断；下一次触摸即可恢复声音。
+      try { node.muted = true; } catch {
+        // 忽略，仍按自动播放失败处理
+      }
+      Promise.resolve(node.play()).then(() => {
+        setNeedsTap(false);
+        if (!soundRef.current) {
+          soundRef.current = true;
+          setNeedsSound(true);
+        }
+      }).catch(() => {
+        if (autoplayRef.current && node.paused) setNeedsTap(true);
+      });
+    });
+  }
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !active || !src) return undefined;
+    if (suspended) {
+      autoplayRef.current = false;
+      video.pause();
+      return undefined;
+    }
+    if (!soundRef.current && video.muted) video.muted = false;
+    autoplayRef.current = true;
+    setNeedsTap(false);
+    clearAutoplayTimers();
+    attemptPlay();
+    const retry = (delay) => {
+      autoplayTimersRef.current.push(window.setTimeout(() => {
+        const node = videoRef.current;
+        if (!node || !autoplayRef.current || !node.paused) return;
+        attemptPlay();
+      }, delay));
+    };
+    retry(400);
+    retry(1200);
+    const onReady = () => {
+      const node = videoRef.current;
+      if (!node || !autoplayRef.current || !node.paused) return;
+      attemptPlay();
+    };
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('loadeddata', onReady);
+    return () => {
+      clearAutoplayTimers();
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('loadeddata', onReady);
+    };
+  }, [active, src, suspended]);
+
+  useEffect(() => {
+    if (!needsTap || !active || !src) return undefined;
+    const wake = () => {
+      autoplayRef.current = true;
+      attemptPlay();
+    };
+    window.addEventListener('pointerdown', wake, true);
+    window.addEventListener('touchend', wake, true);
+    window.addEventListener('keydown', wake, true);
+    return () => {
+      window.removeEventListener('pointerdown', wake, true);
+      window.removeEventListener('touchend', wake, true);
+      window.removeEventListener('keydown', wake, true);
+    };
+  }, [needsTap, active, src]);
+
+  useEffect(() => {
+    if (!needsSound || !active) return undefined;
+    const wake = () => {
+      if (!document.hidden) unlockSound();
+    };
+    window.addEventListener('pointerdown', wake, true);
+    window.addEventListener('touchend', wake, true);
+    window.addEventListener('keydown', wake, true);
+    return () => {
+      window.removeEventListener('pointerdown', wake, true);
+      window.removeEventListener('touchend', wake, true);
+      window.removeEventListener('keydown', wake, true);
+    };
+  }, [needsSound, active]);
+
+  useEffect(() => {
+    if (!active) {
+      autoplayRef.current = false;
+      setNeedsTap(false);
+      const video = videoRef.current;
+      if (video) video.pause();
+    }
+  }, [active]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !active || suspended || !src) return undefined;
+    const state = stallRef.current;
+    state.lastTime = video.currentTime || 0;
+    state.lastAt = Date.now();
+    const timer = setInterval(() => {
+      const node = videoRef.current;
+      if (!node || node.ended) return;
+      if (node.paused) {
+        state.lastTime = node.currentTime || 0;
+        state.lastAt = Date.now();
+        state.stuckSince = 0;
+        state.attempts = 0;
+        return;
+      }
+      if (document.visibilityState !== 'visible') {
+        state.lastAt = Date.now();
+        return;
+      }
+      if (node.currentTime !== state.lastTime) {
+        state.lastTime = node.currentTime;
+        state.lastAt = Date.now();
+        state.stuckSince = 0;
+        state.attempts = 0;
+        state.lastBuffered = 0;
+        return;
+      }
+      let bufferedAhead = 0;
+      try {
+        const ranges = node.buffered;
+        const time = node.currentTime;
+        for (let i = 0; i < ranges.length; i += 1) {
+          if (time >= ranges.start(i) - 0.5 && time <= ranges.end(i) + 0.5) {
+            bufferedAhead = ranges.end(i) - time;
+            break;
+          }
+        }
+      } catch {
+        // 部分浏览器取 buffered 会抛错，按未缓冲处理
+      }
+      if (!state.stuckSince) state.stuckSince = Date.now();
+      const growing = bufferedAhead > (state.lastBuffered || 0) + 0.2;
+      const stuckFor = Date.now() - state.stuckSince;
+      state.lastBuffered = bufferedAhead;
+      // 缓冲仍在增长时最多多等 10 秒；有缓存但时钟不前进（解码停滞）同样要恢复
+      if (growing && stuckFor < 20000) {
+        state.lastAt = Date.now();
+        return;
+      }
+      if (Date.now() - state.lastAt < 10000) return;
+      const resumeAt = state.lastTime;
+      state.attempts += 1;
+      state.lastAt = Date.now();
+      if (state.attempts === 1) {
+        try {
+          node.load();
+        } catch {
+          // 忽略，下一步再兜底
+        }
+        const onMeta = () => {
+          node.removeEventListener('loadedmetadata', onMeta);
+          try {
+            node.currentTime = resumeAt;
+            Promise.resolve(node.play()).catch(() => {});
+          } catch {
+            // 忽略，等待用户或下次重试
+          }
+        };
+        node.addEventListener('loadedmetadata', onMeta);
+      } else if (state.attempts === 2) {
+        try {
+          node.currentTime = resumeAt;
+          Promise.resolve(node.play()).catch(() => {});
+        } catch {
+          // 忽略，下一步走重新取源
+        }
+      } else {
+        state.attempts = 0;
+        onRetry?.(reel);
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [active, suspended, src, reel, onRetry]);
+
+  function handleVideoError() {
+    setPaused(true);
+    const node = videoRef.current;
+    if (!node) return;
+    errorRef.current += 1;
+    const attempt = errorRef.current;
+    if (attempt === 1) {
+      window.setTimeout(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        try {
+          video.load();
+          Promise.resolve(video.play()).catch(() => {});
+        } catch {
+          // 忽略，下一步重新取源
+        }
+      }, 1200);
+    } else if (attempt === 2) {
+      window.setTimeout(() => onRetry?.(reel), 1200);
+    }
+  }
+
+  useEffect(() => () => {
+    clearAutoplayTimers();
+    if (pressTimerRef.current) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+    if (pressCleanupRef.current) {
+      pressCleanupRef.current();
+      pressCleanupRef.current = null;
+    }
+    const video = videoRef.current;
+    if (video) video.playbackRate = baseRateRef.current || 1;
+  }, []);
+
+  function clearPressTimer() {
+    if (pressTimerRef.current) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+  }
+
+  function stopPress() {
+    clearPressTimer();
+    if (pressCleanupRef.current) {
+      pressCleanupRef.current();
+      pressCleanupRef.current = null;
+    }
+    const video = videoRef.current;
+    if (pressActiveRef.current) {
+      pressActiveRef.current = false;
+      setBoostSpeed(false);
+      if (video) video.playbackRate = baseRateRef.current || 1;
+    }
+  }
+
+  function handlePressStart(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (event.pointerType === 'touch' && event.isPrimary === false) return;
+    const video = videoRef.current;
+    if (!video || !src || video.paused) return;
+    clearPressTimer();
+    pressActiveRef.current = false;
+    suppressTapRef.current = false;
+    baseRateRef.current = video.playbackRate || 1;
+    const end = () => stopPress();
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    pressCleanupRef.current = () => {
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+    pressTimerRef.current = window.setTimeout(() => {
+      pressTimerRef.current = null;
+      const node = videoRef.current;
+      if (!node || node.paused) return;
+      pressActiveRef.current = true;
+      suppressTapRef.current = true;
+      node.playbackRate = 2;
+      setBoostSpeed(true);
+    }, 260);
+  }
+
+  function handleTap() {
+    if (suppressTapRef.current) {
+      suppressTapRef.current = false;
+      return;
+    }
+    if (soundTapRef.current || needsSound) {
+      soundTapRef.current = false;
+      unlockSound();
+      return;
+    }
+    const video = videoRef.current;
+    if (!video || !src) return;
+    if (video.paused) {
+      autoplayRef.current = true;
+      attemptPlay();
+    } else {
+      autoplayRef.current = false;
+      video.pause();
+    }
+  }
+
+  function handleTimeUpdate() {
+    const video = videoRef.current;
+    if (!video) return;
+    const total = video.duration || 0;
+    setElapsed(video.currentTime || 0);
+    setDuration(total);
+    if (progressRef.current) {
+      progressRef.current.style.width = total ? `${Math.min(100, (video.currentTime / total) * 100)}%` : '0%';
+    }
+    if (active && !suspended) {
+      const now = Date.now();
+      if (now - lastSavedRef.current > 4000) {
+        lastSavedRef.current = now;
+        onProgress?.(reel, video.currentTime || 0, total);
+      }
+      if (total && !nearEndRef.current && (video.currentTime >= 4 || total - video.currentTime <= 25)) {
+        nearEndRef.current = true;
+        onNearEnd?.(reel);
+      }
+    }
+  }
+
+  return (
+    <section
+      className="reel"
+      data-key={reel.key}
+      ref={(node) => registerRef(reel.key, node)}
+      aria-label={`${reel.title} 第${reel.epIndex}集`}
+    >
+      <div
+        className="reel-media"
+        onClick={handleTap}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          onToggleFullscreen?.();
+        }}
+        onPointerDown={handlePressStart}
+        onPointerUp={stopPress}
+        onPointerCancel={stopPress}
+        onLostPointerCapture={stopPress}
+      >
+        {src ? (
+          <>
+            <video
+              ref={(node) => {
+              videoRef.current = node;
+              registerVideo(reel.key, node);
+              if (node) {
+                node.setAttribute('playsinline', 'true');
+                node.setAttribute('webkit-playsinline', 'true');
+                node.setAttribute('x5-playsinline', 'true');
+                node.setAttribute('x5-video-player-type', 'h5');
+                node.playsInline = true;
+                node.webkitPlaysInline = true;
+                node.disableRemotePlayback = true;
+              }
+            }}
+            className={`reel-video${landscape ? ' landscape' : ''}`}
+            src={src}
+            poster={reel.cover ? coverUrl(reel.cover) : undefined}
+            referrerPolicy="no-referrer"
+            playsInline
+            controls={false}
+            disablePictureInPicture
+            controlsList="nodownload noplaybackrate noremoteplayback nofullscreen"
+            preload={preload || (active ? 'auto' : 'metadata')}
+            onContextMenu={(event) => event.preventDefault()}
+            onPlay={() => {
+              hasStartedPlayback = true;
+              setPaused(false);
+              setNeedsTap(false);
+              const video = videoRef.current;
+              const state = stallRef.current;
+              state.lastTime = video?.currentTime || 0;
+              state.lastAt = Date.now();
+              state.stuckSince = 0;
+              state.attempts = 0;
+              state.lastBuffered = 0;
+            }}
+            onPlaying={() => {
+              hasStartedPlayback = true;
+              errorRef.current = 0;
+              setPaused(false);
+            }}
+            onPause={() => {
+              stopPress();
+              setPaused(true);
+              const video = videoRef.current;
+              if (active && video) onProgress?.(reel, video.currentTime || 0, video.duration || 0);
+            }}
+            onTimeUpdate={handleTimeUpdate}
+            onLoadedMetadata={(event) => {
+              const video = event.currentTarget;
+              setLandscape(video.videoWidth > video.videoHeight);
+              if (!resumedRef.current) {
+                resumedRef.current = true;
+                const resume = Number(getResumeTime?.(reel)) || 0;
+                const total = video.duration || 0;
+                if (resume > 2 && (!total || resume < total - 8)) {
+                  try {
+                    video.currentTime = resume;
+                  } catch {
+                    // 部分浏览器在元数据阶段拒绝定位，忽略即可
+                  }
+                }
+              }
+              handleTimeUpdate();
+            }}
+            onEnded={() => {
+              stopPress();
+              autoplayRef.current = false;
+              setPaused(true);
+              onEnded(reel);
+            }}
+            onRateChange={(event) => {
+              if (pressActiveRef.current && event.currentTarget.playbackRate !== 2) {
+                pressActiveRef.current = false;
+                setBoostSpeed(false);
+                event.currentTarget.playbackRate = baseRateRef.current || 1;
+              }
+            }}
+            onError={handleVideoError}
+            {...{
+              'webkit-playsinline': 'true',
+              'x5-playsinline': 'true',
+              'x5-video-player-type': 'h5',
+              'x5-video-player-fullscreen': 'false',
+              'x5-video-orientation': 'portrait',
+            }}
+            />
+            {reel.cover && !frameReady && (
+              <div
+                className="reel-cover-overlay"
+                style={{ backgroundImage: `url("${coverUrl(reel.cover)}")` }}
+              />
+            )}
+          </>
+        ) : (
+          <div
+            className="reel-poster"
+            style={reel.cover ? { backgroundImage: `url("${coverUrl(reel.cover)}")` } : undefined}
+          />
+        )}
+
+        <div className="reel-shade" />
+
+        {boostSpeed && (
+          <div className="speed-badge" role="status">
+            2.0x 倍速播放中
+          </div>
+        )}
+
+        {needsSound && (
+          <button
+            type="button"
+            className="sound-hint"
+            onClick={(event) => {
+              event.stopPropagation();
+              unlockSound();
+            }}
+            aria-label="恢复声音"
+          >
+            <SpeakerIcon size={18} />
+            点击恢复声音
+          </button>
+        )}
+
+        {loading && (
+          <div className="reel-state">
+            <div className="spinner" />
+            <p className="state-title">
+              {reel.play?.phase || (reel.vid ? '正在获取片源' : '正在加载剧集')}
+            </p>
+            <p className="state-sub">
+              {reel.play?.status === 'processing' || reel.play?.status === 'queued'
+                ? `首次播放需要准备片源，请稍候 ${reel.play?.progress || 0}%`
+                : '正在解析播放地址'}
+            </p>
+            {!!reel.play?.progress && (
+              <div className="state-bar">
+                <span style={{ width: `${Math.max(4, reel.play.progress)}%` }} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div className="reel-state error">
+            <p className="state-title">这一集暂时无法播放</p>
+            <p className="state-sub">{error}</p>
+            <button type="button" className="retry-btn" onClick={() => onRetry(reel)}>
+              重新加载
+            </button>
+          </div>
+        )}
+
+        {src && paused && (
+          <div className="tap-play">
+            <PlayIcon />
+            {needsTap && <span className="tap-play-hint">点击继续播放</span>}
+          </div>
+        )}
+
+        <div className="progress-track" aria-hidden="true">
+          <span ref={progressRef} className="progress-fill" />
+        </div>
+        <div className="time-badge" aria-hidden="true">
+          {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, '0')}
+          {duration ? ` / ${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, '0')}` : ''}
+        </div>
+      </div>
+
+      <div className="action-rail">
+        <button type="button" className="avatar" onClick={() => onOpenSeries(reel)} aria-label="打开剧集">
+          <img src={coverUrl(reel.cover)} alt="" />
+          <span className="avatar-plus">+</span>
+        </button>
+
+        <button
+          type="button"
+          className={`rail-btn ${liked ? 'liked' : ''}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleLike(reel);
+          }}
+          aria-pressed={liked}
+          aria-label="喜欢"
+        >
+          <HeartIcon filled={liked} />
+          <span>{liked ? '已喜欢' : '喜欢'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenComments(reel);
+          }}
+          aria-label="评论"
+        >
+          <CommentIcon />
+          <span>评论</span>
+        </button>
+
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenSeries(reel);
+          }}
+          aria-label="选集"
+        >
+          <SeriesIcon />
+          <span>{reel.total ? `全${reel.total}集` : '选集'}</span>
+        </button>
+
+        <div className="speed-control">
+          <button
+            type="button"
+            className={`rail-btn speed-btn${speedOpen ? ' open' : ''}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setSpeedOpen((value) => !value);
+            }}
+            aria-haspopup="menu"
+            aria-expanded={speedOpen}
+            aria-label={`播放倍速 ${formatRate(playRate)}`}
+          >
+            <span className="speed-pill">{formatRate(playRate)}</span>
+            <span>倍速</span>
+          </button>
+          {speedOpen && (
+            <div className="speed-menu" role="menu" aria-label="播放倍速">
+              {PLAY_RATES.map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={rate === playRate}
+                  className={`speed-option${rate === playRate ? ' active' : ''}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onPlayRateChange(rate);
+                    setSpeedOpen(false);
+                  }}
+                >
+                  {formatRate(rate)}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleFullscreen();
+          }}
+          aria-label={fullscreen ? '退出全屏' : '全屏'}
+        >
+          {fullscreen ? <ExitFullscreenIcon /> : <FullscreenIcon />}
+          <span>{fullscreen ? '退出' : '全屏'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onShare(reel);
+          }}
+          aria-label="分享"
+        >
+          <ShareIcon />
+          <span>分享</span>
+        </button>
+
+        <div className="music-disc" aria-hidden="true">
+          <img src={coverUrl(reel.cover)} alt="" />
+        </div>
+      </div>
+
+      <div className="reel-meta">
+        <button type="button" className="drama-title" onClick={() => onOpenSeries(reel)}>
+          {reel.title}
+        </button>
+        <div className="ep-row">
+          <span className="ep-pill">第 {reel.epIndex} 集</span>
+          {!!reel.total && <span className="ep-total">共 {reel.total} 集</span>}
+          {reel.total > reel.epIndex && (
+            <button
+              type="button"
+              className="next-ep"
+              onClick={(event) => {
+                event.stopPropagation();
+                onNextEpisode(reel);
+              }}
+            >
+              下一集
+            </button>
+          )}
+        </div>
+        <p className={`desc ${expanded ? 'expanded' : ''}`} onClick={() => setExpanded((value) => !value)}>
+          {reel.description || '这部红果短剧正在热播，下滑继续发现更多好剧。'}
+        </p>
+        <div className="tag-row">
+          {(reel.tags || []).slice(0, 4).map((tag) => (
+            <span key={tag} className="tag">#{tag}</span>
+          ))}
+          <span className="tag brand-tag">#红果短剧</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export default function App() {
+  const standaloneRef = useRef(parseStandaloneHash());
+  const [standalonePrompt, setStandalonePrompt] = useState(() => Boolean(standaloneRef.current && !standaloneRef.current.share));
+  const [category, setCategory] = useState('real-drama');
+  const [reels, setReels] = useState(() => {
+    if (!standaloneRef.current) return [];
+    const { sid, epIndex, title, cover, description } = standaloneRef.current;
+    return [makeSeriesReel(sid, null, epIndex, { title, cover, description })];
+  });
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [feedPage, setFeedPage] = useState(1);
+  const [hasMore, setHasMore] = useState(() => !standaloneRef.current);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [feedError, setFeedError] = useState('');
+  const [browse, setBrowse] = useState(() => (standaloneRef.current ? null : {
+    category: CATEGORIES[0].id,
+    label: CATEGORIES[0].label,
+    items: [],
+    page: 0,
+    hasMore: true,
+    loading: true,
+    error: '',
+    genres: [],
+    genre: '',
+  }));
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const phoneRef = useRef(null);
+  const allowNativeFullscreen = useRef(false);
+  const [likes, setLikes] = useState(() => new Set(readStore('hg-likes', [])));
+  const [playRate, setPlayRate] = useState(() => {
+    const saved = Number(readStore('hg-play-rate', 1));
+    return PLAY_RATES.includes(saved) ? saved : 1;
+  });
+  const changePlayRate = useCallback((rate) => {
+    setPlayRate(rate);
+    writeStore('hg-play-rate', rate);
+  }, []);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState(() => readStore('hg-history', []));
+  const [toast, setToast] = useState('');
+  const [seriesSheet, setSeriesSheet] = useState(null);
+  const [commentsSheet, setCommentsSheet] = useState(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchHistory, setSearchHistory] = useState(() => readStore('hg-search-history', []));
+  const containerRef = useRef(null);
+  const browseScrollRef = useRef(null);
+  const searchBodyRef = useRef(null);
+  const searchSeqRef = useRef(0);
+  const reelRefs = useRef(new Map());
+  const videoRefs = useRef(new Map());
+  const reelsRef = useRef([]);
+  const activeIndexRef = useRef(0);
+  const endedReels = useRef(new Set());
+  const programmaticJumpRef = useRef(0);
+  const seriesPromises = useRef(new Map());
+  const seriesCache = useRef(new Map());
+  const seasonsCache = useRef(new Map());
+  const warmedSeasons = useRef(new Set());
+  const warmedEpisodes = useRef(new Set());
+  const preparing = useRef(new Set());
+  const prefetching = useRef(new Set());
+  const pollers = useRef(new Map());
+  const toastTimer = useRef(null);
+
+  useEffect(() => {
+    reelsRef.current = reels;
+  }, [reels]);
+
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
+
+  const activeReel = reels[activeIndex];
+  const activeKey = activeReel?.key;
+
+  const primePlayback = useCallback((targetKey, sourceKey) => {
+    const target = videoRefs.current.get(targetKey);
+    if (!target) return;
+    const item = reelsRef.current.find((entry) => entry.key === targetKey);
+    if (!item || item.play?.status !== 'ready') return;
+    const source = sourceKey ? videoRefs.current.get(sourceKey) : null;
+    try {
+      if (source && source !== target) source.pause();
+      const result = target.play();
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch {
+      // 浏览器拦截时由 Reel 的重试与点击继续播放兜底
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeReel?.title) return;
+    document.title = `${activeReel.title} 第${activeReel.epIndex}集 - 红果短剧`;
+  }, [activeReel?.title, activeReel?.epIndex]);
+
+  const showToast = useCallback((message) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 2200);
+  }, []);
+
+  const getResumeTime = useCallback((reel) => {
+    if (!reel?.sid) return 0;
+    const all = readStore('hg-progress', {});
+    const entry = all[`${reel.sid}:${reel.epIndex}`];
+    if (!entry) return 0;
+    const time = Number(entry.time) || 0;
+    const duration = Number(entry.duration) || 0;
+    if (time < 2) return 0;
+    if (duration && time > duration - 8) return 0;
+    return time;
+  }, []);
+
+  const recordProgress = useCallback((reel, time, duration) => {
+    if (!reel?.sid || !Number.isFinite(time) || time < 2) return;
+    const key = `${reel.sid}:${reel.epIndex}`;
+    const progress = readStore('hg-progress', {});
+    progress[key] = { time, duration: duration || 0, updatedAt: Date.now() };
+    writeStore('hg-progress', progress);
+
+    const now = Date.now();
+    const list = readStore('hg-history', []).filter((item) => item.sid !== reel.sid);
+    list.unshift({
+      sid: reel.sid,
+      epIndex: reel.epIndex,
+      title: reel.title || '红果短剧',
+      cover: reel.cover || '',
+      total: reel.total || 0,
+      time,
+      duration: duration || 0,
+      updatedAt: now,
+    });
+    const trimmed = list.slice(0, 60);
+    writeStore('hg-history', trimmed);
+    setHistory(trimmed);
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    writeStore('hg-history', []);
+    writeStore('hg-progress', {});
+    setHistory([]);
+  }, []);
+
+  useEffect(() => {
+    const save = () => {
+      if (!activeReel) return;
+      const video = videoRefs.current.get(activeReel.key);
+      if (video && video.currentTime > 2) {
+        recordProgress(activeReel, video.currentTime, video.duration || 0);
+      }
+    };
+    window.addEventListener('pagehide', save);
+    return () => window.removeEventListener('pagehide', save);
+  }, [activeReel, recordProgress]);
+
+  const patchReel = useCallback((key, patch) => {
+    setReels((prev) => prev.map((reel) => {
+      if (reel.key !== key) return reel;
+      return { ...reel, ...(typeof patch === 'function' ? patch(reel) : patch) };
+    }));
+  }, []);
+
+  const loadSeries = useCallback((sid) => {
+    if (seriesPromises.current.has(sid)) return seriesPromises.current.get(sid);
+    const promise = api(`/api/series/${sid}`)
+      .then((data) => {
+        seriesCache.current.set(sid, data.series);
+        return data.series;
+      })
+      .catch((error) => {
+        seriesPromises.current.delete(sid);
+        throw error;
+      });
+    seriesPromises.current.set(sid, promise);
+    return promise;
+  }, []);
+
+  const loadSeasons = useCallback((sid) => {
+    const key = String(sid);
+    if (!seasonsCache.current.has(key)) {
+      const promise = api(`/api/seasons/${key}`).then((data) => data.seasons || []).catch(() => []);
+      seasonsCache.current.set(key, promise);
+    }
+    return seasonsCache.current.get(key);
+  }, []);
+
+  const prefetchSeasons = useCallback((seasons, currentSid) => {
+    for (const season of seasons || []) {
+      const target = String(season.sid);
+      if (!target || target === String(currentSid)) continue;
+      loadSeries(target).catch(() => {});
+    }
+  }, [loadSeries]);
+
+  const warmEpisode = useCallback((sid, series) => {
+    const vid = series?.episodes?.[0]?.vid;
+    if (!sid || !vid) return;
+    const key = `${sid}_${vid}_${PLAY_MODE}`;
+    if (warmedEpisodes.current.has(key)) return;
+    warmedEpisodes.current.add(key);
+    api(`/api/play/${sid}/${vid}?mode=${PLAY_MODE}`, { method: 'POST' }).catch(() => {});
+  }, []);
+
+  const familySeasons = useCallback(async (reel) => {
+    const seasons = await loadSeasons(reel.sid);
+    if (!Array.isArray(seasons) || seasons.length === 0) return [];
+    return [...seasons].sort((left, right) => (left.season || 1) - (right.season || 1));
+  }, [loadSeasons]);
+
+  const findNextSeason = useCallback(async (reel) => {
+    const ordered = await familySeasons(reel);
+    if (ordered.length < 2) return null;
+    const index = ordered.findIndex((season) => String(season.sid) === String(reel.sid));
+    if (index < 0 || index + 1 >= ordered.length) return null;
+    return ordered[index + 1];
+  }, [familySeasons]);
+
+  const pollPlay = useCallback((key, sid, vid) => {
+    if (pollers.current.has(key)) return;
+    const timer = setInterval(async () => {
+      try {
+        const data = await api(`/api/play-status/${sid}/${vid}?mode=${PLAY_MODE}`);
+        patchReel(key, { play: data.play });
+        if (data.play.status === 'ready' || data.play.status === 'error') {
+          clearInterval(timer);
+          pollers.current.delete(key);
+        }
+      } catch (error) {
+        clearInterval(timer);
+        pollers.current.delete(key);
+        patchReel(key, { play: { status: 'error', error: error.message } });
+      }
+    }, 1300);
+    pollers.current.set(key, timer);
+  }, [patchReel]);
+
+  const prepareReel = useCallback(async (key, force = false, priority = false, reelOverride = null) => {
+    if (!key) return;
+    if (preparing.current.has(key)) return;
+    const reel = reelOverride || reelsRef.current.find((item) => item.key === key);
+    if (!reel) return;
+    if (!force && reel.play && ['ready', 'processing', 'queued'].includes(reel.play.status)) return;
+    preparing.current.add(key);
+    if (force) {
+      patchReel(key, { play: null });
+      const poller = pollers.current.get(key);
+      if (poller) {
+        clearInterval(poller);
+        pollers.current.delete(key);
+      }
+    }
+    try {
+      let vid = reel.vid;
+      let series = seriesCache.current.get(reel.sid);
+      if (!vid || !series) {
+        series = await loadSeries(reel.sid);
+        const episode = series.episodes[reel.epIndex - 1];
+        if (!episode) throw new Error('这一集不在剧集目录中');
+        vid = String(episode.vid);
+        patchReel(key, {
+          vid,
+          total: series.total,
+          title: series.title || reel.title,
+          cover: series.cover || reel.cover,
+          description: series.description || reel.description,
+        });
+      }
+      const target = series?.episodes?.[reel.epIndex - 1];
+      if (target && target.webAvailable === false) {
+        patchReel(key, { play: { status: 'error', error: '该集需在官方 App 观看' } });
+        return;
+      }
+      const priorityQuery = priority ? '&priority=1' : '';
+      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}`, { method: 'POST' });
+      patchReel(key, { play: data.play });
+      if (data.play.status !== 'ready' && data.play.status !== 'error') {
+        pollPlay(key, reel.sid, vid);
+      }
+    } catch (error) {
+      patchReel(key, { play: { status: 'error', error: error.message } });
+    } finally {
+      preparing.current.delete(key);
+    }
+  }, [loadSeries, patchReel, pollPlay]);
+
+  const prefetchNextEpisode = useCallback(async (reel) => {
+    if (!reel?.sid || !reel.total) return;
+    const seasonEnded = reel.epIndex >= reel.total;
+    const nextKey = seasonEnded ? `${reel.sid}:season-next` : `${reel.sid}:${reel.epIndex + 1}`;
+    if (reelsRef.current.some((item) => item.key === nextKey)) return;
+    if (prefetching.current.has(nextKey)) return;
+    prefetching.current.add(nextKey);
+    try {
+      if (seasonEnded) {
+        const nextSeason = await findNextSeason(reel);
+        if (!nextSeason) return;
+        const nextSid = String(nextSeason.sid);
+        const seasonKey = `${nextSid}:1`;
+        if (reelsRef.current.some((item) => item.key === seasonKey)) return;
+        const nextSeries = seriesCache.current.get(nextSid) || await loadSeries(nextSid);
+        if (!nextSeries?.episodes?.length) return;
+        const nextReel = makeSeriesReel(nextSid, nextSeries, 1, reel);
+        setReels((prev) => {
+          if (prev.some((item) => item.key === seasonKey)) return prev;
+          const at = prev.findIndex((item) => item.key === reel.key);
+          if (at < 0) return prev;
+          const copy = prev.slice();
+          copy.splice(at + 1, 0, nextReel);
+          return copy;
+        });
+        prepareReel(seasonKey, false, true, nextReel);
+        return;
+      }
+      const nextEp = reel.epIndex + 1;
+      let series = seriesCache.current.get(String(reel.sid));
+      if (!series) series = await loadSeries(String(reel.sid));
+      if (!series?.episodes?.[nextEp - 1]) return;
+      if (series.episodes[nextEp - 1].webAvailable === false) return;
+      const nextReel = makeSeriesReel(reel.sid, series, nextEp, reel);
+      setReels((prev) => {
+        if (prev.some((item) => item.key === nextKey)) return prev;
+        const at = prev.findIndex((item) => item.key === reel.key);
+        if (at < 0) return prev;
+        const copy = prev.slice();
+        copy.splice(at + 1, 0, nextReel);
+        return copy;
+      });
+      prepareReel(nextKey, false, true, nextReel);
+    } catch {
+      // 下一集信息暂不可用时保留原逻辑，结束时再插入
+    } finally {
+      prefetching.current.delete(nextKey);
+    }
+  }, [findNextSeason, loadSeries, prepareReel]);
+
+  const loadFeed = useCallback(async (reset) => {
+    setFeedLoading(true);
+    setFeedError('');
+    try {
+      const page = reset ? 1 : feedPage + 1;
+      const data = await api(`/api/feed?category=${encodeURIComponent(category)}&page=${page}`);
+      const incoming = (data.results || []).map(makeSeedReel);
+      setReels((prev) => {
+        if (reset) return incoming;
+        const known = new Set(prev.map((reel) => reel.key));
+        return [...prev, ...incoming.filter((reel) => !known.has(reel.key))];
+      });
+      setFeedPage(page);
+      setHasMore(data.hasMore === true);
+      if (reset) {
+        setActiveIndex(0);
+        requestAnimationFrame(() => {
+          containerRef.current?.scrollTo({ top: 0 });
+        });
+      }
+    } catch (error) {
+      setFeedError(error.message);
+    } finally {
+      setFeedLoading(false);
+    }
+  }, [category, feedPage]);
+
+  const fetchBrowsePage = useCallback(async (categoryId, page, genre) => {
+    try {
+      const params = new URLSearchParams({ category: categoryId, page: String(page) });
+      if (genre) params.set('genre', genre);
+      const data = await api(`/api/feed?${params.toString()}`);
+      setBrowse((prev) => {
+        if (!prev || prev.category !== categoryId || prev.genre !== genre) return prev;
+        const known = new Set(prev.items.map((item) => item.sid));
+        const incoming = (data.results || []).filter((item) => !known.has(item.sid));
+        return {
+          ...prev,
+          items: page === 1 ? data.results || [] : [...prev.items, ...incoming],
+          page,
+          hasMore: data.hasMore === true,
+          genres: data.genres?.length ? data.genres : prev.genres,
+          loading: false,
+          error: '',
+        };
+      });
+    } catch (error) {
+      setBrowse((prev) => (prev ? { ...prev, loading: false, error: error.message } : prev));
+    }
+  }, []);
+
+  const openBrowse = useCallback((categoryId) => {
+    const label = CATEGORIES.find((item) => item.id === categoryId)?.label || '短剧';
+    setCategory(categoryId);
+    setBrowse({ category: categoryId, label, items: [], page: 0, hasMore: true, loading: true, error: '', genres: [], genre: '' });
+    fetchBrowsePage(categoryId, 1, '');
+  }, [fetchBrowsePage]);
+
+  const chooseGenre = useCallback((genre) => {
+    setBrowse((prev) => (prev ? { ...prev, genre, items: [], page: 0, hasMore: true, loading: true, error: '' } : prev));
+    if (browse) fetchBrowsePage(browse.category, 1, genre);
+  }, [browse, fetchBrowsePage]);
+
+  useEffect(() => {
+    if (!browse || browse.loading || !browse.hasMore) return undefined;
+    const element = browseScrollRef.current;
+    if (!element) return undefined;
+    if (element.scrollHeight > element.clientHeight + 40) return undefined;
+    const timer = setTimeout(() => {
+      setBrowse((prev) => (prev && !prev.loading && prev.hasMore ? { ...prev, loading: true } : prev));
+      fetchBrowsePage(browse.category, browse.page + 1, browse.genre);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [browse, fetchBrowsePage]);
+
+  const handleBrowseScroll = useCallback((event) => {
+    const element = event.currentTarget;
+    if (!browse || browse.loading || !browse.hasMore) return;
+    if (element.scrollTop + element.clientHeight >= element.scrollHeight - 420) {
+      setBrowse((prev) => (prev ? { ...prev, loading: true } : prev));
+      fetchBrowsePage(browse.category, browse.page + 1, browse.genre);
+    }
+  }, [browse, fetchBrowsePage]);
+
+  useEffect(() => {
+    if (standaloneRef.current) return;
+    loadFeed(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category]);
+
+  useEffect(() => {
+    if (standaloneRef.current) return;
+    fetchBrowsePage(CATEGORIES[0].id, 1, '');
+  }, [fetchBrowsePage]);
+
+  const isSuspended = !!browse || searchOpen || historyOpen;
+
+  useEffect(() => {
+    if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
+  }, [activeKey, isSuspended, prepareReel]);
+
+  useEffect(() => {
+    const sid = activeReel?.sid ? String(activeReel.sid) : '';
+    if (!sid || isSuspended || warmedSeasons.current.has(sid)) return;
+    warmedSeasons.current.add(sid);
+    loadSeasons(sid).then((seasons) => {
+      if (!Array.isArray(seasons) || seasons.length < 2) return;
+      prefetchSeasons(seasons, sid);
+    }).catch(() => {});
+  }, [activeKey, isSuspended, activeReel?.sid, loadSeasons, prefetchSeasons]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return undefined;
+    let lock = null;
+    let disposed = false;
+    const acquire = async () => {
+      if (disposed || isSuspended || lock || document.visibilityState !== 'visible') return;
+      try {
+        const granted = await navigator.wakeLock.request('screen');
+        if (disposed || isSuspended) {
+          granted.release().catch(() => {});
+          return;
+        }
+        lock = granted;
+        granted.addEventListener('release', () => {
+          if (lock === granted) lock = null;
+        });
+      } catch {
+        // 部分浏览器需要用户手势或前台条件，失败时不影响播放
+      }
+    };
+    const release = () => {
+      const current = lock;
+      lock = null;
+      current?.release().catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') acquire();
+    };
+    if (isSuspended) release();
+    else acquire();
+    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('pointerdown', acquire);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('pointerdown', acquire);
+      release();
+    };
+  }, [isSuspended]);
+
+  useEffect(() => {
+    if (activeIndex >= reels.length - 2 && reels.length > 0 && hasMore && !feedLoading) {
+      loadFeed(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeIndex, reels.length, hasMore, feedLoading]);
+
+  useEffect(() => () => {
+    pollers.current.forEach((timer) => clearInterval(timer));
+    pollers.current.clear();
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+  }, []);
+
+  const closeOverlays = useCallback(() => {
+    setBrowse(null);
+    setSearchOpen(false);
+    setHistoryOpen(false);
+    setSeriesSheet(null);
+  }, []);
+
+  const jumpToIndex = useCallback((index) => {
+    if (index < 0) return;
+    let attempts = 0;
+    const apply = () => {
+      const container = containerRef.current;
+      if (!container) {
+        if (attempts < 20) {
+          attempts += 1;
+          requestAnimationFrame(apply);
+        }
+        return;
+      }
+      const height = container.clientHeight || 1;
+      const target = index * height;
+      if (container.scrollHeight < target + height - 2 && attempts < 20) {
+        attempts += 1;
+        requestAnimationFrame(apply);
+        return;
+      }
+      programmaticJumpRef.current = performance.now() + 500;
+      container.scrollTop = target;
+      activeIndexRef.current = index;
+      setActiveIndex(index);
+    };
+    apply();
+  }, []);
+
+  const scrollToIndex = useCallback((index) => {
+    const container = containerRef.current;
+    if (!container) return;
+    container.scrollTo({ top: index * container.clientHeight, behavior: 'smooth' });
+  }, []);
+
+  const insertReel = useCallback((reel) => {
+    closeOverlays();
+    const current = reelsRef.current;
+    const existingIndex = current.findIndex((item) => item.key === reel.key);
+    if (existingIndex >= 0) {
+      jumpToIndex(existingIndex);
+      return;
+    }
+    const insertAt = Math.min(current.length, activeIndexRef.current + 1);
+    setReels((prev) => {
+      if (prev.some((item) => item.key === reel.key)) return prev;
+      const copy = prev.slice();
+      copy.splice(insertAt, 0, reel);
+      return copy;
+    });
+    requestAnimationFrame(() => {
+      setTimeout(() => jumpToIndex(insertAt), 40);
+    });
+  }, [closeOverlays, jumpToIndex]);
+
+  const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
+    closeOverlays();
+    let series = seriesCache.current.get(sid);
+    if (!series) {
+      try {
+        series = await loadSeries(sid);
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
+    }
+    const reel = makeSeriesReel(sid, series, epIndex, fallback);
+    insertReel(reel);
+  }, [closeOverlays, insertReel, loadSeries, showToast]);
+
+  const resumeFromHistory = useCallback((item) => {
+    setHistoryOpen(false);
+    setBrowse(null);
+    setSearchOpen(false);
+    setSeriesSheet(null);
+    setCommentsSheet(null);
+    openEpisode(item.sid, item.epIndex, {
+      title: item.title,
+      cover: item.cover,
+      total: item.total,
+    });
+  }, [openEpisode]);
+
+  const openItemReel = useCallback((item) => {
+    setBrowse(null);
+    setSearchOpen(false);
+    setSeriesSheet(null);
+    const reel = makeSeriesReel(item.sid, null, 1, {
+      title: item.title,
+      cover: item.cover,
+      description: item.description,
+      tags: item.tags,
+      total: item.episodes,
+    });
+    insertReel(reel);
+  }, [insertReel]);
+
+  const openSeries = useCallback(async (reel) => {
+    const sid = reel.sid;
+    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: [] });
+    loadSeasons(sid).then((seasons) => {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons } : sheet));
+      prefetchSeasons(seasons, sid);
+    });
+    try {
+      const series = await loadSeries(sid);
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series, loading: false } : sheet));
+    } catch (error) {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series: null, loading: false, error: error.message } : sheet));
+    }
+  }, [loadSeries, loadSeasons, prefetchSeasons]);
+
+  const openCollectionCard = useCallback(async (entry) => {
+    const sid = String(entry.sid);
+    const localSeasons = (entry.seasons || []).map((item) => ({
+      sid: String(item.sid),
+      title: item.title,
+      season: item.season || 1,
+      total: Number(item.episodes ?? item.total) || 0,
+      cover: item.cover || '',
+    }));
+    setBrowse(null);
+    setSearchOpen(false);
+    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons });
+    loadSeasons(sid).then((seasons) => {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons } : sheet));
+      prefetchSeasons(seasons, sid);
+    });
+    try {
+      const series = await loadSeries(sid);
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series, loading: false } : sheet));
+      warmEpisode(sid, series);
+    } catch (error) {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series: null, loading: false, error: error.message } : sheet));
+    }
+  }, [loadSeries, loadSeasons, prefetchSeasons, warmEpisode]);
+
+  const switchSheetSeason = useCallback(async (sid) => {
+    const target = String(sid);
+    setSeriesSheet((sheet) => (sheet ? { ...sheet, sid: target, series: seriesCache.current.get(target) || null, loading: true, error: '' } : sheet));
+    try {
+      const series = await loadSeries(target);
+      setSeriesSheet((sheet) => (sheet && sheet.sid === target ? { ...sheet, series, loading: false } : sheet));
+      warmEpisode(target, series);
+    } catch (error) {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === target ? { ...sheet, series: null, loading: false, error: error.message } : sheet));
+    }
+  }, [loadSeries, warmEpisode]);
+
+  const releaseEndedCaches = useCallback(async () => {
+    if (!endedReels.current.size) return;
+    const activeKey = reelsRef.current[activeIndexRef.current]?.key;
+    for (const key of [...endedReels.current]) {
+      if (key === activeKey) continue;
+      const reel = reelsRef.current.find((item) => item.key === key);
+      endedReels.current.delete(key);
+      if (!reel?.sid || !reel?.vid) continue;
+      try {
+        const data = await api(`/api/cache/release?sid=${reel.sid}&vid=${reel.vid}&mode=${PLAY_MODE}`, { method: 'POST' });
+        if (data?.released) patchReel(key, { play: null });
+        else endedReels.current.add(key);
+      } catch {
+        // 释放失败时按下次切集再尝试
+      }
+    }
+  }, [patchReel]);
+
+  const handleEnded = useCallback(async (reel) => {
+    endedReels.current.add(reel.key);
+    const list = reelsRef.current;
+    if (reel.epIndex < reel.total && seriesCache.current.get(String(reel.sid))?.episodes?.[reel.epIndex]?.webAvailable === false) {
+      showToast('后续分集请在官方 App 观看');
+    } else if (reel.epIndex < reel.total) {
+      const nextKey = `${reel.sid}:${reel.epIndex + 1}`;
+      const nextIndex = list.findIndex((item) => item.key === nextKey);
+      if (nextIndex >= 0) scrollToIndex(nextIndex);
+      else openEpisode(reel.sid, reel.epIndex + 1, reel);
+    } else {
+      const ordered = await familySeasons(reel);
+      const currentIdx = ordered.findIndex((season) => String(season.sid) === String(reel.sid));
+      const nextSeason = currentIdx >= 0 && currentIdx + 1 < ordered.length ? ordered[currentIdx + 1] : null;
+      if (nextSeason) {
+        openEpisode(String(nextSeason.sid), 1, reel);
+      } else {
+        const current = reelsRef.current;
+        const familySids = new Set(ordered.map((season) => String(season.sid)));
+        const index = current.findIndex((item) => item.key === reel.key);
+        let next = index + 1;
+        while (next < current.length && familySids.has(String(current[next].sid))) next += 1;
+        if (index >= 0 && next < current.length) scrollToIndex(next);
+      }
+    }
+    setTimeout(() => { releaseEndedCaches(); }, 1500);
+  }, [familySeasons, openEpisode, releaseEndedCaches, scrollToIndex, showToast]);
+
+  const handleNextEpisode = useCallback((reel) => {
+    if (reel.epIndex >= reel.total) return;
+    if (seriesCache.current.get(String(reel.sid))?.episodes?.[reel.epIndex]?.webAvailable === false) {
+      showToast('后续分集请在官方 App 观看');
+      return;
+    }
+    primePlayback(`${reel.sid}:${reel.epIndex + 1}`, reel.key);
+    openEpisode(reel.sid, reel.epIndex + 1, reel);
+  }, [openEpisode, primePlayback, showToast]);
+
+  const toggleLike = useCallback((reel) => {
+    setLikes((prev) => {
+      const next = new Set(prev);
+      if (next.has(reel.key)) next.delete(reel.key);
+      else next.add(reel.key);
+      try {
+        localStorage.setItem('hg-likes', JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleShare = useCallback(async (reel) => {
+    const title = reel?.sid
+      ? `${reel.title || '红果短剧'} 第${reel.epIndex}集`
+      : '红果短剧';
+    const desc = String(reel?.description || '').trim().slice(0, 60);
+    const text = desc ? `${title}｜${desc}` : `${title} · 红果短剧`;
+    let url = location.href;
+    if (reel?.sid) {
+      const params = new URLSearchParams();
+      params.set('sid', reel.sid);
+      params.set('ep', String(reel.epIndex || 1));
+      if (reel.title) params.set('title', reel.title);
+      if (reel.cover) params.set('cover', reel.cover);
+      if (desc) params.set('desc', desc);
+      params.set('share', '1');
+      url = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+    }
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, text, url });
+        return;
+      }
+      await navigator.clipboard.writeText(`${text} ${url}`);
+      showToast('链接已复制');
+    } catch {
+      showToast('分享已取消');
+    }
+  }, [showToast]);
+
+  const openComments = useCallback((reel) => {
+    const stored = readStore(`hg-comments:${reel.key}`, []);
+    setCommentsSheet({ reel, comments: stored, draft: '', loading: true, notice: '' });
+    if (!/^\d{6,30}$/.test(String(reel.vid || ''))) {
+      setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false } : sheet));
+      return;
+    }
+    api(`/api/comments/${reel.sid}/${reel.vid}?limit=30`)
+      .then((data) => {
+        const remote = (data.comments || [])
+          .map((item) => ({
+            id: `r:${item.id}`,
+            text: item.content || '',
+            author: item.author || '红果用户',
+            avatar: item.avatar ? coverUrl(item.avatar.replace(/^http:/i, 'https:')) : '',
+            likes: item.likes ?? null,
+            time: item.created_at
+              ? new Date(item.created_at).toLocaleString('zh-CN', { hour12: false }).slice(0, 16)
+              : '',
+          }))
+          .filter((item) => item.text);
+        setCommentsSheet((sheet) => {
+          if (!sheet || sheet.reel.key !== reel.key) return sheet;
+          const locals = readStore(`hg-comments:${reel.key}`, []);
+          return { ...sheet, loading: false, comments: [...locals, ...remote], notice: data.notice || '' };
+        });
+      })
+      .catch(() => {
+        setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false } : sheet));
+      });
+  }, []);
+
+  const sendComment = useCallback(() => {
+    setCommentsSheet((sheet) => {
+      if (!sheet) return sheet;
+      const text = sheet.draft.trim();
+      if (!text) return sheet;
+      const comment = { id: `${Date.now()}`, text, author: '我', time: new Date().toLocaleString('zh-CN', { hour12: false }).slice(0, 16) };
+      const comments = [comment, ...sheet.comments];
+      try {
+        localStorage.setItem(`hg-comments:${sheet.reel.key}`, JSON.stringify(comments.filter((item) => !String(item.id).startsWith('r:'))));
+      } catch {}
+      return { ...sheet, comments, draft: '' };
+    });
+  }, []);
+
+  const fetchSearchResults = useCallback(async (keyword, page = 1, append = false) => {
+    const kw = String(keyword || '').trim();
+    if (!kw) return;
+    const requestId = searchSeqRef.current + 1;
+    searchSeqRef.current = requestId;
+    if (append) setSearchLoadingMore(true);
+    else {
+      setSearchLoading(true);
+      setSearchError('');
+      setSearchKeyword(kw);
+    }
+    try {
+      const data = await api(`/api/search?q=${encodeURIComponent(kw)}&page=${page}`);
+      if (searchSeqRef.current !== requestId) return;
+      const incoming = data.results || [];
+      setSearchResults((prev) => {
+        if (!append) return incoming;
+        const seen = new Set(prev.map((item) => item.sid));
+        return [...prev, ...incoming.filter((item) => !seen.has(item.sid))];
+      });
+      setSearchPage(page);
+      setSearchHasMore(data.hasMore === true);
+      if (!append) {
+        setSearchHistory((prev) => {
+          const next = [kw, ...prev.filter((item) => item !== kw)].slice(0, 12);
+          writeStore('hg-search-history', next);
+          return next;
+        });
+        requestAnimationFrame(() => {
+          searchBodyRef.current?.scrollTo({ top: 0 });
+        });
+      }
+    } catch (error) {
+      if (searchSeqRef.current !== requestId) return;
+      if (!append) {
+        setSearchError(error.message);
+        setSearchResults([]);
+      }
+    } finally {
+      if (searchSeqRef.current !== requestId) return;
+      if (append) setSearchLoadingMore(false);
+      else setSearchLoading(false);
+    }
+  }, []);
+
+  const openSearch = useCallback(() => {
+    searchSeqRef.current += 1;
+    setSearchQuery('');
+    setSearchResults([]);
+    setSearchError('');
+    setSearchKeyword('');
+    setSearchPage(1);
+    setSearchHasMore(false);
+    setSearchLoading(false);
+    setSearchLoadingMore(false);
+    setSearchOpen(true);
+  }, []);
+
+  const runSearch = useCallback((event) => {
+    event.preventDefault();
+    const keyword = searchQuery.trim();
+    if (!keyword) return;
+    fetchSearchResults(keyword, 1, false);
+  }, [searchQuery, fetchSearchResults]);
+
+  const handleSearchScroll = useCallback(() => {
+    const element = searchBodyRef.current;
+    if (!element || !searchHasMore || searchLoading || searchLoadingMore) return;
+    if (element.scrollTop + element.clientHeight >= element.scrollHeight - 320) {
+      fetchSearchResults(searchKeyword, searchPage + 1, true);
+    }
+  }, [searchHasMore, searchLoading, searchLoadingMore, searchKeyword, searchPage, fetchSearchResults]);
+
+  const clearSearchHistory = useCallback(() => {
+    writeStore('hg-search-history', []);
+    setSearchHistory([]);
+  }, []);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchBodyRef.current?.scrollTo({ top: 0 });
+  }, [searchOpen]);
+
+  const handleScroll = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (performance.now() < programmaticJumpRef.current) return;
+    const height = container.clientHeight || 1;
+    const index = Math.round(container.scrollTop / height);
+    activeIndexRef.current = index;
+    setActiveIndex((prev) => (prev === index ? prev : index));
+    if (endedReels.current.size) releaseEndedCaches();
+  }, [releaseEndedCaches]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return undefined;
+    let frame = 0;
+    let lastHeight = container.clientHeight;
+    const realign = (index) => {
+      const element = containerRef.current;
+      if (!element) return;
+      const height = element.clientHeight || 1;
+      if (height === lastHeight) return;
+      lastHeight = height;
+      programmaticJumpRef.current = performance.now() + 600;
+      element.scrollTop = index * height;
+      activeIndexRef.current = index;
+    };
+    const schedule = () => {
+      const index = activeIndexRef.current;
+      programmaticJumpRef.current = performance.now() + 600;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => requestAnimationFrame(() => realign(index)));
+    };
+    window.addEventListener('resize', schedule);
+    window.addEventListener('orientationchange', schedule);
+    document.addEventListener('fullscreenchange', schedule);
+    document.addEventListener('webkitfullscreenchange', schedule);
+    window.visualViewport?.addEventListener('resize', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('orientationchange', schedule);
+      document.removeEventListener('fullscreenchange', schedule);
+      document.removeEventListener('webkitfullscreenchange', schedule);
+      window.visualViewport?.removeEventListener('resize', schedule);
+    };
+  }, []);
+
+  const registerRef = useCallback((key, node) => {
+    if (node) reelRefs.current.set(key, node);
+    else reelRefs.current.delete(key);
+  }, []);
+
+  const registerVideo = useCallback((key, node) => {
+    if (node) videoRefs.current.set(key, node);
+    else videoRefs.current.delete(key);
+  }, []);
+
+  useEffect(() => {
+    const sync = () => setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('webkitfullscreenchange', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('webkitfullscreenchange', sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pseudoFullscreen) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setPseudoFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pseudoFullscreen]);
+
+  const activeVideoElement = useCallback(
+    () => (activeReel ? videoRefs.current.get(activeReel.key) || null : null),
+    [activeReel],
+  );
+
+  const openStandaloneFullscreen = useCallback(() => {
+    const params = new URLSearchParams();
+    if (activeReel) {
+      params.set('sid', activeReel.sid);
+      params.set('ep', String(activeReel.epIndex));
+      if (activeReel.title) params.set('title', activeReel.title);
+      if (activeReel.cover) params.set('cover', activeReel.cover);
+    }
+    const url = `${window.location.origin}${window.location.pathname}#fs=${params.toString()}`;
+    const win = window.open(url, '_blank');
+    if (win) win.opener = null;
+    else {
+      setPseudoFullscreen(true);
+      showToast('弹窗被拦截，已铺满窗口；请允许弹窗或在新标签打开后全屏');
+    }
+  }, [activeReel, showToast]);
+
+  const enterStandaloneFullscreen = useCallback(async () => {
+    const element = phoneRef.current;
+    if (!element) return;
+    setStandalonePrompt(false);
+    try {
+      if (element.requestFullscreen) await element.requestFullscreen({ navigationUI: 'hide' });
+      else if (element.webkitRequestFullscreen) element.webkitRequestFullscreen();
+      else throw new Error('unsupported');
+    } catch {
+      setPseudoFullscreen(true);
+    }
+    const video = activeVideoElement();
+    if (video) {
+      video.muted = false;
+      Promise.resolve(video.play()).catch(() => {});
+    }
+  }, [activeVideoElement]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const element = phoneRef.current;
+    if (!element) return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      return;
+    }
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      return;
+    }
+    if (window.self !== window.top && document.fullscreenEnabled === false) {
+      openStandaloneFullscreen();
+      return;
+    }
+    try {
+      if (element.requestFullscreen) await element.requestFullscreen({ navigationUI: 'hide' });
+      else if (element.webkitRequestFullscreen) element.webkitRequestFullscreen();
+      else throw new Error('unsupported');
+    } catch {
+      const video = activeVideoElement();
+      if (video && typeof video.webkitEnterFullscreen === 'function') {
+        allowNativeFullscreen.current = true;
+        try {
+          video.webkitEnterFullscreen();
+          return;
+        } catch {
+          allowNativeFullscreen.current = false;
+        }
+      }
+      setPseudoFullscreen(true);
+      showToast(
+        window.self !== window.top
+          ? '嵌入页面无法真正全屏，已铺满窗口；可在新标签打开后全屏'
+          : '浏览器不支持真正全屏，已铺满窗口',
+      );
+    }
+  }, [activeVideoElement, openStandaloneFullscreen, pseudoFullscreen, showToast]);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+      if (searchOpen || historyOpen || seriesSheet || commentsSheet) return;
+      const video = activeVideoElement();
+      if (!video) return;
+      if (event.key === ' ' || event.key === 'k' || event.key === 'K') {
+        event.preventDefault();
+        if (video.paused) Promise.resolve(video.play()).catch(() => {});
+        else video.pause();
+      } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        const delta = event.key === 'ArrowRight' ? 5 : -5;
+        const total = video.duration || 0;
+        const next = Math.max(0, (video.currentTime || 0) + delta);
+        video.currentTime = total ? Math.min(next, Math.max(0, total - 0.1)) : next;
+        showToast(delta > 0 ? `快进 ${delta} 秒` : `后退 ${-delta} 秒`);
+      } else if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        toggleFullscreen();
+      } else if (event.key === 'n' || event.key === 'N') {
+        event.preventDefault();
+        if (activeReel) handleNextEpisode(activeReel);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeReel, activeVideoElement, commentsSheet, handleNextEpisode, historyOpen, searchOpen, seriesSheet, showToast, toggleFullscreen]);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return undefined;
+    const session = navigator.mediaSession;
+    if (activeReel) {
+      try {
+        session.metadata = new MediaMetadata({
+          title: `${activeReel.title} 第${activeReel.epIndex}集`,
+          artist: '红果短剧',
+          album: activeReel.title || '',
+          artwork: activeReel.cover ? [{ src: coverUrl(activeReel.cover), sizes: '512x512', type: 'image/jpeg' }] : [],
+        });
+      } catch {
+        // 部分浏览器不支持完整元数据
+      }
+    }
+    const video = () => activeVideoElement();
+    const handlers = {
+      play: () => Promise.resolve(video()?.play()).catch(() => {}),
+      pause: () => video()?.pause(),
+      seekbackward: (details) => {
+        const node = video();
+        if (!node) return;
+        node.currentTime = Math.max(0, (node.currentTime || 0) - (details?.seekOffset || 10));
+      },
+      seekforward: (details) => {
+        const node = video();
+        if (!node) return;
+        node.currentTime = Math.min(node.duration || Infinity, (node.currentTime || 0) + (details?.seekOffset || 10));
+      },
+      seekto: (details) => {
+        const node = video();
+        if (node && Number.isFinite(details?.seekTime)) node.currentTime = details.seekTime;
+      },
+      nexttrack: () => { if (activeReel) handleNextEpisode(activeReel); },
+    };
+    for (const [action, handler] of Object.entries(handlers)) {
+      try { session.setActionHandler(action, handler); } catch { /* 浏览器不支持该动作 */ }
+    }
+    return () => {
+      for (const action of Object.keys(handlers)) {
+        try { session.setActionHandler(action, null); } catch { /* 忽略 */ }
+      }
+    };
+  }, [activeReel, activeVideoElement, handleNextEpisode]);
+
+  const currentComments = commentsSheet?.comments || [];
+  const browseGroups = useMemo(() => groupByFamily(browse?.items || []), [browse]);
+  const searchGroups = useMemo(() => groupByFamily(searchResults, { collectionsFirst: true }), [searchResults]);
+
+  return (
+    <div className={`phone${browse || historyOpen ? ' list-open' : ''}${pseudoFullscreen ? ' pseudo-fullscreen' : ''}`} ref={phoneRef}>
+      <aside className="desktop-side" aria-label="主导航">
+        <div className="desktop-brand">
+          红果<span>短剧</span>
+        </div>
+        <nav className="desktop-nav">
+          {CATEGORIES.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={browse && browse.category === item.id ? 'active' : ''}
+              onClick={() => openBrowse(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={historyOpen ? 'active' : ''}
+            onClick={() => { setBrowse(null); setHistoryOpen(true); }}
+          >
+            观看记录
+          </button>
+        </nav>
+        <p className="desktop-side-tip">红果短剧 · 网页版</p>
+      </aside>
+      <header className="topbar">
+        <div className="topbar-spacer" aria-hidden="true" />
+        <button type="button" className="desktop-search" onClick={openSearch}>
+          <SearchIcon size={18} />
+          <span>搜索你感兴趣的短剧</span>
+        </button>
+        <nav className="category-tabs" aria-label="内容分类">
+          {CATEGORIES.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={item.id === (browse?.category || category) ? 'active' : ''}
+              onClick={() => openBrowse(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <div className="topbar-actions">
+          <button type="button" className="search-entry" aria-label="搜索" onClick={openSearch}>
+            <SearchIcon />
+          </button>
+          <button type="button" className="search-entry" aria-label="观看记录" onClick={() => setHistoryOpen(true)}>
+            <HistoryIcon />
+          </button>
+        </div>
+      </header>
+
+      {standalonePrompt && (
+        <div className="fs-prompt">
+          <p className="fs-prompt-title">准备全屏播放</p>
+          <p className="fs-prompt-sub">点击下方按钮进入真正全屏</p>
+          <button type="button" className="fs-prompt-btn" onClick={enterStandaloneFullscreen}>
+            进入全屏
+          </button>
+          <button type="button" className="fs-prompt-skip" onClick={() => setStandalonePrompt(false)}>
+            稍后
+          </button>
+        </div>
+      )}
+
+      {feedError && reels.length === 0 && (
+        <div className="feed-error">
+          <p className="state-title">内容加载失败</p>
+          <p className="state-sub">{feedError}</p>
+          <button type="button" className="retry-btn" onClick={() => loadFeed(true)}>重新加载</button>
+        </div>
+      )}
+
+      <div className="feed" ref={containerRef} onScroll={handleScroll}>
+        {reels.map((reel, index) => (
+          <Reel
+            key={reel.key}
+            reel={reel}
+            active={index === activeIndex}
+            suspended={isSuspended}
+            preload={index <= activeIndex + 1 ? 'auto' : 'metadata'}
+            liked={likes.has(reel.key)}
+            fullscreen={isFullscreen || pseudoFullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            onToggleLike={toggleLike}
+            onOpenSeries={openSeries}
+            onOpenComments={openComments}
+            onShare={handleShare}
+            onEnded={handleEnded}
+            onNextEpisode={handleNextEpisode}
+            onRetry={(item) => {
+              if (PLAY_MODE === 'direct') PLAY_MODE = 'transcode';
+              prepareReel(item.key, true, true);
+            }}
+            registerRef={registerRef}
+            registerVideo={registerVideo}
+            nativeFullscreen={allowNativeFullscreen}
+            getResumeTime={getResumeTime}
+            onProgress={recordProgress}
+            onNearEnd={prefetchNextEpisode}
+            playRate={playRate}
+            onPlayRateChange={changePlayRate}
+          />
+        ))}
+        {feedLoading && reels.length === 0 && (
+          <div className="feed-skeleton">
+            <div className="spinner" />
+            <p className="state-sub">正在加载红果短剧</p>
+          </div>
+        )}
+        {feedLoading && reels.length > 0 && (
+          <div className="feed-more">
+            <div className="spinner small" />
+            <span>正在加载更多</span>
+          </div>
+        )}
+      </div>
+
+      {browse && (
+        <div className="browse-page" role="dialog" aria-label={`${browse.label}剧集列表`}>
+          <header className="browse-head">
+            <button type="button" className="icon-btn" onClick={() => setBrowse(null)} aria-label="返回视频">
+              <BackIcon />
+            </button>
+            <div className="browse-title">
+              {browse.label}
+              <span>剧集列表</span>
+            </div>
+          </header>
+          {browse.genres.length > 0 && (
+            <div className="genre-row" role="tablist" aria-label="题材筛选">
+              <button type="button" className={!browse.genre ? 'active' : ''} onClick={() => chooseGenre('')}>
+                全部
+              </button>
+              {browse.genres.map((genre) => (
+                <button
+                  key={genre.slug}
+                  type="button"
+                  className={browse.genre === genre.slug ? 'active' : ''}
+                  onClick={() => chooseGenre(genre.slug)}
+                >
+                  {genre.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="browse-scroll" ref={browseScrollRef} onScroll={handleBrowseScroll}>
+            <div className="browse-grid">
+              {browseGroups.map((item) => (
+                <button
+                  key={item.family || item.sid}
+                  type="button"
+                  className="browse-card"
+                  onClick={() => (item.seasons.length > 1 || item.seasonExplicit ? openCollectionCard(item) : openItemReel(item))}
+                >
+                  <div className="browse-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
+                    {item.seasons.length > 1
+                      ? <span className="browse-ep collection">{item.seasons.length}季合集</span>
+                      : item.seasonExplicit
+                        ? <span className="browse-ep collection">查看合集</span>
+                        : item.episodes ? <span className="browse-ep">全{item.episodes}集</span> : null}
+                    <span className="browse-play" aria-hidden="true">
+                      <PlayIcon size={34} />
+                    </span>
+                  </div>
+                  <p className="browse-name">{item.title}</p>
+                  <p className="browse-sub">
+                    {(item.tags || []).slice(0, 2).map((tag) => `#${tag}`).join(' ') || '红果短剧'}
+                  </p>
+                </button>
+              ))}
+            </div>
+            {browse.loading && (
+              <div className="browse-loading"><div className="spinner small" /><span>正在加载</span></div>
+            )}
+            {!browse.loading && browse.error && (
+              <div className="browse-empty">
+                <p>{browse.error}</p>
+                <button type="button" onClick={() => fetchBrowsePage(browse.category, 1, browse.genre)}>重新加载</button>
+              </div>
+            )}
+            {!browse.loading && !browse.error && browse.items.length === 0 && (
+              <div className="browse-empty"><p>这个分类暂时没有内容</p></div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="browse-page history-page" role="dialog" aria-label="观看记录">
+          <header className="browse-head">
+            <button type="button" className="icon-btn" onClick={() => setHistoryOpen(false)} aria-label="返回视频">
+              <BackIcon />
+            </button>
+            <div className="browse-title">
+              观看记录
+              <span>继续观看</span>
+            </div>
+            {history.length > 0 && (
+              <button type="button" className="history-clear" onClick={clearHistory}>
+                清空
+              </button>
+            )}
+          </header>
+          <div className="browse-scroll">
+            {history.length === 0 ? (
+              <div className="history-empty">
+                <p>还没有观看记录</p>
+                <span>开始播放后会自动记录进度</span>
+              </div>
+            ) : (
+              <div className="history-list">
+                {history.map((item) => {
+                  const percent = item.duration
+                    ? Math.max(1, Math.min(100, Math.round((item.time / item.duration) * 100)))
+                    : 0;
+                  return (
+                    <button
+                      key={item.sid}
+                      type="button"
+                      className="history-card"
+                      onClick={() => resumeFromHistory(item)}
+                    >
+                      <div className="history-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
+                        <span className="history-play" aria-hidden="true">
+                          <PlayIcon size={28} />
+                        </span>
+                        {percent > 0 && (
+                          <span className="history-bar" aria-hidden="true">
+                            <span style={{ width: `${percent}%` }} />
+                          </span>
+                        )}
+                      </div>
+                      <div className="history-info">
+                        <p className="history-title">{item.title}</p>
+                        <p className="history-sub">
+                          看到第 {item.epIndex} 集{percent > 0 ? ` · ${percent}%` : ''}
+                        </p>
+                        <p className="history-time">{formatRelativeTime(item.updatedAt)}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {searchOpen && (
+        <div className="sheet search-sheet" role="dialog" aria-label="搜索短剧">
+          <div className="sheet-head">
+            <button type="button" className="icon-btn" onClick={() => setSearchOpen(false)} aria-label="返回">
+              <BackIcon />
+            </button>
+            <form className="search-form" onSubmit={runSearch}>
+              <SearchIcon size={20} />
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="搜索剧名、角色或题材"
+                aria-label="搜索短剧"
+              />
+              <button type="submit">搜索</button>
+            </form>
+          </div>
+          <div className="search-body" ref={searchBodyRef} onScroll={handleSearchScroll}>
+            {searchLoading && (
+              <div className="search-loading"><div className="spinner small" /><span>正在搜索</span></div>
+            )}
+            {searchError && <p className="search-error">{searchError}</p>}
+            {!searchLoading && !searchError && searchResults.length === 0 && (
+              searchHistory.length > 0 ? (
+                <div className="search-history">
+                  <div className="search-history-head">
+                    <h4>搜索历史</h4>
+                    <button type="button" onClick={clearSearchHistory}>清空</button>
+                  </div>
+                  <div className="search-history-list">
+                    {searchHistory.map((keyword) => (
+                      <button
+                        key={keyword}
+                        type="button"
+                        className="search-history-chip"
+                        onClick={() => {
+                          setSearchQuery(keyword);
+                          fetchSearchResults(keyword, 1, false);
+                        }}
+                      >
+                        {keyword}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="search-empty">
+                  <p>输入剧名，开始刷红果短剧</p>
+                  <span>例如：少夫人、战神、重生</span>
+                </div>
+              )
+            )}
+            <div className="result-grid">
+              {searchGroups.map((item) => (
+                <button
+                  key={item.family || item.sid}
+                  type="button"
+                  className="result-card"
+                  onClick={() => (item.seasons.length > 1 || item.seasonExplicit ? openCollectionCard(item) : openItemReel(item))}
+                >
+                  <div className="result-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
+                    {item.seasons.length > 1
+                      ? <span className="result-ep collection">{item.seasons.length}季合集</span>
+                      : item.seasonExplicit
+                        ? <span className="result-ep collection">查看合集</span>
+                        : item.episodes ? <span className="result-ep">{item.episodes}集</span> : null}
+                  </div>
+                  <p className="result-title">{item.title}</p>
+                  <p className="result-desc">{item.description}</p>
+                </button>
+              ))}
+            </div>
+            {searchLoadingMore && (
+              <div className="search-loading"><div className="spinner small" /><span>正在加载更多</span></div>
+            )}
+            {!searchLoading && searchHasMore && searchResults.length > 0 && !searchLoadingMore && (
+              <button
+                type="button"
+                className="search-more"
+                onClick={() => fetchSearchResults(searchKeyword, searchPage + 1, true)}
+              >
+                加载更多
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {seriesSheet && (
+        <div className="sheet-mask" onClick={() => setSeriesSheet(null)}>
+          <div className="sheet series-sheet" onClick={(event) => event.stopPropagation()} role="dialog" aria-label="剧集简介">
+            <div className="sheet-grip" />
+            <button type="button" className="sheet-close" onClick={() => setSeriesSheet(null)} aria-label="关闭">
+              <CloseIcon />
+            </button>
+            {seriesSheet.seasons && seriesSheet.seasons.length > 1 && (
+              <div className="season-tabs">
+                <span className="season-tabs-label">合集 · 共 {seriesSheet.seasons.length} 季</span>
+                <div className="season-tabs-list">
+                  {seriesSheet.seasons.map((season) => (
+                    <button
+                      key={season.sid}
+                      type="button"
+                      className={String(season.sid) === String(seriesSheet.sid) ? 'active' : ''}
+                      onClick={() => {
+                        if (String(season.sid) !== String(seriesSheet.sid)) switchSheetSeason(season.sid);
+                      }}
+                    >
+                      第{season.season}季
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {seriesSheet.loading ? (
+              <div className="series-loading"><div className="spinner" /><span>正在加载剧集</span></div>
+            ) : seriesSheet.error ? (
+              <div className="series-loading"><p>{seriesSheet.error}</p></div>
+            ) : (
+              <>
+                <div className="series-top">
+                  <img className="series-cover" src={coverUrl(seriesSheet.series.cover)} alt="" />
+                  <div className="series-meta">
+                    <h2>{seriesSheet.series.title}</h2>
+                    <p className="series-count">全 {seriesSheet.series.total} 集</p>
+                    {seriesSheet.series.restricted && (
+                      <p className="series-restricted">
+                        官方目前仅公开前 {seriesSheet.series.playableCount ?? seriesSheet.series.total} 集可在线播放，其余分集请在官方 App 观看
+                      </p>
+                    )}
+                    <div className="series-tags">
+                      {(activeReel?.sid === seriesSheet.sid ? activeReel?.tags : []).slice(0, 3).map((tag) => (
+                        <span key={tag} className="tag">#{tag}</span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <p className="series-desc">{seriesSheet.series.description || '暂无简介'}</p>
+                <h3 className="episodes-title">选集</h3>
+                <div className="episode-grid">
+                  {seriesSheet.series.episodes.map((episode) => {
+                    const playing = activeReel?.sid === seriesSheet.sid && activeReel?.epIndex === episode.index;
+                    const locked = episode.webAvailable === false;
+                    return (
+                      <button
+                        key={`${episode.index}_${episode.vid}`}
+                        type="button"
+                        className={`${playing ? 'playing' : ''}${locked ? ' locked' : ''}`.trim()}
+                        disabled={locked}
+                        title={locked ? '该集需在官方 App 观看' : ''}
+                        onClick={() => openEpisode(seriesSheet.sid, episode.index, {
+                          title: seriesSheet.series.title,
+                          cover: seriesSheet.series.cover,
+                          description: seriesSheet.series.description,
+                          total: seriesSheet.series.total,
+                        })}
+                      >
+                        {episode.index}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {commentsSheet && (
+        <div className="sheet-mask" onClick={() => setCommentsSheet(null)}>
+          <div className="sheet comments-sheet" onClick={(event) => event.stopPropagation()} role="dialog" aria-label="评论">
+            <div className="sheet-grip" />
+            <div className="comments-head">
+              <h3>{currentComments.length} 条评论</h3>
+              <button type="button" className="icon-btn" onClick={() => setCommentsSheet(null)} aria-label="关闭">
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="comment-list">
+              {commentsSheet.loading && currentComments.length === 0 && (
+                <div className="comment-empty">
+                  <div className="spinner small" />
+                  <p>正在加载评论</p>
+                </div>
+              )}
+              {!commentsSheet.loading && currentComments.length === 0 && (
+                <div className="comment-empty">
+                  <CommentIcon />
+                  <p>还没有评论</p>
+                  <span>说点什么，抢个沙发</span>
+                </div>
+              )}
+              {currentComments.map((comment) => (
+                <div key={comment.id} className="comment-item">
+                  <div className="comment-avatar">
+                    {comment.avatar ? <img src={comment.avatar} alt="" loading="lazy" /> : (comment.author ? comment.author.slice(0, 1) : '我')}
+                  </div>
+                  <div>
+                    {comment.author && <p className="comment-author">{comment.author}</p>}
+                    <p className="comment-text">{comment.text}</p>
+                    <span className="comment-time">
+                      {comment.time}
+                      {comment.likes != null ? ` · ${comment.likes} 赞` : ''}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="comment-input">
+              <input
+                value={commentsSheet.draft}
+                onChange={(event) => setCommentsSheet((sheet) => ({ ...sheet, draft: event.target.value }))}
+                placeholder="友善评论，理性追剧"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') sendComment();
+                }}
+              />
+              <button type="button" onClick={sendComment} disabled={!commentsSheet.draft.trim()}>发送</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  );
+}

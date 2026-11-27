@@ -1,10 +1,10 @@
-# 红果短剧 8.5 正式发行源码：公开源码排除依赖、构建产物与本地运行资料。
+# 红果短剧 7.9 源码候选：公开源码排除依赖、构建产物与本地运行资料。
 /*-small.png
 
 # 依赖
 node_modules/
 dist/
-dist-*/
+dist-audit-final/
 dist-react/
 
 # 内置的 ffmpeg 二进制（约 167MB，从网络获取，不纳入版本管理）
@@ -16,15 +16,9 @@ build/ffmpeg/*
 !build/ffmpeg/COPYING.*
 !build/ffmpeg/LICENSE.md
 !build/ffmpeg/LIBREMPEG-*
-build/sdk-playback/*
-build/sdk-playback-work/
-!build/sdk-playback/README.txt
-build/hongguo-sdk-playback/
-/hongguo-sdk-playback.spec
 
 # 构建与打包输出
 release/
-release-*/
 out/
 .webpack/
 *.asar

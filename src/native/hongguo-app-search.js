@@ -16,11 +16,25 @@ function cleanTitle(value) {
     .replace(/\s+/g, ' ').trim();
 }
 
+// Same novel-pic object is also served as a shrink JPEG on byteimg, so HEIC-only covers can still be shown.
+function heicCoverFallback(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    if (!/\.heic$/i.test(url.pathname)) return '';
+    if (!['http:', 'https:'].includes(url.protocol) ||
+        !/(^|\.)(fqnovelpic\.com|byteimg\.com)$/i.test(url.hostname) ||
+        !url.pathname.startsWith('/novel-pic/') || !url.pathname.includes('~')) return '';
+    return `https://p3-novel.byteimg.com${url.pathname.split('~', 1)[0]}~tplv-shrink:640:0.image`;
+  } catch {
+    return '';
+  }
+}
+
 function appCover(value) {
   const url = String(value || '').trim();
   if (!/^https?:\/\//i.test(url)) return '';
-  // The App returns HEIC variants that Chromium may not decode; leave them blank rather than a broken card.
-  return /\.heic(?:\?|$)/i.test(url) ? '' : url;
+  // The App returns HEIC variants that Chromium may not decode; prefer the public JPEG variant, else blank.
+  return /\.heic(?:\?|$)/i.test(url) ? heicCoverFallback(url) : url;
 }
 
 async function defaultRequest(signed, deadline) {
@@ -45,33 +59,21 @@ function parseSearchPayload(payload, { page = 1 } = {}) {
   const tab = tabs.find(item => Number(item?.tab_type) === SEARCH_TAB);
   if (!tab) throw appError('App 搜索暂未返回短剧结果', 'APP_TAB_MISSING');
   const seen = new Set(), results = [];
-  const playableSeries = item => {
-    const contentType = item?.content_type == null ? 1004 : Number(item.content_type);
-    if (![1003, 1004].includes(contentType)) return false;
-    if (contentType === 1003) {
-      const albumId = String(item?.album_info?.album_id_str || item?.album_info?.album_id || '');
-      return /^\d{1,30}$/.test(albumId) && albumId === String(item?.series_id || '')
-        && Number(item.album_info?.episode_cnt) > 0;
-    }
-    return /^\d{1,30}$/.test(String(item?.series_id || ''));
-  };
   for (const cell of Array.isArray(tab.data) ? tab.data : []) {
-    const video = (Array.isArray(cell?.video_data) ? cell.video_data : []).find(playableSeries);
+    const video = (Array.isArray(cell?.video_data) ? cell.video_data : [])
+      .find(item => /^\d{1,30}$/.test(String(item?.series_id || '')));
     // Header/ad/search-suggestion cells have no video_data; their book_id is not a drama.
     if (!video) continue;
-    const contentType = String(video.content_type ?? 1004);
-    const album = contentType === '1003' ? video.album_info || {} : {};
-    const seriesId = String(contentType === '1003' ? album.album_id_str || album.album_id : video.series_id);
-    const title = cleanTitle(cell?.search_high_light?.title?.text || album.title || video.title || cell?.cell_name || '');
+    const seriesId = String(video.series_id);
+    const title = cleanTitle(cell?.search_high_light?.title?.text || video.title || cell?.cell_name || '');
     if (!title || seen.has(seriesId)) continue;
     seen.add(seriesId);
     results.push({
       series_id: seriesId,
       series_title: title,
-      cover: appCover(album.cover || video?.cover),
-      episode_count: Number(album.episode_cnt ?? video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
-      description: cleanTitle(album.intro || video?.series_intro || video?.video_desc || cell?.series_intro || ''),
-      content_type: contentType,
+      cover: appCover(video?.cover),
+      episode_count: Number(video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
+      description: cleanTitle(video?.series_intro || video?.video_desc || cell?.series_intro || ''),
       source: 'hongguo',
       url: `https://hongguoduanju.com/detail?series_id=${seriesId}`,
     });
@@ -111,4 +113,4 @@ async function searchApp(keyword, { page = 1, cursor = null, deadline = 0, reque
   return parseSearchPayload(payload, { page: pg });
 }
 
-module.exports = { searchApp, parseSearchPayload, cleanTitle, appCover, DEFAULT_TIMEOUT_MS };
+module.exports = { searchApp, parseSearchPayload, cleanTitle, appCover, heicCoverFallback, DEFAULT_TIMEOUT_MS };

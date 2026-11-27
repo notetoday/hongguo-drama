@@ -50,6 +50,21 @@ test('directory API keeps its old no-signal concurrency and successful cache reu
     assert.equal(await native.fetchEpisodeList('1'), a); assert.equal(gets, 2);
 });
 
+test('official directory accepts opaque protected episode ids (v1_*)', async () => {
+    const page = `<script>window._ROUTER_DATA=${JSON.stringify({ loaderData: {
+        'player_(series_id)/(vid)/page': { vid: 'v1_a1', series_id: '1', protectedPlayback: true, seriesDetail: {
+            series_id: '1', vid_list: ['v1_a1', 'v1_b2'], series_name: 'synthetic', accessible_episode_cnt: 2,
+        }, publicVideoSeo: { available: true, itemId: 'v1_a1', seriesId: '1' } },
+    } })}</script>`;
+    const native = loadNative({ axios: {
+        get: async () => ({ data: page }),
+        post: () => assert.fail('valid web directory must not reach legacy API'),
+    } });
+    const list = await native.fetchEpisodeList('1');
+    assert.equal(list.total, 2);
+    assert.deepEqual(list.episodes.map(episode => episode.vid), ['v1_a1', 'v1_b2']);
+});
+
 for (const oldWithoutSignal of [false, true]) {
     test(`cancel one consumer preserves the other, including no-signal=${oldWithoutSignal}`, async () => {
         const f = controlled(), a = new AbortController(), b = new AbortController();

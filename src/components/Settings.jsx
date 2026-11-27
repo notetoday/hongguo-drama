@@ -7,7 +7,6 @@ import AppearanceSettings from './AppearanceSettings';
 import ShortcutSettings from './ShortcutSettings';
 import StealthWakeRegion from './StealthWakeRegion.jsx';
 import CustomSources from './CustomSources';
-import SourcePackSettings from './SourcePackSettings';
 import BuiltinSources from './BuiltinSources';
 import AnnouncementSettings from './AnnouncementSettings';
 import { Settings, Folder, Check, Globe, X, RefreshCw, AlertCircle } from './icons';
@@ -68,32 +67,22 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
   const [loadError, setLoadError] = useState('');
   const testVersion = useRef(0);
   const savingRef = useRef(false);
-  const refreshVersion = useRef(0);
   const pictureModeRequest = useRef({ pending: false, version: 0 });
   const editedKeys = useRef(new Set());
   const savedTimer = useRef(null);
 
-  const withSettingsDefaults = value => ({ download_quality: 'auto', picture_in_picture_mode: 'custom', ...value });
-
   const loadSettings = async () => {
-    const version = ++refreshVersion.current;
     setLoadError('');
-    try {
-      const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
-      if (version === refreshVersion.current) setSettings(fresh);
-    } catch (error) {
-      if (version === refreshVersion.current) setLoadError(error.message || '设置加载失败，请重试');
-    }
+    try { setSettings({ download_quality: 'auto', picture_in_picture_mode: 'custom', ...await window.electronAPI.getSettings() }); }
+    catch (error) { setLoadError(error.message || '设置加载失败，请重试'); }
   };
 
   // 重新进入设置页时同步播放器里刚改过的共享选项；保留用户未保存的字段。
   const refreshSettings = async () => {
     if (savingRef.current) return;
-    const version = ++refreshVersion.current;
     const modeVersion = pictureModeRequest.current.version;
     try {
-      const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
-      if (version !== refreshVersion.current || savingRef.current) return;
+      const fresh = { download_quality: 'auto', picture_in_picture_mode: 'custom', ...await window.electronAPI.getSettings() };
       setSettings(prev => {
         if (!prev) return fresh;
         const merged = { ...fresh };
@@ -107,7 +96,7 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
       });
       setLoadError('');
     } catch (error) {
-      if (version === refreshVersion.current) setLoadError(error.message || '设置加载失败，请重试');
+      setLoadError(error.message || '设置加载失败，请重试');
     }
   };
 
@@ -174,31 +163,17 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
       const editable = ['root', 'name_format', 'download_quality', 'download_metadata', 'cache_next_episode', 'compat_mode', 'auto_delete_watched', 'show_danmaku_controls', 'max_concurrent', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'app_updates_enabled'];
       const submitted = {};
       for (const key of editable) {
-        if (!Object.hasOwn(next, key)) continue;
-        if (isProxy ? key.startsWith('proxy_') : editedKeys.current.has(key)) submitted[key] = next[key];
+        if (Object.hasOwn(next, key) && (editedKeys.current.has(key) || isProxy && key.startsWith('proxy_'))) submitted[key] = next[key];
       }
       if (isProxy) submitted.clear_proxy_password = next.clear_proxy_password === true && !String(next.proxy_password || '');
       const res = await window.electronAPI.saveSettings(submitted);
       if (!res?.success) throw new Error(res?.error || '设置未保存，请重试');
-      refreshVersion.current++;
       if (isProxy) closeProxy();
-      const saved = withSettingsDefaults(await window.electronAPI.getSettings());
-      if (isProxy) {
-        for (const key of [...editedKeys.current]) if (key.startsWith('proxy_')) editedKeys.current.delete(key);
-        setSettings(prev => {
-          const merged = { ...saved };
-          if (prev) {
-            for (const key of editedKeys.current) if (Object.hasOwn(prev, key)) merged[key] = prev[key];
-          }
-          return merged;
-        });
-        setDirty(editedKeys.current.size > 0);
-      } else {
-        setSettings(saved);
-        editedKeys.current.clear();
-        setDirty(false);
-      }
+      const saved = await window.electronAPI.getSettings();
+      setSettings(saved);
       window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: saved }));
+      editedKeys.current.clear();
+      setDirty(false);
       setSaved(true);
       clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setSaved(false), 2000);
@@ -262,13 +237,7 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
   useDialogKeyboard(active && proxyOpen, () => { if (!savingRef.current) closeProxy(); }, '.proxy-modal');
 
   if (!settings) {
-    return (
-      <div className="settings-container">
-        {loadError
-          ? <div role="alert"><p>{t(loadError)}</p><button className="btn btn-outline" onClick={loadSettings}>{t("重新加载")}</button></div>
-          : t('加载中...')}
-      </div>
-    );
+    return <div className="settings-container">{t(loadError ? <div role="alert"><p>{t(loadError)}</p><button className="btn btn-outline" onClick={loadSettings}>{t("重新加载")}</button></div> : '加载中...')}</div>;
   }
 
   const proxyInfo = describeProxy(settings);
@@ -318,7 +287,6 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
         <StealthWakeRegion active={active} focusRequest={wakeRegionFocus} />
       </section>}
       <BuiltinSources />
-      <SourcePackSettings />
       <CustomSources active={active} />
       <p className="settings-hint">{t("播放页顶部可开启小窗模式：窗口缩小、置顶并在支持的系统上跨虚拟桌面可见；鼠标移开时暂停隐藏，移回继续，Esc 或 Dock 可恢复主窗口。")}</p>
       <fieldset className="settings-card" disabled={saving}>
@@ -327,7 +295,7 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
           <label className="proxy-switch-row"><input type="checkbox" checked={settings.cache_next_episode !== false} onChange={event => update('cache_next_episode', event.target.checked)} /><span className="proxy-switch-text">{t("缓存后续 2 集")}<em>{t("开始播放后最多预取接下来两集可在线播放的分集，减少连续切集等待；会使用网络流量。")}</em></span></label>
           <label className="proxy-switch-row"><input type="checkbox" checked={settings.compat_mode !== false} onChange={event => update('compat_mode', event.target.checked)} /><span className="proxy-switch-text">{t("自动兼容模式")}<em>{t("无法解码时尝试转码播放，解决部分黑屏有声问题。")}</em></span></label>
           <label className="proxy-switch-row"><input type="checkbox" checked={settings.auto_delete_watched === true} onChange={event => update('auto_delete_watched', event.target.checked)} /><span className="proxy-switch-text">{t("看完自动删除")}<em>{t("看完一集后删除该集已下载的视频、在线播放缓存和转码缓存。下载文件会永久删除；需要时可重新下载。保存后生效。")}</em></span></label>
-          <label className="proxy-switch-row"><input type="checkbox" aria-label={t("优先使用红果 App 搜索")} checked={settings.search_app_enabled === true} onChange={event => update('search_app_enabled', event.target.checked)} /><span className="proxy-switch-text">{t("优先使用红果 App 搜索")}<em>{t("失败或空结果自动回退官网；关闭此项时，官网无匹配或不可用仍会尝试 App 备用搜索。")}</em></span></label>
+          <label className="proxy-switch-row"><input type="checkbox" aria-label={t("优先使用红果 App 搜索")} checked={settings.search_app_enabled === true} onChange={event => update('search_app_enabled', event.target.checked)} /><span className="proxy-switch-text">{t("优先使用红果 App 搜索")}<em>{t("失败或空结果自动回退官网；关闭此项时，官网不可用仍会尝试 App 备用搜索。")}</em></span></label>
         </div>
         <div className="settings-group">
           <span className="settings-label">{t("弹幕按钮设置")}</span>

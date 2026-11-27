@@ -19,7 +19,8 @@ async function fetchEpisodeComments(options) {
     const id = createHash('sha256').update(JSON.stringify([seriesId, episodeId, review.author, review.created_at, review.content])).digest('hex');
     if (seen.has(id)) continue;
     seen.add(id);
-    items.push({ id, content: review.content });
+    items.push({ id, content: review.content, author: review.author || '', avatar: review.avatar || '',
+      created_at: review.created_at || null, likes: review.likes ?? null });
     if (items.length >= limit) break;
   }
   // shortcut: anonymous SSR exposes a preview only; use real cursors when a public paging API exists.

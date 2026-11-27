@@ -278,7 +278,6 @@ function signPlaybackV5(input) {
     throw new TypeError('V5 base must use HTTPS without credentials or a custom port');
   }
   if (!Number.isSafeInteger(now) || now < 0 || Math.floor(now / 1000) > 0x7fffffff) throw new RangeError('V5 now must be nonnegative integer milliseconds within signed timestamp range');
-  if (!Number.isInteger(field21) || field21 < 0 || field21 > 0xffff) throw new RangeError('V5 field21 must be an unsigned 16-bit integer');
   const who = validatedValues(values);
   if (body !== null && !Buffer.isBuffer(body)) throw new TypeError('V5 body must be the original gzip Buffer');
   const hasBody = body !== null;
@@ -287,6 +286,7 @@ function signPlaybackV5(input) {
   }
   if (hasBody) try { gunzipSync(body, { maxOutputLength: 2 * 1024 * 1024 }); } catch { throw new TypeError('V5 body must contain valid bounded gzip data'); }
   const ts = Math.floor(now / 1000), bodyHash = hasBody ? md5(body) : md5(Buffer.alloc(0));
+  if (!Number.isInteger(field21) || field21 < 0 || field21 > 0xffff) throw new RangeError('V5 field21 must be an unsigned 16-bit integer');
   if (Object.hasOwn(who, 'ts')) who.ts = String(ts);
   for (let offset = 0; offset < 1024; offset++) {
     const ticket = String(now + offset);

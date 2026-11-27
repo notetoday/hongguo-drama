@@ -1,4 +1,4 @@
-// Hongguo Drama 8.5 official release: desktop runtime; server entry is server/index.cjs.
+// Hongguo Drama 7.9: desktop runtime; server entry is server/index.cjs.
 /**
  * main.js - 红果短剧 6.2 下载器（独立版）主进程
  *
@@ -58,8 +58,6 @@ const { createIpcBoundary } = require('./src/native/ipc-boundary');
 const { downloadTaskView, pathConflicts } = require('./src/native/download-task-view');
 const { createProxyConfig } = require('./src/native/proxy-config');
 const { createProxyManager } = require('./src/native/proxy-manager');
-const { registerProxyIpc } = require('./src/native/proxy-ipc');
-const { registerAppUpdateIpc } = require('./src/native/app-update-ipc');
 const { createHistoryService } = require('./src/native/history-service');
 const { createAccountController } = require('./src/native/account-controller');
 const { episodeDisplayTitle } = require('./src/native/xifan');
@@ -72,8 +70,6 @@ const { fitWindowBounds, getWindowScale, saveWindowZoom, restoreMainWindowBounds
 const { createEpisodePanelController } = require('./src/native/episode-panel');
 const { availableRelease } = require('./src/native/app-update');
 const { createAnnouncementService } = require('./src/native/app-announcements');
-const { createSourcePackService } = require('./src/native/source-pack');
-const playbackSourceOrder = require('./src/native/source-order');
 const { fetchPublicDetails } = require('./src/native/public-details');
 const { fetchEpisodeComments } = require('./src/native/episode-comments');
 const { fetchDanmaku, setDeviceIdentityFile } = require('./src/native/danmaku');
@@ -257,7 +253,6 @@ function getDefaultSettings() {
     download_quality: 'auto',
     download_metadata: false,
     custom_sources: [],
-    playback_source_order: ['openhongguo', 'sdk', 'app', 'web'],
     // 看完一集后自动删除本地文件（边看边清，避免占用磁盘）
     auto_delete_watched: false,
     // 兼容模式：本机无法解码 HEVC 时自动转码为 H.264（解决「黑屏有声」）
@@ -543,14 +538,12 @@ function upsertSeriesRegistry(data) {
     series_title: data.series_title || '未命名短剧',
     cover: data.cover || '',
     total: data.episodes.length,
-    content_type: data.content_type || '',
     web_accessible_episodes: data.web_accessible_episodes ?? null,
     episodes: data.episodes.map((e) => ({
       vid: String(e.vid),
       vid_index: e.vid_index || 0,
       title: e.title || '',
       cover: e.cover || '',
-      content_type: e.content_type || data.content_type || '',
       web_available: e.web_available ?? null,
       locked: e.locked === true,
     })),
@@ -690,15 +683,8 @@ function sourceFailureHasEmpty(error) {
   return Array.isArray(error?.sources) && error.sources.some(item => item.code === 'EMPTY_RESPONSE');
 }
 
-function sourceFailureIsPublicLimited(error) {
-  return error?.code === 'SOURCE_UNAVAILABLE'
-    && Array.isArray(error.sources)
-    && error.sources.some(item => item.code === 'PUBLIC_ACCESS_LIMITED');
-}
-
 function isDeferrableSourceError(task, error) {
   if (!/^\d{1,30}$/.test(String(task.hongguoInfo?.vid || ''))) return false;
-  if (sourceFailureIsPublicLimited(error)) return false;
   if (isTransientRegistrationFailure(error)) return true;
   if (error?.code === 'EMPTY_RESPONSE') return true;
   if (error?.code === 'SOURCE_UNAVAILABLE') {
@@ -888,9 +874,9 @@ async function verifyDownloadQuality(file, quality, existing = false, verifyDeco
   return `${Math.min(info.w, info.h)}p`;
 }
 
-async function publishDownloadFile(temporary, destination) {
+function publishDownloadFile(temporary, destination) {
   // A hard link would change the final file's ctime when deferred temporary cleanup runs.
-  await fsp.copyFile(temporary, destination, fs.constants.COPYFILE_EXCL);
+  fs.copyFileSync(temporary, destination, fs.constants.COPYFILE_EXCL);
 }
 
 async function completeNasExports(task) {
@@ -917,11 +903,10 @@ async function executeHongguoDownload(task) {
   task.cancelSource = source;
   let tmpPath, writer, temporary, finalPath;
   const numeric = /^\d{1,30}$/.test(String(vid));
-  const preferV8 = numeric;
   try {
     delete task.published;
     task.status = 'downloading'; task.cancelled = false; task.progress = 0; delete task.retryAt;
-    delete task.qualityNotice; delete task.actualQuality; delete task.sourceProvider; delete task.sdkFailure;
+    delete task.qualityNotice; delete task.actualQuality;
     sendToRenderer('download-progress', { id, progress: 0, receivedBytes: 0, totalBytes: 0, qualityNotice: '', actualQuality: null });
     const settings = getCurrentSettings();
     // Old and retried tasks retain their original policy, independent of new defaults.
@@ -1013,7 +998,7 @@ async function executeHongguoDownload(task) {
         await temporary.checkInput();
         source.token.throwIfRequested();
         checkCustomAccess(vid);
-        await publishDownloadFile(tmpPath, finalPath);
+        publishDownloadFile(tmpPath, finalPath);
         task.receivedBytes = task.totalBytes = cached.size;
         cached.lastUsed = Date.now();
         return true;
@@ -1043,29 +1028,9 @@ async function executeHongguoDownload(task) {
       }
       reusedCache = await reuseCache();
     }
-    if (!reusedCache && preferV8) {
-      task.qualityNotice = '正在获取完整片源';
-      sendToRenderer('download-progress', { id, qualityNotice: task.qualityNotice });
-    }
-    const contentType = String(hongguoInfo?.content_type || '1004');
-    const sdkBatchVids = !reusedCache ? [String(vid), ...downloadQueue
-      .filter(queued => queued && queued.status === 'pending' && queued.type === 'hongguo'
-        && String(queued.hongguoInfo?.content_type || '1004') === contentType
-        && /^\d{1,30}$/.test(String(queued.hongguoInfo?.vid || '')) && String(queued.hongguoInfo.vid) !== String(vid))
-      .map(queued => String(queued.hongguoInfo.vid))].slice(0, 8) : undefined;
-    if (!reusedCache) await withMediaRecovery(vid, hongguoInfo?.series_id, { playInfo: checkedPlayInfo, quality, allowLowerQuality,
-      content_type: hongguoInfo?.content_type, sdkPriority: false,
-      sdkBatchVids, force: true, cancelToken: source.token,
-      onSourceReady: () => {
-        if (numeric) clearHongguoSourceBackoff();
-        if (task.qualityNotice === '正在获取完整片源') {
-          task.qualityNotice = '';
-          sendToRenderer('download-progress', { id, qualityNotice: '' });
-        }
-      } }, async playInfo => {
+    if (!reusedCache) await withMediaRecovery(vid, hongguoInfo?.series_id, { playInfo: checkedPlayInfo, quality, allowLowerQuality, force: true, cancelToken: source.token,
+      onSourceReady: numeric ? clearHongguoSourceBackoff : null }, async playInfo => {
       source.token.throwIfRequested();
-      task.sourceProvider = playInfo.sourceProvider || playInfo.source || 'app';
-      if (playInfo.sdkFailure) task.sdkFailure = playInfo.sdkFailure;
       const bytevc2Executable = playInfo.codec === 'bytevc2' ? requireBytevc2Executable() : null;
       notifyQuality(Math.min(Number(playInfo.width), Number(playInfo.height)));
       task.progress = 0; task.receivedBytes = 0; task.totalBytes = 0;
@@ -1075,7 +1040,7 @@ async function executeHongguoDownload(task) {
         task.actualQuality = await verifyReceived(tmpPath, playInfo.duration);
         await temporary.checkInput();
         source.token.throwIfRequested(); checkCustomAccess(vid);
-        await publishDownloadFile(tmpPath,finalPath);
+        publishDownloadFile(tmpPath,finalPath);
         return;
       }
       const response = await requestMedia(playInfo, { cancelToken: source.token });
@@ -1122,7 +1087,7 @@ async function executeHongguoDownload(task) {
           task.actualQuality = await verifyReceived(decodedPath, playInfo.duration);
           await temporary.checkOutput();
           source.token.throwIfRequested();
-          await publishDownloadFile(decodedPath, finalPath);
+          publishDownloadFile(decodedPath, finalPath);
         } catch (error) {
           await temporary.removeOutput().catch(() => {});
           throw error;
@@ -1138,7 +1103,7 @@ async function executeHongguoDownload(task) {
           task.actualQuality = await verifyReceived(decodedPath, playInfo.duration);
           await temporary.checkOutput();
           source.token.throwIfRequested();
-          await publishDownloadFile(decodedPath, finalPath);
+          publishDownloadFile(decodedPath, finalPath);
         }
         catch (error) {
           await temporary.removeOutput().catch(() => {});
@@ -1148,7 +1113,7 @@ async function executeHongguoDownload(task) {
         task.actualQuality = await verifyReceived(tmpPath, playInfo.duration);
         await temporary.checkInput();
         source.token.throwIfRequested();
-        await publishDownloadFile(tmpPath, finalPath);
+        publishDownloadFile(tmpPath, finalPath);
       }
     });
     task.published = true;
@@ -1181,16 +1146,10 @@ async function executeHongguoDownload(task) {
       }
     } else {
       const retries = task.sourceRetries || 0;
-      const publicLimited = numeric && sourceFailureIsPublicLimited(error);
-      const accessible = Number(task.hongguoInfo?.web_accessible_episodes);
-      task.status = 'failed';
-      task.error = publicLimited
-        ? `本集不在官网公开片源范围${Number.isSafeInteger(accessible) && accessible > 0 ? `（公开源只提供前 ${accessible} 集）` : ''}；后续集需在官方 App 观看，本应用不绕过登录、付费或 DRM。`
-        : error.code === 'EEXIST' ? '下载临时文件发生冲突或已变化，已有文件已保留，请重试' : error.message;
-      task.endTime = Date.now();
+      task.status = 'failed'; task.error = error.code === 'EEXIST' ? '下载临时文件发生冲突或已变化，已有文件已保留，请重试' : error.message; task.endTime = Date.now();
       const rejection = numeric && isDownloadSourceRejection(error);
-      const rejectionRetry = !publicLimited && (rejection || isTransientRegistrationFailure(error)
-        || error.code === 'EMPTY_RESPONSE' || error.code === 'SOURCE_UNAVAILABLE' && sourceFailureHasEmpty(error));
+      const rejectionRetry = rejection || isTransientRegistrationFailure(error)
+        || error.code === 'EMPTY_RESPONSE' || error.code === 'SOURCE_UNAVAILABLE' && sourceFailureHasEmpty(error);
       const delays = rejectionRetry ? REJECTION_RETRY_DELAYS
         : error.code === 'SOURCE_UNAVAILABLE' || [404, 410].includes(error.mediaStatus)
           ? SOURCE_RETRY_DELAYS : TRANSFER_RETRY_DELAYS;
@@ -1198,16 +1157,12 @@ async function executeHongguoDownload(task) {
         holdHongguoLookups(REJECTION_RETRY_DELAYS[Math.min(sourceRejectionStreak, REJECTION_RETRY_DELAYS.length - 1)]);
         sourceRejectionStreak++;
       }
-      if (!publicLimited && retries < delays.length && (rejection || isDeferrableSourceError(task, error))) {
+      if (retries < delays.length && (rejection || isDeferrableSourceError(task, error))) {
         const delay = delays[retries];
         task.sourceRetries = retries + 1; task.retryAt = Date.now() + delay; task.sourceRetryLimit = delays.length;
         const wait = delay >= 120000 ? `${delay / 60000} 分钟` : `${delay / 1000} 秒`;
         task.error = `${error.message} 将在 ${wait}后自动重试（${retries + 1}/${delays.length}）。`;
         armSourceRetry(task);
-      } else if (publicLimited) {
-        delete task.sourceRetries;
-        delete task.sourceRetryLimit;
-        delete task.retryAt;
       }
       sendToRenderer('download-failed', { id, error: task.error, retryAt: task.retryAt || null,
         sourceRetries: task.sourceRetries || 0, sourceRetryLimit: task.sourceRetryLimit || 3, qualityNotice: '' });
@@ -1773,30 +1728,6 @@ async function searchAtSourcePage(keyword, options = {}) {
         }
       }
     }
-    let appSupplement = 0;
-    if (!appEnabled && options?.appSearch !== false && options?.fuzzy !== false
-      && !hasTitleMatch(results) && Date.now() >= appSearchCooldownUntil) {
-      const appDeadline = Math.min(deadline || Date.now() + 8000, Date.now() + 8000);
-      if (appDeadline - Date.now() < 1000) {
-        appFallbackError = '搜索时间预算已用完';
-      } else try {
-        const app = await require('./src/native/hongguo-app-search').searchApp(keyword, { page: 1, deadline: appDeadline });
-        appSearchCooldownUntil = 0;
-        const merged = new Map(results.map(item => [String(item.series_id), item]));
-        for (const item of app.results) {
-          if (!hasTitleMatch([item])) continue;
-          const id = String(item.series_id);
-          if (!merged.has(id)) merged.set(id, { ...item, app_search: true });
-          appSupplement++;
-        }
-        results = [...merged.values()];
-        if (!appSupplement) appFallbackError = 'App 搜索没有标题匹配';
-      } catch (error) {
-        appSearchCooldownUntil = Date.now() + APP_SEARCH_COOLDOWN_MS;
-        appFallbackError = error?.message || 'App 搜索不可用';
-        console.warn('[Search] 官网无标题匹配后的 App 补充搜索失败:', appFallbackError);
-      }
-    }
     // 官网没有标题匹配（常见于当天刚上线、搜索索引未同步），用 App 上新列表补搜。
     // 短剧名还要排除“老剧名包含新剧名”的遮蔽，例如搜「接班」只返回《接班人的考题》。
     // Any non-exact result can be an older title that merely contains the query.
@@ -1821,7 +1752,6 @@ async function searchAtSourcePage(keyword, options = {}) {
       hasMore: response.hasMore,
       relaxed: attempted.length > 0,
       relaxedQuery,
-      appSupplement,
       newRelease: newRelease.results.length,
       newReleaseChecked: newRelease.checked,
       newReleasePartial: newRelease.partial === true,
@@ -1931,10 +1861,10 @@ ipcMain.handle('find-series-sequels', async (_event, seriesId, options = {}) => 
 });
 
 // 搜索选中某部剧后，拉取完整分集并登记档案
-ipcMain.handle('search-resolve', async (event, seriesId, options = {}) => {
+ipcMain.handle('search-resolve', async (event, seriesId) => {
   try {
     if (!seriesId) return { success: false, error: '缺少 series_id' };
-    const data = await hongguo.fetchEpisodeList(String(seriesId), options);
+    const data = await hongguo.fetchEpisodeList(String(seriesId));
     upsertSeriesRegistry(data);
     return { success: true, data };
   } catch (error) {
@@ -2831,7 +2761,6 @@ async function seriesEpisodesData(seriesId, { withUrls = true } = {}) {
     }
     return {
       vid: episode.vid, vid_index: idx,
-      content_type: episode.content_type || entry?.content_type || '',
       title: seriesId.startsWith('xifan:')
         ? require('./src/native/xifan').episodeDisplayTitle(seriesId, seriesTitle, episode.title || '') : episode.title || '',
       web_available: episode.web_available ?? null,
@@ -3271,10 +3200,7 @@ async function requestMedia(playInfo, options = {}) {
       const cancelled = config.signal?.aborted || config.cancelToken?.reason || axios.isCancel(error);
       if (!cancelled && (error.code === 'ERR_WEB_MEDIA_ADDRESS' || error.cause?.code === 'ERR_WEB_MEDIA_ADDRESS')) {
         hongguo.markWebMediaFailure?.(playInfo);
-        const msg = web
-          ? '官网片源地址不安全，正在尝试其他片源'
-          : '片源地址校验未通过（域名解析到非公网地址，若开启代理/VPN 请检查 Fake-IP 或 DNS 设置）';
-        throw Object.assign(mediaTransferError(msg), { code: 'ERR_WEB_MEDIA_ADDRESS' });
+        throw Object.assign(mediaTransferError('官网片源地址不安全，正在尝试其他片源'), { code: 'ERR_WEB_MEDIA_ADDRESS' });
       }
       const retryable = web ? [404, 410].includes(status) || status >= 500 && status <= 599 : status === 403;
       if (!cancelled && attempt === 0 && retryable) {
@@ -3358,11 +3284,7 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
         if (!info) {
           lookup = boundedSignal(controller.signal, 30000);
           info = await awaitMediaOperation(hongguo.fetchPlayUrlSingle(vid, seriesId,
-            { quality: options.quality, allowLowerQuality: options.allowLowerQuality,
-              sdkPriority: options.sdkPriority === true,
-              content_type: options.content_type,
-              sdkBatchVids: !round ? options.sdkBatchVids : undefined, sdkFresh: round > 0,
-              force: options.force || round > 0, signal: lookup.signal }), lookup.signal);
+            { quality: options.quality, allowLowerQuality: options.allowLowerQuality, force: options.force || round > 0, signal: lookup.signal }), lookup.signal);
           throwIfAborted(lookup.signal);
         }
       } catch (error) {
@@ -3548,17 +3470,13 @@ function localPlayUrl(filePath, validate) {
  * 「Not allowed to load local resource」拒绝 file:// 请求（表现为播放器黑屏、进度 0:00）。
  * 走自定义协议后开发/打包两种模式行为一致，并且支持 Range 拖动进度。
  */
-function localMediaBody(file, options, signal) {
+function localMediaBody(file, options) {
   const stream = fs.createReadStream(file, options);
   localFileReaders.set(file, (localFileReaders.get(file) || 0) + 1);
-  const abort = () => { if (!stream.destroyed) stream.destroy(); };
-  signal?.addEventListener('abort', abort, { once: true });
   stream.once('close', () => {
-    signal?.removeEventListener('abort', abort);
-    const remaining = (localFileReaders.get(file) || 1) - 1;
-    if (remaining > 0) localFileReaders.set(file, remaining); else localFileReaders.delete(file);
+    const remaining = localFileReaders.get(file) - 1;
+    if (remaining) localFileReaders.set(file, remaining); else localFileReaders.delete(file);
   });
-  if (signal?.aborted) abort();
   return Readable.toWeb(stream);
 }
 
@@ -3567,7 +3485,7 @@ function registerLocalProtocol() {
     try {
       if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
       const filePath = mediaAccess.resolveLocal(request.url);
-      if (!filePath || !(await mediaAccess.isValidAsync(request.url))) {
+      if (!filePath || !mediaAccess.isValid(request.url)) {
         return new Response('bad path', { status: 400, headers: { 'Content-Type': 'text/plain' } });
       }
       // 只允许取视频文件，避免该协议被用来读取任意本地文件
@@ -3587,7 +3505,7 @@ function registerLocalProtocol() {
       if (range === false) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
       if (range) {
         const { start, end } = range;
-        return new Response(request.method === 'HEAD' ? null : localMediaBody(filePath, { start, end }, request.signal), {
+        return new Response(request.method === 'HEAD' ? null : localMediaBody(filePath, { start, end }), {
           status: 206,
           headers: {
             'Content-Type': 'video/mp4',
@@ -3598,7 +3516,7 @@ function registerLocalProtocol() {
         });
       }
 
-      return new Response(request.method === 'HEAD' ? null : localMediaBody(filePath, undefined, request.signal), {
+      return new Response(request.method === 'HEAD' ? null : localMediaBody(filePath), {
         status: 200,
         headers: {
           'Content-Type': 'video/mp4',
@@ -3661,8 +3579,8 @@ async function decryptContentKeyFile(input, output, contentKey, { signal, cancel
 }
 
 /** Encrypted sources and compatibility transcoding still require the complete MP4. */
-async function fetchDecryptedEpisode(vid, onProgress, seriesId, playInfo, signal, maxBytes = ONLINE_MAX_BYTES, force = false, quality = 'auto', contentType = '') {
-  return withMediaRecovery(vid, seriesId, { playInfo, signal, force, quality, content_type: contentType }, candidate =>
+async function fetchDecryptedEpisode(vid, onProgress, seriesId, playInfo, signal, maxBytes = ONLINE_MAX_BYTES, force = false, quality = 'auto') {
+  return withMediaRecovery(vid, seriesId, { playInfo, signal, force, quality }, candidate =>
     fetchDecryptedEpisodeOnce(vid, onProgress, seriesId, candidate, signal, maxBytes));
 }
 
@@ -3744,7 +3662,7 @@ async function prepareHlsEntry(playInfo,entry,signal,onProgress) {
 }
 
 ipcMain.handle('prepare-online-play', async (event, payload) => {
-  const { vid, seriesId, vidIndex, requestId, prefetch = false, force = false, allowLowerQuality = false, contentType = '' } = payload || {};
+  const { vid, seriesId, vidIndex, requestId, prefetch = false, force = false } = payload || {};
   if (!vid) return { success: false, error: '缺少 vid' };
   let quality;
   try { quality = playbackQuality(payload.quality, vid); } catch (error) { return { success: false, error: error.message }; }
@@ -3770,8 +3688,7 @@ ipcMain.handle('prepare-online-play', async (event, payload) => {
               sendToRenderer('online-play-progress',{vid:sourceVid,seriesId,vidIndex,requestId:active.requestId, ...job.progress});
             }
           };
-          const prepared = await withMediaRecovery(sourceVid,seriesId,{playInfo:checkedPlayInfo,quality,allowLowerQuality,
-            content_type:contentType,sdkPriority:true,force,signal:controller.signal},async playInfo => {
+          const prepared = await withMediaRecovery(sourceVid,seriesId,{playInfo:checkedPlayInfo,quality,force,signal:controller.signal},async playInfo => {
             const entry = {quality,codec:playInfo.codec === 'bytevc2' ? 'h264' : playInfo.codec || '',size:0,lastUsed:Date.now(),seriesId:String(seriesId||''),vidIndex:Number(vidIndex)||0};
             if (playInfo.format === 'hls') await prepareHlsEntry(playInfo,entry,controller.signal,received => progress(received,0));
             else if (!prefetch && !playInfo.spadeA && !playInfo.contentKey && playInfo.codec !== 'bytevc2') return {...entry,playInfo};
@@ -4195,7 +4112,7 @@ async function transcodeForPlayback(payload, job = { controller: new AbortContro
           }
         });
         else {
-          const buf = cached?.buffer || await fetchDecryptedEpisode(String(vid), () => {}, seriesId, playInfo, signal, ONLINE_MAX_BYTES, !!force, quality, payload.contentType || '');
+          const buf = cached?.buffer || await fetchDecryptedEpisode(String(vid), () => {}, seriesId, playInfo, signal, ONLINE_MAX_BYTES, !!force, quality);
           checkCancelled(); fs.writeFileSync(tmpInput,buf);
         }
         inputPath = tmpInput;
@@ -4285,35 +4202,19 @@ async function transcodeForPlayback(payload, job = { controller: new AbortContro
       });
       checkCancelled();
 
-      let outputInvalid = '';
-      if (code === 0 && fs.existsSync(tmpOut)) {
-        const outSize = fs.statSync(tmpOut).size;
-        if (outSize < 1024) {
-          outputInvalid = `输出文件过小（${outSize} 字节）`;
-        } else if (ffprobePath && fs.existsSync(ffprobePath)) {
-          const info = await probeVideoInfo(ffprobePath, tmpOut, job);
-          checkCancelled();
-          if (!info || info.codec !== 'h264' || !(info.w > 0) || !(info.h > 0)) {
-            outputInvalid = `输出视频轨道异常（codec=${info?.codec || 'none'}）`;
-          }
-        }
-      }
-
-      if (code !== 0 || !fs.existsSync(tmpOut) || outputInvalid) {
+      if (code !== 0 || !fs.existsSync(tmpOut)) {
         try { fs.existsSync(tmpOut) && fs.unlinkSync(tmpOut); } catch (_) {}
-        const tail = outputInvalid || stderrTail.split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300);
+        const tail = stderrTail.split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300);
         console.warn('[Compat] 转码失败 code=', code, tail);
         if (encoder !== 'libx264') {
-          if (fastConversion && !outputInvalid && /No space left|Permission denied|Input\/output error|Disk quota|Read-only file system|File too large|Cannot allocate memory|Out of memory|Invalid data found|Error while decoding|Error submitting packet|corrupt|decryption/i.test(stderrTail)) {
+          if (fastConversion && /No space left|Permission denied|Input\/output error|Disk quota|Read-only file system|File too large|Cannot allocate memory|Out of memory|Invalid data found|Error while decoding|Error submitting packet|corrupt|decryption/i.test(stderrTail)) {
             return { success: false, error: '视频输入或存储不可用，转换已停止，原视频已保留' };
           }
           hardwareFallbackReason = 'encoder-failed';
           encoder = 'libx264';
           continue;
         }
-        return { success: false, error: outputInvalid
-          ? `转码产物校验未通过（${outputInvalid}），建议开启“软件解码”播放`
-          : `软件转码失败（ffmpeg 退出码 ${code}）${tail ? '：' + tail : ''}` };
+        return { success: false, error: `软件转码失败（ffmpeg 退出码 ${code}）${tail ? '：' + tail : ''}` };
       }
       break;
     }
@@ -4380,8 +4281,6 @@ ipcMain.handle('decode-capability', async () => ({
 async function enqueueEpisodes({ seriesId, seriesTitle, episodes, cover, quality, nasDestination }) {
   if (!Array.isArray(episodes) || episodes.length === 0) return 0;
   const settings = getCurrentSettings();
-  const publicEpisodeLimit = typeof seriesRegistry === 'undefined' ? null
-    : seriesRegistry.find(item => String(item.series_id) === String(seriesId))?.web_accessible_episodes ?? null;
   const downloadQuality = normalizeDownloadQuality(quality ?? settings.download_quality);
   if (/^(xifan|hema|reelshort|dramabox|custom):/.test(String(seriesId))) {
     const current = await hongguo.fetchEpisodeList(seriesId);
@@ -4467,11 +4366,6 @@ async function enqueueEpisodes({ seriesId, seriesTitle, episodes, cover, quality
     );
     if (dup) {
       changedTasks.push({ task: dup, previous: { ...dup } });
-      if (dup.hongguoInfo) {
-        dup.hongguoInfo.content_type = ep.content_type || '';
-        dup.hongguoInfo.web_available = ep.web_available ?? null;
-        dup.hongguoInfo.web_accessible_episodes = publicEpisodeLimit;
-      }
       if (!nasDestination) dup.metadataWarning = metadataWarning;
       if (!nasDestination && !dup.nasDestination && !dup.directoryIdentity && typeof dup.savePath === 'string' && fs.existsSync(path.dirname(dup.savePath)))
         dup.directoryIdentity = readDirectoryIdentity(path.dirname(dup.savePath));
@@ -4533,9 +4427,6 @@ async function enqueueEpisodes({ seriesId, seriesTitle, episodes, cover, quality
         series_title: cleanSeriesTitle,
         vid_index: ep.vid_index,
         ep_title: ep.title,
-        content_type: ep.content_type || '',
-        web_available: ep.web_available ?? null,
-        web_accessible_episodes: publicEpisodeLimit,
       },
     };
 
@@ -4749,7 +4640,7 @@ ipcMain.handle('select-folder', async () => {
   return result.filePaths[0];
 });
 
-const SETTINGS_KEYS = ['root', 'name_format', 'max_concurrent', 'download_quality', 'download_metadata', 'export_text', 'auto_delete_watched', 'compat_mode', 'fast_conversion', 'cache_next_episode', 'playback_source_order', 'picture_in_picture_mode', 'stealth_wake_region', 'show_danmaku_controls', 'app_updates_enabled', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password'];
+const SETTINGS_KEYS = ['root', 'name_format', 'max_concurrent', 'download_quality', 'download_metadata', 'export_text', 'auto_delete_watched', 'compat_mode', 'fast_conversion', 'cache_next_episode', 'picture_in_picture_mode', 'stealth_wake_region', 'show_danmaku_controls', 'app_updates_enabled', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password'];
 
 function normalizeTextExportKinds(value) {
   return { danmaku: value?.danmaku === true, comments: value?.comments === true, reviews: value?.reviews === true };
@@ -4774,9 +4665,6 @@ function applyEditableSettings(current, incoming) {
   }
   if (Object.prototype.hasOwnProperty.call(source, 'stealth_wake_region')) merged.stealth_wake_region = validateStealthWakeRegion(source.stealth_wake_region);
   if (Object.prototype.hasOwnProperty.call(source, 'export_text')) merged.export_text = normalizeTextExportKinds(source.export_text);
-  if (Object.prototype.hasOwnProperty.call(source, 'playback_source_order')) {
-    merged.playback_source_order = playbackSourceOrder.normalizeSourceOrder(source.playback_source_order);
-  }
   if (source.clear_proxy_password === true) merged.proxy_password = '';
   else if (typeof source.proxy_password === 'string' && source.proxy_password.length > 0) merged.proxy_password = source.proxy_password;
   else merged.proxy_password = current.proxy_password || '';
@@ -4785,21 +4673,6 @@ function applyEditableSettings(current, incoming) {
 }
 
 ipcMain.handle('get-settings', async () => settingsForRenderer(getCurrentSettings()));
-ipcMain.handle('get-playback-source-order', () => ({
-  success: true,
-  order: playbackSourceOrder.getSourceOrder(),
-  availability: { sdk: sdkPlaybackAvailable() },
-}));
-ipcMain.handle('set-playback-source-order', async (_event, value) => {
-  try {
-    const order = playbackSourceOrder.normalizeSourceOrder(value);
-    store.saveSettings({ ...getCurrentSettings(), playback_source_order: order });
-    playbackSourceOrder.setSourceOrder(order);
-    return { success: true, order, availability: { sdk: sdkPlaybackAvailable() } };
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
-});
 
 async function saveSettings(settings) {
   try {
@@ -4817,10 +4690,7 @@ async function saveSettings(settings) {
     // Window/source preferences may change while the native proxy operation is pending.
     const latest = applyEditableSettings(getCurrentSettings(), settings);
     latest.download_quality = merged.download_quality;
-    try {
-      store.saveSettings(latest, { clearProxyPassword: settings?.clear_proxy_password === true && !String(settings?.proxy_password || '') });
-      playbackSourceOrder.setSourceOrder(latest.playback_source_order);
-    }
+    try { store.saveSettings(latest, { clearProxyPassword: settings?.clear_proxy_password === true && !String(settings?.proxy_password || '') }); }
     catch (error) {
       try { await applyProxyWithTimeout(current, 5000); } catch (_) { /* 旧配置也可能已不可用 */ }
       throw error;
@@ -4831,9 +4701,7 @@ async function saveSettings(settings) {
       sendToRenderer('app-update-preference', merged.app_updates_enabled !== false);
     }
     getCurrentSettings(); // 刷新并发数
-    const wasFallback = proxyStartupFallback;
     proxyStartupFallback = false;
-    if (wasFallback) ensureBackgroundSchedules();
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };
@@ -4848,9 +4716,65 @@ ipcMain.handle('save-settings', (_event, settings) => {
 });
 
 // ===== IPC：网络代理 =====
-registerProxyIpc({
-  ipcMain, axios, getCurrentSettings, applyEditableSettings,
-  resolveProxyConfig, publicProxyUrl, publicProxyError, proxyConfig, PROXY_TEST_URL,
+ipcMain.handle('get-proxy-status', async () => {
+  const settings = getCurrentSettings();
+  const resolved = resolveProxyConfig(settings);
+  return {
+    enabled: settings.proxy_enabled === true,
+    mode: resolved.mode,
+    url: publicProxyUrl(resolved.url),
+    effective: resolved.mode !== 'direct' && !!resolved.url,
+  };
+});
+
+// 用当前表单值实测代理是否连通（未保存也能测）
+ipcMain.handle('test-proxy', async (event, draft) => {
+  const settings = applyEditableSettings(getCurrentSettings(), draft);
+  const resolved = resolveProxyConfig(settings);
+  if (resolved.mode === 'custom' && !resolved.url) {
+    return { success: false, error: '请填写完整的代理地址与端口' };
+  }
+
+  // 只测 API/下载路由。system 使用启动快照，避免未保存的草稿读到当前手动/直连环境。
+  let proxyOption;
+  try { proxyOption = proxyConfig.requestOption(resolved); }
+  catch { return { success: false, error: '代理地址格式无效' }; }
+
+  const started = Date.now();
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await axios.get(PROXY_TEST_URL, {
+      timeout: 12000,
+      signal: controller.signal,
+      proxy: proxyOption,
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      validateStatus: () => true,
+    });
+    const ms = Date.now() - started;
+    if (res.status >= 200 && res.status < 400) {
+      return {
+        success: true,
+        elapsed: ms,
+        mode: resolved.mode,
+        via: publicProxyUrl(resolved.url) || '(直连)',
+        message: `红果官网连接正常（HTTP ${res.status}，耗时 ${ms}ms）`,
+      };
+    }
+    return { success: false, error: `请求返回 HTTP ${res.status}（耗时 ${ms}ms）` };
+  } catch (error) {
+    const ms = Date.now() - started;
+    const code = (error && error.code) || '';
+    let hint = publicProxyError(error.message, settings, resolved);
+    if (['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'ERR_TLS_CERT_ALTNAME_INVALID'].includes(code)) hint = `测试站点证书校验失败，连接已拒绝；请检查系统时间、证书链或代理的 HTTPS 配置（${code}）`;
+    else if (code === 'ECONNREFUSED') hint = '代理端口拒绝连接，请确认代理软件已启动、端口填写正确';
+    else if (controller.signal.aborted || code === 'ETIMEDOUT' || code === 'ECONNABORTED') hint = '连接超时，请检查代理地址/端口或代理是否可用';
+    else if (code === 'ENOTFOUND') hint = '无法解析代理地址，请检查主机名';
+    else if (/407/.test(hint)) hint = '代理需要认证，请填写用户名与密码';
+    return { success: false, error: `${hint}（耗时 ${ms}ms）`, code };
+  } finally {
+    clearTimeout(deadline);
+  }
 });
 
 // ===== IPC：下载管理 =====
@@ -5431,61 +5355,107 @@ ipcMain.handle('set-announcement-preferences', (_event, patch) => {
   return result;
 });
 
-// ===== 动态取源策略：签名包热更新，只允许声明式官方请求配置 =====
-let appSourcePacks = null;
-function sourcePackUnavailable() {
-  return { success: false, error: '动态取源服务尚未初始化，请稍后重试' };
-}
-ipcMain.handle('get-source-pack-status', () => appSourcePacks?.status() || sourcePackUnavailable());
-ipcMain.handle('set-source-pack-enabled', async (_event, enabled) => {
-  if (!appSourcePacks) return sourcePackUnavailable();
-  const result = await appSourcePacks.setEnabled(enabled !== false);
-  sendToRenderer('source-pack-status', result);
-  return result;
-});
-ipcMain.handle('check-source-pack', async () => {
-  if (!appSourcePacks) return sourcePackUnavailable();
-  const result = await appSourcePacks.check({ force: true });
-  sendToRenderer('source-pack-status', result);
-  return result;
-});
-ipcMain.handle('rollback-source-pack', async () => {
-  if (!appSourcePacks) return sourcePackUnavailable();
-  const result = await appSourcePacks.rollback();
-  sendToRenderer('source-pack-status', result);
-  return result;
-});
-
 // ===== 应用内更新：固定官方源，下载和重启均由用户确认 =====
+let updateRequest = null;
 let latestAppRelease = null;
-const appUpdateIpc = registerAppUpdateIpc({
-  ipcMain, app, shell, axios, availableRelease, APP_VERSION, IS_PREVIEW,
-  getPortableConfig: () => portableConfig,
-  proc: process,
-  getMainWindow: () => mainWindow,
-  getCurrentSettings,
-  getProxyStartupFallback: () => proxyStartupFallback,
-  matchesProxyAuth, proxyManager, resolveProxyConfig, applyProxyToSession, sendToRenderer,
-  getAppUpdateInstallerRef: () => appUpdateInstaller,
-  setAppUpdateInstallerRef: value => { appUpdateInstaller = value; },
-  getAppUpdaterRef: () => appUpdater,
-  setAppUpdaterRef: value => { appUpdater = value; },
-  loadAutoUpdater: () => require('electron-updater').autoUpdater,
-  getLatestAppRelease: () => latestAppRelease,
-  setLatestAppRelease: value => { latestAppRelease = value; },
-  getUpdateDownloadGeneration: () => updateDownloadGeneration,
-  bumpUpdateDownloadGeneration: () => { updateDownloadGeneration++; },
-  getInstallBlocker: () => {
-    if (pendingUpdateOperations) return '正在处理任务或保存设置，请稍后再安装更新。';
-    if (downloadRuns.size || downloadQueue.length || sourceRetryTimers.size) return '还有下载或等待重试的任务，请先在下载管理中暂停全部任务，再安装更新。';
-    if (mergeTasks.some(task => task.status === 'running') || compatPreparing.size || onlinePreparing.size) return '正在合并或准备视频，请等待完成或取消后再安装更新。';
-    if (storageError) return '本地数据保存异常，请先处理保存问题，再安装更新。';
-    return '';
-  },
-});
 function appUpdateSupport() {
-  return appUpdateIpc.appUpdateSupport();
+  let reason = '';
+  if (IS_PREVIEW || !app.isPackaged) reason = '开发或预览版本不支持应用内安装，请使用正式安装版。';
+  else if (process.platform === 'win32' && (portableConfig.mode === 'portable' || portableConfig.portableDir
+    || process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR)) reason = '便携版需手动更新。请先退出旧程序，再运行发布页中的 setup 安装包，并从安装后生成的快捷方式启动；安装版支持后续应用内更新。若仍用便携版，请完整解压新版并直接运行新版文件。';
+  else if (!['darwin', 'win32'].includes(process.platform)) reason = '当前系统请前往发布页手动更新。';
+  else if (process.platform === 'darwin' && (process.execPath.startsWith('/Volumes/') || process.execPath.includes('/AppTranslocation/'))) reason = '请先将应用放入“应用程序”文件夹后重新打开，再使用应用内更新。';
+  return { supported: !reason, reason };
 }
+function appUpdateState() {
+  return appUpdateInstaller?.getState() || { ...appUpdateSupport(), status: 'idle', version: null, percent: 0, error: '' };
+}
+function getAppUpdateInstaller() {
+  if (!appUpdateInstaller) {
+    appUpdater = require('electron-updater').autoUpdater;
+    appUpdater.on('login', (authInfo, callback) => {
+      if (matchesProxyAuth(authInfo)) callback(proxyManager.activeAuth.username, proxyManager.activeAuth.password);
+      else callback();
+    });
+    appUpdateInstaller = require('./src/native/app-update-installer').createUpdateInstaller({
+      updater: appUpdater,
+      currentVersion: APP_VERSION,
+      isEnabled: () => !IS_PREVIEW && getCurrentSettings().app_updates_enabled !== false,
+      installBlocker: () => {
+        if (pendingUpdateOperations) return '正在处理任务或保存设置，请稍后再安装更新。';
+        if (downloadRuns.size || downloadQueue.length || sourceRetryTimers.size) return '还有下载或等待重试的任务，请先在下载管理中暂停全部任务，再安装更新。';
+        if (mergeTasks.some(task => task.status === 'running') || compatPreparing.size || onlinePreparing.size) return '正在合并或准备视频，请等待完成或取消后再安装更新。';
+        if (storageError) return '本地数据保存异常，请先处理保存问题，再安装更新。';
+        return '';
+      },
+      emit: state => sendToRenderer('app-update-state', state),
+    });
+  }
+  return appUpdateInstaller;
+}
+ipcMain.handle('get-app-update-state', () => appUpdateState());
+ipcMain.handle('download-app-update', async () => {
+  const support = appUpdateSupport();
+  if (!support.supported) return { success: false, error: support.reason };
+  if (!latestAppRelease || getCurrentSettings().app_updates_enabled === false) return { success: false, error: '更新信息已失效，请重新检查更新。' };
+  try {
+    const request = updateDownloadGeneration;
+    const installer = getAppUpdateInstaller();
+    if (!['checking', 'downloading', 'downloaded', 'installing'].includes(installer.getState().status)) {
+      await applyProxyToSession(proxyManager.desired || resolveProxyConfig(getCurrentSettings()), [appUpdater.netSession]);
+    }
+    if (request !== updateDownloadGeneration) return { success: false, error: '更新已取消。', state: installer.getState() };
+    return await installer.download(latestAppRelease.version);
+  }
+  catch (_) { return { success: false, error: '无法准备应用内更新，请重试或前往发布页下载安装。' }; }
+});
+ipcMain.handle('cancel-app-update', () => {
+  if (appUpdateInstaller?.getState().status === 'installing') return { success: false, error: '正在安装更新，无法取消。', state: appUpdateState() };
+  updateDownloadGeneration++;
+  if (!appUpdateInstaller) return { success: true, state: appUpdateState() };
+  return appUpdateInstaller.cancel();
+});
+ipcMain.handle('install-app-update', () => {
+  if (!appUpdateInstaller) return { success: false, error: '请先完成更新下载。' };
+  return appUpdateInstaller.install();
+});
+ipcMain.handle('check-app-update', async event => {
+  if (proxyStartupFallback) return { enabled: false, release: null, error: '请先修复或明确关闭代理。' };
+  if (IS_PREVIEW || !mainWindow || event.sender !== mainWindow.webContents) return { enabled: false, release: null };
+  if (getCurrentSettings().app_updates_enabled === false) {
+    latestAppRelease = null;
+    return { enabled: false, release: null };
+  }
+  if (!updateRequest) {
+    updateRequest = axios.get('https://api.github.com/repos/jackotom/hongguo-drama/releases/latest', {
+      timeout: 10000, maxRedirects: 0, maxContentLength: 1024 * 1024,
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Hongguo-Drama-Update-Check' },
+    }).catch(() => axios.get('https://github.com/jackotom/hongguo-drama/releases/latest', {
+      // GitHub's public release endpoint does not consume the anonymous API quota.
+      timeout: 10000, maxRedirects: 0, maxContentLength: 1024 * 1024,
+      headers: { Accept: 'application/json', 'User-Agent': 'Hongguo-Drama-Update-Check' },
+      validateStatus: status => status === 200 || status === 302,
+    }).then(response => {
+      if (response.status !== 302) return response;
+      const tag = /^https:\/\/github\.com\/jackotom\/hongguo-drama\/releases\/tag\/(v?\d+\.\d+(?:\.\d+)?)$/.exec(response.headers.location || '');
+      if (!tag) throw new Error('Unexpected update redirect');
+      return { data: { tag_name: tag[1] } };
+    })).then(response => ({ release: availableRelease(response.data, APP_VERSION), error: '' }))
+      .catch(() => ({ release: null, error: '暂时无法检查更新，请检查网络后重试。' }))
+      .finally(() => { updateRequest = null; });
+  }
+  const result = await updateRequest;
+  const enabled = getCurrentSettings().app_updates_enabled !== false;
+  latestAppRelease = enabled ? result.release : null;
+  return { enabled, release: latestAppRelease, error: enabled ? result.error : '' };
+});
+ipcMain.handle('open-app-update', async event => {
+  if (IS_PREVIEW || !mainWindow || event.sender !== mainWindow.webContents || getCurrentSettings().app_updates_enabled === false) {
+    return { success: false, error: '更新信息已失效，请稍后重试' };
+  }
+  try { await shell.openExternal(latestAppRelease?.url || 'https://github.com/jackotom/hongguo-drama/releases/latest'); return { success: true }; }
+  catch { return { success: false, error: '无法打开浏览器，请稍后重试' }; }
+});
 
 // ===== 应用信息 =====
 ipcMain.handle('get-public-details', async (event, seriesId, vid) => {
@@ -5547,30 +5517,18 @@ ipcMain.handle('set-interface-language', (_event, language) => {
   return { success: true };
 });
 
-function sdkPlaybackAvailable() {
-  try {
-    const executable = require('./src/native/sdk-playback').executablePath(app);
-    return !!executable && fs.statSync(executable).isFile();
-  } catch {
-    return false;
-  }
-}
-
-ipcMain.handle('get-app-info', async () => {
-  return {
-    version: APP_VERSION,
-    brand: APP_TITLE,
-    appName: APP_TITLE,
-    platform: process.platform,
-    preview: IS_PREVIEW,
-    dataDir: app.getPath('userData'),
-    systemLocale: (await import('./src/native/ui-language.mjs')).systemLocale(
-      process.env, app.getPreferredSystemLanguages?.()[0] || app.getLocale(), process.platform),
-    configMode: portableConfig.mode,
-    configNote: portableConfig.reason || '',
-    sdkPlaybackAvailable: sdkPlaybackAvailable(),
-  };
-});
+ipcMain.handle('get-app-info', async () => ({
+  version: APP_VERSION,
+  brand: APP_TITLE,
+  appName: APP_TITLE,
+  platform: process.platform,
+  preview: IS_PREVIEW,
+  dataDir: app.getPath('userData'),
+  systemLocale: (await import('./src/native/ui-language.mjs')).systemLocale(
+    process.env, app.getPreferredSystemLanguages?.()[0] || app.getLocale(), process.platform),
+  configMode: portableConfig.mode,
+  configNote: portableConfig.reason || '',
+}));
 
 // 打开外部链接（保留给需要时调用）
 ipcMain.handle('open-external-url', async (event, url) => {
@@ -5766,24 +5724,6 @@ app.on('web-contents-created', (_event, contents) => {
   contents.session.setPermissionCheckHandler((webContents, permission, _origin, details) => allowed(webContents, permission, details));
 });
 
-let sourcePackTimerStarted = false;
-let watchHistoryTimerStarted = false;
-function ensureBackgroundSchedules() {
-  if (proxyStartupFallback) return;
-  if (appSourcePacks && !sourcePackTimerStarted) {
-    sourcePackTimerStarted = true;
-    void appSourcePacks.check().then(result => sendToRenderer('source-pack-status', result)).catch(() => {});
-    setInterval(() => {
-      if (!proxyStartupFallback) void appSourcePacks.check().then(result => sendToRenderer('source-pack-status', result)).catch(() => {});
-    }, 6 * 60 * 60 * 1000).unref();
-  }
-  if (!watchHistoryTimerStarted) {
-    watchHistoryTimerStarted = true;
-    setTimeout(() => { if (!proxyStartupFallback) void refreshWatchHistory(); }, 10000).unref();
-    setInterval(() => { if (!proxyStartupFallback) void refreshWatchHistory(); }, 15 * 60 * 1000).unref();
-  }
-}
-
 if (hasSingleInstanceLock) app.whenReady().then(async () => {
   let startupStage = '读取本地数据';
   try {
@@ -5799,7 +5739,6 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     registerStreamProtocol();
     registerLocalProtocol();
     const settings = getCurrentSettings();
-    playbackSourceOrder.setSourceOrder(settings.playback_source_order);
 
     bossKey.start();
 
@@ -5817,18 +5756,6 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
         console.log(`[Queue] 启动自动续跑 ${resumed} 个等待中任务，并发 ${MAX_CONCURRENT_DOWNLOADS}`);
         pumpQueue();
       }
-    }
-
-    try {
-      const bundledPath = path.join(__dirname, 'source-packs', 'hongguo-playback.pack.json');
-      const bundledEnvelope = JSON.parse(fs.readFileSync(bundledPath, 'utf8'));
-      appSourcePacks = createSourcePackService({
-        filePath: path.join(app.getPath('userData'), 'source-packs.json'),
-        bundledEnvelope,
-        request: (url, options) => axios.get(url, options),
-      });
-    } catch (error) {
-      console.warn('[SourcePack] 内置动态取源包不可用:', error.message);
     }
 
     app.on('activate', () => {
@@ -5868,10 +5795,11 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
         } catch (_) { /* 无窗口环境忽略 */ }
       }, 500);
     } else {
-      ensureBackgroundSchedules();
+      setTimeout(() => { void refreshWatchHistory(); }, 10000).unref();
+      setInterval(() => { void refreshWatchHistory(); }, 15 * 60 * 1000).unref();
     }
-  } catch (error) {
-    console.error(`[Startup] ${startupStage}失败:`, safeErrorText(error?.message || String(error || '')));
+  } catch (_) {
+    console.error(`[Startup] ${startupStage}失败`);
     try {
       dialog.showErrorBox(`${APP_TITLE}启动失败`, `未能完成${startupStage}。请退出后重试；若仍失败，请将此提示反馈给开发者。已有资料不会被清空。`);
     } finally { app.quit(); }
@@ -5891,7 +5819,7 @@ app.on('before-quit', event => {
   if (compatClearing) pending.push(compatClearing);
   if (mergeTempCleanup) pending.push(mergeTempCleanup);
   const downloading = downloadRuns.size || downloadQueue.length || sourceRetryTimers.size;
-  if (!pending.length && !downloading) { bossKey.dispose(); quitReady = true; return; }
+  if (!pending.length && !downloading) { quitReady = true; return; }
   event.preventDefault();
   if (downloading) {
     try { pauseAllTasks(); }

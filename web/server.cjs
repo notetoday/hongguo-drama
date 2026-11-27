@@ -1,0 +1,908 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { spawn, execFile } = require('node:child_process');
+const axios = require('axios');
+
+const hongguo = require('../src/native/hongguo');
+const catalog = require('../src/native/hongguo-app-catalog');
+const { searchApp } = require('../src/native/hongguo-app-search');
+const { searchHongguo } = require('../src/native/hongguo-search');
+const { fetchEpisodeComments } = require('../src/native/episode-comments');
+const { fetchPublicDetails } = require('../src/native/public-details');
+const { seasonTitle } = require('../src/native/watch-history');
+
+const PORT = Number(process.env.PORT || 5173);
+const HOST = process.env.HOST || '0.0.0.0';
+const DIST = path.join(__dirname, 'dist');
+const CACHE = process.env.WEB_CACHE_DIR || path.join(__dirname, '.cache');
+const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
+const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
+const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
+const MAX_JOBS = 1;
+const TRANSCODE_VERSION = 'hq1080u20';
+const DIRECT_VERSION = 'direct';
+const MAX_CACHE_BYTES = Number(process.env.WEB_CACHE_MAX_BYTES || 20 * 1024 * 1024 * 1024);
+const CACHE_SWEEP_MS = Number(process.env.WEB_CACHE_SWEEP_MS || 10 * 60 * 1000);
+const JOB_TTL_MS = Number(process.env.WEB_JOB_TTL_MS || 60 * 60 * 1000);
+const IMAGE_HOSTS = [
+  'byteimg.com',
+  'douyinpic.com',
+  'pstatp.com',
+  'bytecdn.cn',
+  'snssdk.com',
+  'bytedance.com',
+  'ibytedtos.com',
+  'fqnovelpic.com',
+];
+
+fs.mkdirSync(CACHE, { recursive: true });
+
+const CACHEABLE = new Map();
+const jobs = new Map();
+const queue = [];
+const activeStreams = new Map();
+let running = 0;
+let sweeping = false;
+
+function fail(message, status = 400, code) {
+  return Object.assign(new Error(message), { status, code });
+}
+
+function safeMessage(error) {
+  return String(error?.message || '处理失败')
+    .replace(/https?:\/\/[^\s"']+/gi, '[来源地址]')
+    .slice(0, 240);
+}
+
+const LOCKED_EPISODE_CODES = new Set([
+  'EMPTY_RESPONSE', 'NO_PLAYABLE_SOURCE', 'PREVIEW_ONLY', 'NO_SOURCE', 'HTTP_404', 'BUSINESS_REJECTED',
+  'PUBLIC_ACCESS_LIMITED',
+]);
+
+function userErrorMessage(error) {
+  const code = String(error?.code || '');
+  const message = safeMessage(error);
+  if (LOCKED_EPISODE_CODES.has(code) || /HTTP 404|兜底接口未返回|空响应/.test(message)) {
+    return '该集官方暂未开放，目前仅能播放官方公开的集数';
+  }
+  return message;
+}
+
+function numeric(value) {
+  return typeof value === 'string' && /^\d{1,30}$/.test(value) ? value : null;
+}
+
+function vidParam(value) {
+  return typeof value === 'string' && /^(?:\d{1,30}|v1_[A-Za-z0-9_-]{1,80})$/.test(value) ? value : null;
+}
+
+function cacheTag(mode) {
+  return mode === 'direct' ? DIRECT_VERSION : TRANSCODE_VERSION;
+}
+
+function cacheFiles(sid, vid, mode = 'transcode') {
+  const base = path.join(CACHE, `${sid}_${vid}_${cacheTag(mode)}`);
+  return {
+    base,
+    final: `${base}.mp4`,
+    decrypted: `${base}.dec.mp4`,
+    partial: `${base}.part.mp4`,
+    meta: `${base}.json`,
+  };
+}
+
+function cacheBaseOf(name) {
+  return name.replace(/\.(dec\.mp4|part\.mp4|mp4|json)$/, '');
+}
+
+async function sweepCache() {
+  if (sweeping || !(MAX_CACHE_BYTES > 0)) return;
+  sweeping = true;
+  try {
+    const names = await fsp.readdir(CACHE);
+    const groups = new Map();
+    for (const name of names) {
+      if (!/\.(mp4|json)$/.test(name)) continue;
+      const base = cacheBaseOf(name);
+      if (!base) continue;
+      const file = path.join(CACHE, name);
+      let stat;
+      try {
+        stat = await fsp.stat(file);
+      } catch {
+        continue;
+      }
+      const group = groups.get(base) || { base, size: 0, mtime: 0, files: [] };
+      group.size += stat.size;
+      group.mtime = Math.max(group.mtime, stat.mtimeMs);
+      group.files.push(file);
+      groups.set(base, group);
+    }
+
+    const protectedBases = new Set([...activeStreams.keys()].map((key) => path.basename(key)));
+    for (const job of jobs.values()) {
+      if (job.status !== 'error') {
+        protectedBases.add(path.basename(cacheFiles(job.sid, job.vid, job.mode).base));
+      }
+    }
+
+    let total = 0;
+    for (const group of groups.values()) total += group.size;
+    if (total <= MAX_CACHE_BYTES) return;
+
+    const now = Date.now();
+    const candidates = [...groups.values()]
+      .filter((group) => !protectedBases.has(group.base) && now - group.mtime > 60000)
+      .sort((a, b) => a.mtime - b.mtime);
+
+    let removed = 0;
+    for (const group of candidates) {
+      if (total <= MAX_CACHE_BYTES) break;
+      for (const file of group.files) {
+        await fsp.rm(file, { force: true }).catch(() => {});
+      }
+      total -= group.size;
+      removed += group.size;
+      const groupName = path.basename(group.base);
+      for (const [jobKey, job] of jobs) {
+        if (job.status === 'ready' && `${job.sid}_${job.vid}_${job.mode}` === groupName) {
+          jobs.delete(jobKey);
+        }
+      }
+    }
+    if (removed > 0) {
+      console.log(`缓存清理完成：释放 ${(removed / 1024 / 1024).toFixed(1)}MB，当前约 ${(total / 1024 / 1024).toFixed(1)}MB`);
+    }
+  } catch (error) {
+    console.log(`缓存清理失败：${safeMessage(error)}`);
+  } finally {
+    sweeping = false;
+  }
+}
+
+function getCachedMeta(sid, vid, mode) {
+  try {
+    return JSON.parse(fs.readFileSync(cacheFiles(sid, vid, mode).meta, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function rememberMeta(sid, vid, mode, value) {
+  try {
+    fs.writeFileSync(cacheFiles(sid, vid, mode).meta, JSON.stringify(value));
+  } catch {}
+}
+
+function probeDuration(file) {
+  return new Promise((resolve) => {
+    execFile(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file], { timeout: 30000 }, (error, stdout) => {
+      if (error) return resolve(0);
+      const value = Number(String(stdout).trim());
+      resolve(Number.isFinite(value) && value > 0 ? value : 0);
+    });
+  });
+}
+
+function probeCodec(file) {
+  return new Promise((resolve) => {
+    execFile(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'default=nw=1:nk=1', file], { timeout: 30000 }, (error, stdout) => {
+      if (error) return resolve('');
+      resolve(String(stdout).trim().toLowerCase());
+    });
+  });
+}
+
+function transcode(input, output, duration, onProgress) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-y', '-v', 'error', '-nostdin',
+      '-i', input,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20',
+      '-maxrate', '8000k', '-bufsize', '16000k', '-pix_fmt', 'yuv420p',
+      '-vf', "scale='min(1080,iw)':-2",
+      '-c:a', 'copy',
+      '-movflags', '+faststart',
+      '-progress', 'pipe:1',
+      output,
+    ];
+    const child = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    try {
+      os.setPriority(child.pid, 10);
+    } catch {
+      // 无权限或平台不支持时保持默认优先级
+    }
+    let stderr = '';
+    let lastReport = 0;
+    child.stdout.on('data', (chunk) => {
+      const text = chunk.toString();
+      const match = /out_time_ms=(\d+)/.exec(text);
+      if (!match || !duration) return;
+      const now = Date.now();
+      if (now - lastReport < 700) return;
+      lastReport = now;
+      const seconds = Number(match[1]) / 1000000;
+      onProgress(Math.max(0, Math.min(1, seconds / duration)));
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 4000) stderr += chunk.toString();
+    });
+    child.on('error', (error) => reject(fail(`转码工具不可用：${error.message}`, 500, 'TRANSCODER_MISSING')));
+    child.on('close', (code) => {
+      if (code === 0) return resolve();
+      reject(fail(`视频转码失败（${code}）${stderr ? '' : ''}`, 500, 'TRANSCODE_FAILED'));
+    });
+  });
+}
+
+function remux(input, output) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(FFMPEG, ['-y', '-v', 'error', '-nostdin', '-i', input, '-c', 'copy', '-movflags', '+faststart', output], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 4000) stderr += chunk.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) return resolve();
+      reject(new Error(`封装失败（${code}）${stderr.slice(0, 300)}`));
+    });
+  });
+}
+
+async function runJob(job) {
+  const { sid, vid, mode = 'transcode' } = job;
+  const files = cacheFiles(sid, vid, mode);
+  try {
+    job.phase = '获取片源';
+    job.progress = 3;
+    let play = null;
+    try {
+      play = await hongguo.fetchPlayUrlSingle(vid, sid, {
+        quality: '720p', allowLowerQuality: true, signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      play = null;
+    }
+    if (!play?.url) {
+      play = await hongguo.fetchPlayUrlSingle(vid, sid, { quality: 'auto', allowLowerQuality: true });
+    }
+    if (!play?.url) throw fail(play?.error || '未取得可播放片源', 502, 'NO_SOURCE');
+
+    if (play.publicFallback) {
+      job.status = 'ready';
+      job.progress = 100;
+      job.phase = '就绪（官方公开片源）';
+      job.remoteUrl = play.url;
+      job.remoteAt = Date.now();
+      job.updatedAt = Date.now();
+      return;
+    }
+
+    job.phase = '下载视频';
+    job.progress = 8;
+    const response = await axios.get(play.url, {
+      responseType: 'arraybuffer',
+      timeout: 120000,
+      maxContentLength: MAX_SOURCE_BYTES,
+      maxBodyLength: MAX_SOURCE_BYTES,
+      headers: {
+        'User-Agent': play.userAgent || hongguo.UA,
+        'Accept-Encoding': 'identity',
+        ...(play.referer ? { Referer: play.referer } : {}),
+      },
+    });
+    job.progress = 26;
+    let data = Buffer.from(response.data);
+    if (!data.length) throw fail('片源为空响应', 502, 'EMPTY_SOURCE');
+
+    job.phase = '解密视频';
+    job.progress = 30;
+    if (play.contentKey) {
+      if (!/^[a-f\d]{32}$/i.test(play.contentKey)) throw fail('解密信息无效', 502, 'BAD_KEY');
+      data = hongguo.decryptMp4Buffer(data, Buffer.from(play.contentKey, 'hex'));
+    }
+    await fsp.writeFile(files.decrypted, data, { mode: 0o600 });
+
+    const duration = await probeDuration(files.decrypted);
+    const codec = mode === 'direct' ? '' : await probeCodec(files.decrypted);
+    if (mode === 'direct' || codec === 'h264') {
+      job.phase = '整理片源';
+      job.progress = 55;
+      try {
+        await remux(files.decrypted, files.partial);
+        await fsp.rm(files.decrypted, { force: true });
+      } catch {
+        await fsp.rename(files.decrypted, files.partial);
+      }
+    } else {
+      job.phase = '转码适配';
+      job.progress = 34;
+      await transcode(files.decrypted, files.partial, duration, (ratio) => {
+        job.progress = 34 + Math.floor(ratio * 64);
+      });
+      await fsp.rm(files.decrypted, { force: true });
+    }
+    await fsp.rename(files.partial, files.final);
+    rememberMeta(sid, vid, mode, {
+      sid, vid,
+      mode,
+      title: play.title || '',
+      codec: play.codec || '',
+      duration,
+      quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
+      createdAt: Date.now(),
+    });
+    job.progress = 100;
+    job.phase = '就绪';
+    job.status = 'ready';
+  } catch (error) {
+    job.status = 'error';
+    job.error = userErrorMessage(error);
+    job.code = error.code || 'PLAY_FAILED';
+    await fsp.rm(files.partial, { force: true }).catch(() => {});
+    await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+  } finally {
+    running -= 1;
+    job.updatedAt = Date.now();
+    pump();
+    if (job.status === 'ready') sweepCache();
+  }
+}
+
+function pruneState() {
+  const now = Date.now();
+  for (const [key, job] of jobs) {
+    if ((job.status === 'ready' || job.status === 'error') && now - job.updatedAt > JOB_TTL_MS) {
+      jobs.delete(key);
+    }
+  }
+  for (const [key, entry] of CACHEABLE) {
+    if (!(entry.expires > now)) CACHEABLE.delete(key);
+  }
+}
+
+function pump() {
+  while (running < MAX_JOBS && queue.length) {
+    const job = queue.shift();
+    if (job.status !== 'queued') continue;
+    running += 1;
+    job.status = 'processing';
+    job.updatedAt = Date.now();
+    runJob(job);
+  }
+}
+
+function ensureJob(sid, vid, mode = 'transcode', priority = false) {
+  const key = `${sid}_${vid}_${mode}`;
+  const existing = jobs.get(key);
+  if (existing && existing.remoteUrl && Date.now() - (existing.remoteAt || 0) > 15 * 60 * 1000) jobs.delete(key);
+  else if (existing && existing.status !== 'error') {
+    if (priority && existing.status === 'queued' && !existing.priority) {
+      existing.priority = true;
+      const index = queue.indexOf(existing);
+      if (index >= 0) queue.splice(index, 1);
+      queue.unshift(existing);
+    }
+    return existing;
+  }
+  if (existing && existing.status === 'error') jobs.delete(key);
+  const cached = getCachedMeta(sid, vid, mode);
+  if (cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
+    const ready = { sid, vid, mode, status: 'ready', progress: 100, phase: '就绪', error: null, updatedAt: Date.now(), cached: true };
+    jobs.set(key, ready);
+    return ready;
+  }
+  const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, createdAt: Date.now(), updatedAt: Date.now() };
+  jobs.set(key, job);
+  if (priority) queue.unshift(job);
+  else queue.push(job);
+  pump();
+  return job;
+}
+
+function publicJob(job) {
+  const ready = job.status === 'ready';
+  const suffix = job.mode === 'direct' ? '?mode=direct' : '';
+  return {
+    sid: job.sid,
+    vid: job.vid,
+    mode: job.mode || 'transcode',
+    status: job.status,
+    progress: Math.round(job.progress || 0),
+    phase: job.phase,
+    error: job.error || null,
+    url: ready ? (job.remoteUrl || `/api/stream/${job.sid}/${job.vid}${suffix}`) : null,
+  };
+}
+
+function cached(key, ms, loader) {
+  const entry = CACHEABLE.get(key);
+  if (entry && entry.expires > Date.now()) return entry.value;
+  const promise = Promise.resolve().then(loader).then((value) => {
+    CACHEABLE.set(key, { value, expires: Date.now() + ms });
+    return value;
+  }).catch((error) => {
+    CACHEABLE.delete(key);
+    throw error;
+  });
+  CACHEABLE.set(key, { value: promise, expires: Date.now() + ms });
+  return promise;
+}
+
+function normalizedTitle(title) {
+  return String(title || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+}
+
+// 除「第N季／（N）」外，红果常见「剧名3」这种尾部数字表示续季，这里一并归族。
+function webSeason(title) {
+  const text = normalizedTitle(title);
+  const parsed = seasonTitle(text);
+  if (parsed.explicit && !parsed.invalid) return parsed;
+  const match = text.match(/^(.*[^\d])([2-9])$/);
+  if (match && match[1].length >= 2) return { base: match[1], season: Number(match[2]), explicit: true };
+  return parsed;
+}
+
+function withSeason(item) {
+  const parsed = webSeason(item.title || '');
+  if (!parsed.base || parsed.invalid) return { ...item, family: '', season: 0, seasonExplicit: false };
+  return { ...item, family: parsed.base, season: parsed.season, seasonExplicit: parsed.explicit === true };
+}
+
+async function getFeed(page, category, genre) {
+  const result = await catalog.browseList({ category, page, genre: genre || '' });
+  if (!result.success) throw fail(result.error || '目录加载失败', 502, result.code);
+  return {
+    results: (result.results || []).map((item) => withSeason({
+      sid: item.series_id,
+      title: item.series_title,
+      cover: item.cover,
+      description: item.description,
+      tags: item.tags || [],
+      episodes: item.episode_count,
+    })),
+    genres: result.genres || [],
+    hasMore: result.hasMore === true,
+    page,
+  };
+}
+
+async function getSeries(sid) {
+  const result = await hongguo.fetchEpisodeList(sid, { deadline: Date.now() + 25000 });
+  if (String(result.series_id) !== sid || !Array.isArray(result.episodes) || !result.episodes.length) {
+    throw fail('剧集目录无效', 502, 'BAD_SERIES');
+  }
+  let description = String(result.series_intro || '');
+  if (!description) {
+    try {
+      const details = await fetchPublicDetails(sid);
+      if (details?.success && details.description) description = String(details.description);
+    } catch {
+      // 简介缺失不影响播放
+    }
+  }
+  const playableCount = result.episodes.filter((episode) => String(episode.vid || '')).length;
+  const declaredTotal = Math.max(Number(result.declared_total) || 0, result.episodes.length);
+  return {
+    sid,
+    title: String(result.series_title || '未命名短剧'),
+    cover: String(result.cover || ''),
+    description,
+    total: result.episodes.length,
+    declaredTotal,
+    playableCount,
+    restricted: result.episodes.length < declaredTotal,
+    episodes: result.episodes.map((episode, index) => ({
+      vid: String(episode.vid),
+      index: index + 1,
+      title: episode.title || `第${index + 1}集`,
+      webAvailable: Boolean(String(episode.vid || '')),
+    })),
+  };
+}
+
+async function getSearch(keyword, page) {
+  const [app, web] = await Promise.allSettled([
+    searchApp(keyword, { page }),
+    searchHongguo(keyword, { page, retries: 1, deadline: Date.now() + 15000 }),
+  ]);
+  const webList = web.status === 'fulfilled' ? web.value.results || [] : [];
+  const appList = app.status === 'fulfilled' ? app.value.results || [] : [];
+  if (app.status === 'rejected' && web.status === 'rejected') {
+    throw fail('搜索暂不可用，请稍后重试', 502, 'SEARCH_FAILED');
+  }
+  const rich = new Map();
+  for (const item of webList) {
+    rich.set(String(item.series_id), {
+      cover: item.cover || '',
+      description: item.description || '',
+      tags: item.tags || [],
+      title: item.series_title || '',
+    });
+  }
+  const ordered = appList.length ? appList : webList;
+  const results = [];
+  const seen = new Set();
+  for (const item of ordered) {
+    const sid = String(item.series_id);
+    if (!/^\d{1,30}$/.test(sid) || seen.has(sid)) continue;
+    seen.add(sid);
+    const extra = rich.get(sid) || {};
+    results.push({
+      sid,
+      title: item.series_title || extra.title || '未命名短剧',
+      cover: extra.cover || item.cover || '',
+      description: extra.description || item.description || '',
+      tags: extra.tags || item.tags || [],
+      episodes: Number(item.episode_count) || 0,
+    });
+  }
+  for (const item of webList) {
+    const sid = String(item.series_id);
+    if (seen.has(sid) || !/^\d{1,30}$/.test(sid)) continue;
+    seen.add(sid);
+    results.push({
+      sid,
+      title: item.series_title || '未命名短剧',
+      cover: item.cover || '',
+      description: item.description || '',
+      tags: item.tags || [],
+      episodes: Number(item.episode_count) || 0,
+    });
+  }
+  return {
+    results: results.map(withSeason),
+    page,
+    hasMore: app.status === 'fulfilled' ? app.value.hasMore === true : web.value.hasMore === true,
+  };
+}
+
+async function getSeasons(sid) {
+  const series = await cached(`series:${sid}`, 600000, () => getSeries(sid));
+  const parsed = webSeason(series.title || '');
+  if (!parsed.base || parsed.invalid) {
+    return { base: '', seasons: [{ sid, title: series.title, season: 1, total: series.total, cover: series.cover }] };
+  }
+  const collected = new Map();
+  const add = (item) => {
+    const id = String(item?.sid || '');
+    if (!/^\d{1,30}$/.test(id)) return;
+    const info = webSeason(item.title || '');
+    if (!info.base || info.invalid || info.base !== parsed.base) return;
+    if (collected.has(id)) return;
+    collected.set(id, {
+      sid: id,
+      title: item.title || series.title,
+      season: info.season,
+      total: Number(item.episodes ?? item.total) || 0,
+      cover: item.cover || '',
+    });
+  };
+  add({ sid, title: series.title, total: series.total, cover: series.cover });
+  for (let page = 1; page <= 2; page += 1) {
+    try {
+      const data = await cached(`season-search:${parsed.base}:${page}`, 300000, () => getSearch(parsed.base, page));
+      for (const item of data.results || []) add(item);
+      if (data.hasMore !== true) break;
+    } catch {
+      break;
+    }
+  }
+  const seasons = [...collected.values()].sort((left, right) => left.season - right.season);
+  return { base: parsed.base, seasons };
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function sendJson(response, status, value) {
+  if (response.headersSent) return;
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  response.end(JSON.stringify(value));
+}
+
+function sendFile(response, request, file) {
+  const stat = fs.statSync(file);
+  const range = request.headers.range;
+  const ext = path.extname(file).toLowerCase();
+  const cacheControl = ext === '.mp4'
+    ? 'public, max-age=3600'
+    : file.includes(`${path.sep}assets${path.sep}`)
+      ? 'public, max-age=31536000, immutable'
+      : 'no-cache';
+  const baseHeaders = {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': cacheControl,
+    'Accept-Ranges': 'bytes',
+  };
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match) return sendJson(response, 416, { success: false, error: '范围无效' });
+    let start = match[1] ? Number(match[1]) : 0;
+    let end = match[2] ? Number(match[2]) : stat.size - 1;
+    if (!match[1] && match[2]) {
+      start = Math.max(0, stat.size - Number(match[2]));
+      end = stat.size - 1;
+    }
+    if (start >= stat.size || end >= stat.size || start > end) {
+      response.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      return response.end();
+    }
+    response.writeHead(206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Content-Length': end - start + 1,
+    });
+    if (request.method === 'HEAD') return response.end();
+    return fs.createReadStream(file, { start, end }).pipe(response);
+  }
+  response.writeHead(200, { ...baseHeaders, 'Content-Length': stat.size });
+  if (request.method === 'HEAD') return response.end();
+  return fs.createReadStream(file).pipe(response);
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
+function requestOrigin(request) {
+  const host = String(request.headers['x-forwarded-host'] || request.headers.host || 'localhost')
+    .split(',')[0]
+    .trim();
+  let proto = String(request.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  if (!proto) proto = /^(localhost|127\.0\.0\.1|\[::1\])(?::|$)/.test(host) ? 'http' : 'https';
+  return `${proto}://${host}`;
+}
+
+function sendShareHtml(request, response, file, url) {
+  const sid = String(url.searchParams.get('sid') || '');
+  if (!/^\d{1,30}$/.test(sid)) {
+    sendFile(response, request, file);
+    return;
+  }
+  const origin = requestOrigin(request);
+  const ep = Math.max(1, Math.min(9999, Number(url.searchParams.get('ep')) || 1));
+  const rawTitle = String(url.searchParams.get('title') || '').trim() || '红果短剧';
+  const rawDesc = String(url.searchParams.get('desc') || '').trim().slice(0, 120);
+  const cover = String(url.searchParams.get('cover') || '');
+  const image = /^https:\/\//i.test(cover) ? `${origin}/api/image?url=${encodeURIComponent(cover)}` : '';
+  const title = `${rawTitle} 第${ep}集`;
+  const description = rawDesc ? `${rawDesc} · 红果短剧` : `${title}，红果短剧免费在线观看`;
+  const shareUrl = `${origin}${url.pathname}${url.search}`;
+  const tags = [
+    `<title>${escapeHtml(title)}</title>`,
+    `<meta name="description" content="${escapeHtml(description)}" />`,
+    `<meta property="og:type" content="video.other" />`,
+    `<meta property="og:site_name" content="红果短剧" />`,
+    `<meta property="og:title" content="${escapeHtml(title)}" />`,
+    `<meta property="og:description" content="${escapeHtml(description)}" />`,
+    `<meta property="og:url" content="${escapeHtml(shareUrl)}" />`,
+    image ? `<meta property="og:image" content="${escapeHtml(image)}" />` : '',
+    image ? `<meta property="og:image:secure_url" content="${escapeHtml(image)}" />` : '',
+    image ? '<meta name="twitter:card" content="summary_large_image" />' : '<meta name="twitter:card" content="summary" />',
+    image ? `<meta name="twitter:image" content="${escapeHtml(image)}" />` : '',
+  ].filter(Boolean).join('\n    ');
+  const html = fs
+    .readFileSync(file, 'utf8')
+    .replace(/<title>[\s\S]*?<\/title>/i, '')
+    .replace('</head>', `  ${tags}\n  </head>`);
+  response.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'Content-Length': Buffer.byteLength(html),
+  });
+  response.end(html);
+}
+
+async function serveStatic(request, response, pathname, url) {
+  let file = path.join(DIST, pathname === '/' ? 'index.html' : pathname);
+  if (!file.startsWith(DIST)) throw fail('路径无效', 403);
+  try {
+    if (!fs.statSync(file).isFile()) throw new Error('not file');
+  } catch {
+    file = path.join(DIST, 'index.html');
+    if (!fs.existsSync(file)) throw fail('前端尚未构建，请运行 npm run build:web', 404);
+  }
+  if (path.basename(file) === 'index.html') {
+    sendShareHtml(request, response, file, url);
+    return;
+  }
+  sendFile(response, request, file);
+}
+
+const server = http.createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url, 'http://localhost');
+    const pathname = decodeURIComponent(url.pathname);
+    if (!pathname.startsWith('/api/')) {
+      if (!['GET', 'HEAD'].includes(request.method)) throw fail('方法不允许', 405);
+      return serveStatic(request, response, pathname, url);
+    }
+
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    if (pathname === '/api/health') return sendJson(response, 200, { success: true, status: 'ok' });
+
+    if (pathname === '/api/image') {
+      const raw = String(url.searchParams.get('url') || '');
+      let target;
+      try {
+        target = new URL(raw);
+      } catch {
+        throw fail('图片地址无效', 400, 'BAD_IMAGE');
+      }
+      if (target.protocol !== 'https:' || !IMAGE_HOSTS.some((host) => target.hostname === host || target.hostname.endsWith(`.${host}`))) {
+        throw fail('图片来源不允许', 403, 'BAD_IMAGE');
+      }
+      const image = await axios.get(target.toString(), {
+        responseType: 'arraybuffer',
+        timeout: 15000,
+        maxContentLength: 12 * 1024 * 1024,
+        maxRedirects: 3,
+        validateStatus: (status) => status >= 200 && status < 300,
+        headers: { Referer: 'https://www.hongguo.com/', 'User-Agent': 'Mozilla/5.0' },
+      });
+      const type = String(image.headers['content-type'] || '');
+      if (!type.startsWith('image/')) throw fail('图片格式不支持', 415, 'BAD_IMAGE');
+      const buffer = Buffer.from(image.data);
+      response.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': buffer.length,
+        'Cache-Control': 'public, max-age=604800',
+      });
+      return response.end(buffer);
+    }
+
+    if (request.method === 'GET' && pathname === '/api/feed') {
+      const page = Math.max(1, Math.min(50, Number(url.searchParams.get('page') || 1)));
+      const category = url.searchParams.get('category') || 'real-drama';
+      const rawGenre = String(url.searchParams.get('genre') || '');
+      const genre = /^cate_\d{1,8}$/.test(rawGenre) ? rawGenre : '';
+      const data = await cached(`feed:${category}:${genre}:${page}`, 120000, () => getFeed(page, category, genre));
+      return sendJson(response, 200, { success: true, ...data });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/search') {
+      const keyword = String(url.searchParams.get('q') || '').trim();
+      const page = Math.max(1, Math.min(50, Number(url.searchParams.get('page') || 1)));
+      if (!keyword || keyword.length > 60) throw fail('请输入 1 至 60 字的剧名或关键词', 400, 'BAD_QUERY');
+      const data = await getSearch(keyword, page);
+      return sendJson(response, 200, { success: true, keyword, ...data });
+    }
+
+    const seriesMatch = /^\/api\/series\/(\d{1,30})$/.exec(pathname);
+    if (request.method === 'GET' && seriesMatch) {
+      const sid = numeric(seriesMatch[1]);
+      const data = await cached(`series:${sid}`, 600000, () => getSeries(sid));
+      return sendJson(response, 200, { success: true, series: data });
+    }
+
+    const seasonsMatch = /^\/api\/seasons\/(\d{1,30})$/.exec(pathname);
+    if (request.method === 'GET' && seasonsMatch) {
+      const sid = numeric(seasonsMatch[1]);
+      const data = await cached(`seasons:${sid}`, 600000, () => getSeasons(sid));
+      return sendJson(response, 200, { success: true, ...data });
+    }
+
+    const commentsMatch = /^\/api\/comments\/(\d{1,30})\/(\d{1,30})$/.exec(pathname);
+    if (request.method === 'GET' && commentsMatch) {
+      const limit = Math.max(1, Math.min(30, Number(url.searchParams.get('limit') || 30)));
+      const data = await fetchEpisodeComments({ seriesId: commentsMatch[1], episodeId: commentsMatch[2], limit });
+      if (!data.success) throw fail(data.error || '评论加载失败', 502, 'COMMENTS_FAILED');
+      return sendJson(response, 200, {
+        success: true,
+        comments: data.items || [],
+        total: data.total ?? null,
+        notice: data.notice || '',
+        sourceLimited: data.source_limited === true,
+      });
+    }
+
+    const modeParam = url.searchParams.get('mode') === 'direct' ? 'direct' : 'transcode';
+    const priorityParam = ['1', 'high', 'true'].includes(url.searchParams.get('priority') || '');
+
+    const playMatch = /^\/api\/play\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
+    if ((request.method === 'GET' || request.method === 'POST') && playMatch) {
+      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam);
+      return sendJson(response, job.status === 'ready' ? 200 : 202, { success: true, play: publicJob(job) });
+    }
+
+    const statusMatch = /^\/api\/play-status\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
+    if (request.method === 'GET' && statusMatch) {
+      const job = jobs.get(`${statusMatch[1]}_${statusMatch[2]}_${modeParam}`);
+      if (!job) {
+        const meta = getCachedMeta(statusMatch[1], statusMatch[2], modeParam);
+        if (meta) return sendJson(response, 200, { success: true, play: { ...publicJob({ sid: statusMatch[1], vid: statusMatch[2], mode: modeParam, status: 'ready', progress: 100, phase: '就绪' }) } });
+        throw fail('尚未开始准备该分集', 404);
+      }
+      return sendJson(response, 200, { success: true, play: publicJob(job) });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/cache/release') {
+      const sid = numeric(url.searchParams.get('sid'));
+      const vid = vidParam(url.searchParams.get('vid'));
+      if (!sid || !vid) throw fail('参数无效', 400, 'BAD_QUERY');
+      const files = cacheFiles(sid, vid, modeParam);
+      if (activeStreams.get(files.base)) {
+        return sendJson(response, 200, { success: true, released: false, reason: 'streaming' });
+      }
+      const jobKey = `${sid}_${vid}_${modeParam}`;
+      const job = jobs.get(jobKey);
+      if (job && (job.status === 'processing' || job.status === 'queued')) {
+        return sendJson(response, 200, { success: true, released: false, reason: 'busy' });
+      }
+      await Promise.all([
+        fsp.rm(files.final, { force: true }),
+        fsp.rm(files.decrypted, { force: true }),
+        fsp.rm(files.partial, { force: true }),
+        fsp.rm(files.meta, { force: true }),
+      ]);
+      jobs.delete(jobKey);
+      return sendJson(response, 200, { success: true, released: true });
+    }
+
+    const streamMatch = /^\/api\/stream\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
+    if ((request.method === 'GET' || request.method === 'HEAD') && streamMatch) {
+      const cache = cacheFiles(streamMatch[1], streamMatch[2], modeParam);
+      if (!fs.existsSync(cache.final)) throw fail('分集尚未准备好', 409, 'NOT_READY');
+      activeStreams.set(cache.base, (activeStreams.get(cache.base) || 0) + 1);
+      response.on('close', () => {
+        const count = (activeStreams.get(cache.base) || 1) - 1;
+        if (count > 0) activeStreams.set(cache.base, count);
+        else activeStreams.delete(cache.base);
+      });
+      return sendFile(response, request, cache.final);
+    }
+
+    throw fail('接口不存在', 404);
+  } catch (error) {
+    sendJson(response, error.status || 500, { success: false, error: safeMessage(error), code: error.code || 'ERROR' });
+  }
+});
+
+server.requestTimeout = 180000;
+server.headersTimeout = 30000;
+
+server.listen(PORT, HOST, () => {
+  console.log(`红果短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
+});
+
+const maintenance = setInterval(() => {
+  pruneState();
+  sweepCache();
+}, CACHE_SWEEP_MS);
+maintenance.unref();
+setTimeout(() => sweepCache(), 5000).unref();
+
+function shutdown() {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 4000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+module.exports = { server };

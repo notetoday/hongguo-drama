@@ -28,6 +28,19 @@ function boundedSignal(parent, timeout) {
     } };
 }
 
+function withAbort(promise, signal) {
+    if (!signal) return promise;
+    throwIfAborted(signal);
+    return new Promise((resolve, reject) => {
+        const abort = () => { cleanup(); reject(abortError(signal)); };
+        const cleanup = () => signal.removeEventListener('abort', abort);
+        signal.addEventListener('abort', abort, { once: true });
+        Promise.resolve(promise).then(value => { cleanup(); resolve(value); },
+            error => { cleanup(); reject(error); });
+        if (signal.aborted) abort();
+    });
+}
+
 // Fixed transport codes only; never retain axios config/cause, response or identity.
 function networkFailure(code) {
     if (['ENOTFOUND', 'EAI_AGAIN'].includes(code)) return 'DNS';
@@ -39,23 +52,4 @@ function networkFailure(code) {
     return undefined;
 }
 
-function withAbort(promise, signal) {
-    if (!signal) return promise;
-    throwIfAborted(signal);
-    return new Promise((resolve, reject) => {
-        const abort = () => {
-            cleanup();
-            reject(abortError(signal));
-        };
-        const cleanup = () => signal.removeEventListener('abort', abort);
-        signal.addEventListener('abort', abort, { once: true });
-        Promise.resolve(promise).then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
-        if (signal.aborted) abort();
-    });
-}
-
-function createAbortController() {
-    return new AbortController();
-}
-
-module.exports = { abortError, throwIfAborted, boundedSignal, networkFailure, withAbort, createAbortController };
+module.exports = { abortError, throwIfAborted, boundedSignal, withAbort, networkFailure };

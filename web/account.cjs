@@ -1,0 +1,131 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const axios = require('axios');
+
+const { createAccountService, safeMessage } = require('../src/native/account-session');
+const hongguo = require('../src/native/hongguo');
+
+const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
+const SESSION_FILE = path.join(DATA_DIR, 'account-session.bin');
+const KEY_FILE = path.join(DATA_DIR, 'account-session.key');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+function readKey() {
+  try {
+    const existing = fs.readFileSync(KEY_FILE);
+    if (existing.length === 32) return existing;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(KEY_FILE, key, { mode: 0o600 });
+  try { fs.chmodSync(KEY_FILE, 0o600); } catch {}
+  return key;
+}
+
+const localKey = readKey();
+
+const safeStorage = {
+  isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'file',
+  encryptString(text) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', localKey, iv);
+    const body = Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), body]);
+  },
+  decryptString(buffer) {
+    const raw = Buffer.from(buffer);
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', localKey, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
+  },
+};
+
+async function webRequest(url, options = {}) {
+  const response = await axios({
+    url,
+    method: options.method || 'GET',
+    headers: options.headers || {},
+    timeout: 12000,
+    maxRedirects: 0,
+    responseType: 'text',
+    transformResponse: [data => data],
+    maxContentLength: 2 * 1024 * 1024,
+    maxBodyLength: 1024 * 1024,
+    validateStatus: () => true,
+  });
+  const headers = { ...(response.headers || {}) };
+  const cookies = response.headers?.['set-cookie'];
+  if (cookies) headers['set-cookie'] = Array.isArray(cookies) ? cookies : [cookies];
+  return { status: response.status, headers, data: response.data || '' };
+}
+
+const service = createAccountService({
+  filePath: SESSION_FILE,
+  safeStorage,
+  webRequest,
+  onAccountExpired: () => hongguo.setAccountCookie(''),
+});
+
+let pending = null;
+
+function syncCookie() {
+  const cookie = service.cookie();
+  hongguo.setAccountCookie(cookie);
+  return cookie;
+}
+
+async function init() {
+  pending = service.status()
+    .then((result) => { syncCookie(); return result; })
+    .catch((error) => {
+      console.warn('[Account] 恢复登录态失败:', safeMessage(error));
+      return { success: true, signedIn: false, account: null };
+    });
+  return pending;
+}
+
+function ready() {
+  return pending || init();
+}
+
+async function status() {
+  const result = await ready();
+  const restored = result?.signedIn ? result : await service.status();
+  syncCookie();
+  return restored?.signedIn
+    ? { signedIn: true, account: restored.account }
+    : { signedIn: false, account: null, error: restored?.error };
+}
+
+async function startLogin() {
+  await ready();
+  const result = await service.startLogin();
+  return result;
+}
+
+async function pollLogin(loginId) {
+  await ready();
+  const result = await service.pollLogin(String(loginId || ''));
+  if (result?.status === 'signed-in') syncCookie();
+  return result;
+}
+
+async function cancelLogin(loginId) {
+  const result = service.cancelLogin(loginId ? String(loginId) : undefined);
+  return result || { success: true };
+}
+
+async function logout() {
+  await ready();
+  const result = await service.logout();
+  hongguo.setAccountCookie('');
+  return result;
+}
+
+module.exports = { init, ready, status, startLogin, pollLogin, cancelLogin, logout };
