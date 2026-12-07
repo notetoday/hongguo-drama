@@ -21,7 +21,9 @@ const CACHE = process.env.WEB_CACHE_DIR || path.join(__dirname, '.cache');
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
-const MAX_JOBS = 1;
+const MAX_JOBS = 2;
+const SOURCE_TIMEOUT_MS = 15000;
+const DOWNLOAD_TIMEOUT_MS = 60000;
 const TRANSCODE_VERSION = 'hq1080u20';
 const DIRECT_VERSION = 'direct';
 const MAX_CACHE_BYTES = Number(process.env.WEB_CACHE_MAX_BYTES || 20 * 1024 * 1024 * 1024);
@@ -262,13 +264,16 @@ async function runJob(job) {
     let play = null;
     try {
       play = await hongguo.fetchPlayUrlSingle(vid, sid, {
-        quality: '720p', allowLowerQuality: true, signal: AbortSignal.timeout(8000),
+        quality: '720p', allowLowerQuality: true, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
       });
-    } catch {
+    } catch (error) {
+      console.warn(`[web] 获取片源失败 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
       play = null;
     }
     if (!play?.url) {
-      play = await hongguo.fetchPlayUrlSingle(vid, sid, { quality: 'auto', allowLowerQuality: true });
+      play = await hongguo.fetchPlayUrlSingle(vid, sid, {
+        quality: 'auto', allowLowerQuality: true, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+      });
     }
     if (!play?.url) throw fail(play?.error || '未取得可播放片源', 502, 'NO_SOURCE');
 
@@ -286,7 +291,7 @@ async function runJob(job) {
     job.progress = 8;
     const response = await axios.get(play.url, {
       responseType: 'arraybuffer',
-      timeout: 120000,
+      timeout: DOWNLOAD_TIMEOUT_MS,
       maxContentLength: MAX_SOURCE_BYTES,
       maxBodyLength: MAX_SOURCE_BYTES,
       headers: {
@@ -343,6 +348,7 @@ async function runJob(job) {
     job.status = 'error';
     job.error = userErrorMessage(error);
     job.code = error.code || 'PLAY_FAILED';
+    console.error(`[web] 任务失败 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase} code=${job.code}: ${safeMessage(error)}`);
     await fsp.rm(files.partial, { force: true }).catch(() => {});
     await fsp.rm(files.decrypted, { force: true }).catch(() => {});
   } finally {
