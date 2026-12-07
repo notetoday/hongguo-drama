@@ -23,7 +23,9 @@ const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
 const MAX_JOBS = 2;
 const SOURCE_TIMEOUT_MS = 15000;
-const DOWNLOAD_TIMEOUT_MS = 60000;
+const DOWNLOAD_TIMEOUT_MS = 120000;
+const DOWNLOAD_RETRIES = 3;
+const DOWNLOAD_RETRY_DELAY_MS = 1000;
 const TRANSCODE_VERSION = 'hq1080u20';
 const DIRECT_VERSION = 'direct';
 const MAX_CACHE_BYTES = Number(process.env.WEB_CACHE_MAX_BYTES || 20 * 1024 * 1024 * 1024);
@@ -57,6 +59,14 @@ function safeMessage(error) {
   return String(error?.message || '处理失败')
     .replace(/https?:\/\/[^\s"']+/gi, '[来源地址]')
     .slice(0, 240);
+}
+
+function isRetryableDownloadError(error) {
+  const status = Number(error?.response?.status);
+  if (status) return status === 408 || status === 429 || (status >= 500 && status <= 599);
+  return ['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'EAI_AGAIN', 'ENOTFOUND',
+    'ENETUNREACH', 'EHOSTUNREACH', 'ECONNREFUSED', 'ERR_NETWORK', 'ERR_BAD_RESPONSE',
+    'ERR_STREAM_PREMATURE_CLOSE'].includes(error?.code);
 }
 
 const LOCKED_EPISODE_CODES = new Set([
@@ -289,17 +299,28 @@ async function runJob(job) {
 
     job.phase = '下载视频';
     job.progress = 8;
-    const response = await axios.get(play.url, {
-      responseType: 'arraybuffer',
-      timeout: DOWNLOAD_TIMEOUT_MS,
-      maxContentLength: MAX_SOURCE_BYTES,
-      maxBodyLength: MAX_SOURCE_BYTES,
-      headers: {
-        'User-Agent': play.userAgent || hongguo.UA,
-        'Accept-Encoding': 'identity',
-        ...(play.referer ? { Referer: play.referer } : {}),
-      },
-    });
+    let response;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        response = await axios.get(play.url, {
+          responseType: 'arraybuffer',
+          timeout: DOWNLOAD_TIMEOUT_MS,
+          maxContentLength: MAX_SOURCE_BYTES,
+          maxBodyLength: MAX_SOURCE_BYTES,
+          headers: {
+            'User-Agent': play.userAgent || hongguo.UA,
+            'Accept-Encoding': 'identity',
+            ...(play.referer ? { Referer: play.referer } : {}),
+          },
+        });
+        break;
+      } catch (error) {
+        if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(error)) throw error;
+        const delay = DOWNLOAD_RETRY_DELAY_MS * (attempt + 1);
+        console.warn(`[web] 下载视频失败，${delay / 1000} 秒后重试（${attempt + 1}/${DOWNLOAD_RETRIES}）sid=${sid} vid=${vid}: ${safeMessage(error)}`);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
     job.progress = 26;
     let data = Buffer.from(response.data);
     if (!data.length) throw fail('片源为空响应', 502, 'EMPTY_SOURCE');
