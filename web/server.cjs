@@ -69,6 +69,19 @@ function isRetryableDownloadError(error) {
     'ERR_STREAM_PREMATURE_CLOSE'].includes(error?.code);
 }
 
+function requestClientId(request) {
+  const value = String(request.headers['x-client-id'] || '');
+  return /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '';
+}
+
+function cancelledError() {
+  return Object.assign(new Error('已取消'), { code: 'ERR_CANCELED' });
+}
+
+function isCancelled(job) {
+  return Boolean(job?.cancelled) || Boolean(job?.controller?.signal?.aborted);
+}
+
 const LOCKED_EPISODE_CODES = new Set([
   'EMPTY_RESPONSE', 'NO_PLAYABLE_SOURCE', 'PREVIEW_ONLY', 'NO_SOURCE', 'HTTP_404', 'BUSINESS_REJECTED',
   'PUBLIC_ACCESS_LIMITED',
@@ -208,8 +221,9 @@ function probeCodec(file) {
   });
 }
 
-function transcode(input, output, duration, onProgress) {
+function transcode(input, output, duration, onProgress, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(cancelledError());
     const args = [
       '-y', '-v', 'error', '-nostdin',
       '-i', input,
@@ -222,6 +236,8 @@ function transcode(input, output, duration, onProgress) {
       output,
     ];
     const child = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const stop = () => { try { child.kill('SIGKILL'); } catch {} };
+    signal?.addEventListener('abort', stop, { once: true });
     try {
       os.setPriority(child.pid, 10);
     } catch {
@@ -242,8 +258,13 @@ function transcode(input, output, duration, onProgress) {
     child.stderr.on('data', (chunk) => {
       if (stderr.length < 4000) stderr += chunk.toString();
     });
-    child.on('error', (error) => reject(fail(`转码工具不可用：${error.message}`, 500, 'TRANSCODER_MISSING')));
+    child.on('error', (error) => {
+      signal?.removeEventListener('abort', stop);
+      reject(signal?.aborted ? cancelledError() : fail(`转码工具不可用：${error.message}`, 500, 'TRANSCODER_MISSING'));
+    });
     child.on('close', (code) => {
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) return reject(cancelledError());
       if (code === 0) return resolve();
       reject(fail(`视频转码失败（${code}）${stderr ? '' : ''}`, 500, 'TRANSCODE_FAILED'));
     });
@@ -267,24 +288,32 @@ function remux(input, output) {
 
 async function runJob(job) {
   const { sid, vid, mode = 'transcode' } = job;
+  const key = `${sid}_${vid}_${mode}`;
   const files = cacheFiles(sid, vid, mode);
+  const controller = new AbortController();
+  job.controller = controller;
+  const signal = controller.signal;
+  const sourceSignal = () => AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
   try {
+    if (signal.aborted) throw cancelledError();
     job.phase = '获取片源';
     job.progress = 3;
     let play = null;
     try {
       play = await hongguo.fetchPlayUrlSingle(vid, sid, {
-        quality: '720p', allowLowerQuality: true, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+        quality: '720p', allowLowerQuality: true, signal: sourceSignal(),
       });
     } catch (error) {
+      if (isCancelled(job, error)) throw cancelledError();
       console.warn(`[web] 获取片源失败 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
       play = null;
     }
     if (!play?.url) {
       play = await hongguo.fetchPlayUrlSingle(vid, sid, {
-        quality: 'auto', allowLowerQuality: true, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+        quality: 'auto', allowLowerQuality: true, signal: sourceSignal(),
       });
     }
+    if (signal.aborted) throw cancelledError();
     if (!play?.url) throw fail(play?.error || '未取得可播放片源', 502, 'NO_SOURCE');
 
     if (play.publicFallback) {
@@ -294,6 +323,7 @@ async function runJob(job) {
       job.remoteUrl = play.url;
       job.remoteAt = Date.now();
       job.updatedAt = Date.now();
+      job.clients = new Set();
       return;
     }
 
@@ -307,6 +337,7 @@ async function runJob(job) {
           timeout: DOWNLOAD_TIMEOUT_MS,
           maxContentLength: MAX_SOURCE_BYTES,
           maxBodyLength: MAX_SOURCE_BYTES,
+          signal,
           headers: {
             'User-Agent': play.userAgent || hongguo.UA,
             'Accept-Encoding': 'identity',
@@ -315,12 +346,14 @@ async function runJob(job) {
         });
         break;
       } catch (error) {
+        if (isCancelled(job, error)) throw cancelledError();
         if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(error)) throw error;
         const delay = DOWNLOAD_RETRY_DELAY_MS * (attempt + 1);
         console.warn(`[web] 下载视频失败，${delay / 1000} 秒后重试（${attempt + 1}/${DOWNLOAD_RETRIES}）sid=${sid} vid=${vid}: ${safeMessage(error)}`);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
+    if (signal.aborted) throw cancelledError();
     job.progress = 26;
     let data = Buffer.from(response.data);
     if (!data.length) throw fail('片源为空响应', 502, 'EMPTY_SOURCE');
@@ -333,8 +366,10 @@ async function runJob(job) {
     }
     await fsp.writeFile(files.decrypted, data, { mode: 0o600 });
 
+    if (signal.aborted) throw cancelledError();
     const duration = await probeDuration(files.decrypted);
     const codec = mode === 'direct' ? '' : await probeCodec(files.decrypted);
+    if (signal.aborted) throw cancelledError();
     if (mode === 'direct' || codec === 'h264') {
       job.phase = '整理片源';
       job.progress = 55;
@@ -349,9 +384,10 @@ async function runJob(job) {
       job.progress = 34;
       await transcode(files.decrypted, files.partial, duration, (ratio) => {
         job.progress = 34 + Math.floor(ratio * 64);
-      });
+      }, signal);
       await fsp.rm(files.decrypted, { force: true });
     }
+    if (signal.aborted) throw cancelledError();
     await fsp.rename(files.partial, files.final);
     rememberMeta(sid, vid, mode, {
       sid, vid,
@@ -365,16 +401,26 @@ async function runJob(job) {
     job.progress = 100;
     job.phase = '就绪';
     job.status = 'ready';
+    job.clients = new Set();
   } catch (error) {
-    job.status = 'error';
-    job.error = userErrorMessage(error);
-    job.code = error.code || 'PLAY_FAILED';
-    console.error(`[web] 任务失败 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase} code=${job.code}: ${safeMessage(error)}`);
+    if (isCancelled(job, error)) {
+      job.status = 'cancelled';
+      job.error = '已取消';
+      job.code = 'CANCELLED';
+      console.log(`[web] 任务已取消 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase}`);
+    } else {
+      job.status = 'error';
+      job.error = userErrorMessage(error);
+      job.code = error.code || 'PLAY_FAILED';
+      console.error(`[web] 任务失败 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase} code=${job.code}: ${safeMessage(error)}`);
+    }
     await fsp.rm(files.partial, { force: true }).catch(() => {});
     await fsp.rm(files.decrypted, { force: true }).catch(() => {});
   } finally {
     running -= 1;
     job.updatedAt = Date.now();
+    job.controller = null;
+    if (job.status === 'cancelled' && jobs.get(key) === job) jobs.delete(key);
     pump();
     if (job.status === 'ready') sweepCache();
   }
@@ -403,11 +449,15 @@ function pump() {
   }
 }
 
-function ensureJob(sid, vid, mode = 'transcode', priority = false) {
+function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
   const key = `${sid}_${vid}_${mode}`;
   const existing = jobs.get(key);
   if (existing && existing.remoteUrl && Date.now() - (existing.remoteAt || 0) > 15 * 60 * 1000) jobs.delete(key);
   else if (existing && existing.status !== 'error') {
+    if (owner) {
+      if (!(existing.clients instanceof Set)) existing.clients = new Set();
+      existing.clients.add(owner);
+    }
     if (priority && existing.status === 'queued' && !existing.priority) {
       existing.priority = true;
       const index = queue.indexOf(existing);
@@ -419,16 +469,44 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false) {
   if (existing && existing.status === 'error') jobs.delete(key);
   const cached = getCachedMeta(sid, vid, mode);
   if (cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
-    const ready = { sid, vid, mode, status: 'ready', progress: 100, phase: '就绪', error: null, updatedAt: Date.now(), cached: true };
+    const ready = { sid, vid, mode, status: 'ready', progress: 100, phase: '就绪', error: null, updatedAt: Date.now(), cached: true, clients: new Set() };
     jobs.set(key, ready);
     return ready;
   }
-  const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, createdAt: Date.now(), updatedAt: Date.now() };
+  const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
   jobs.set(key, job);
   if (priority) queue.unshift(job);
   else queue.push(job);
   pump();
   return job;
+}
+
+function cancelJobForClient(sid, vid, mode, owner) {
+  const key = `${sid}_${vid}_${mode}`;
+  const job = jobs.get(key);
+  if (!job) return { released: false, reason: 'missing' };
+  if (!owner) return { released: false, reason: 'no-client' };
+  if (!(job.clients instanceof Set)) job.clients = new Set();
+  if (!job.clients.has(owner)) return { released: false, reason: 'not-owner' };
+  job.clients.delete(owner);
+  if (job.clients.size > 0) return { released: false, reason: 'shared' };
+  if (job.status === 'queued') {
+    const index = queue.indexOf(job);
+    if (index >= 0) queue.splice(index, 1);
+    job.status = 'cancelled';
+    job.updatedAt = Date.now();
+    jobs.delete(key);
+    console.log(`[web] 已取消排队任务 sid=${sid} vid=${vid} mode=${mode}`);
+    return { released: true, reason: 'queued' };
+  }
+  if (job.status === 'processing') {
+    job.cancelled = true;
+    job.updatedAt = Date.now();
+    job.controller?.abort();
+    console.log(`[web] 已取消进行中任务 sid=${sid} vid=${vid} mode=${mode}`);
+    return { released: true, reason: 'processing' };
+  }
+  return { released: false, reason: job.status };
 }
 
 function publicJob(job) {
@@ -854,8 +932,16 @@ const server = http.createServer(async (request, response) => {
 
     const playMatch = /^\/api\/play\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
     if ((request.method === 'GET' || request.method === 'POST') && playMatch) {
-      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam);
+      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam, requestClientId(request));
       return sendJson(response, job.status === 'ready' ? 200 : 202, { success: true, play: publicJob(job) });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/play/cancel') {
+      const sid = numeric(url.searchParams.get('sid'));
+      const vid = vidParam(url.searchParams.get('vid'));
+      if (!sid || !vid) throw fail('参数无效', 400, 'BAD_QUERY');
+      const result = cancelJobForClient(sid, vid, modeParam, requestClientId(request));
+      return sendJson(response, 200, { success: true, ...result });
     }
 
     const statusMatch = /^\/api\/play-status\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);

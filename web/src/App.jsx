@@ -25,10 +25,28 @@ let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
 
+const CLIENT_ID = (() => {
+  try {
+    const saved = localStorage.getItem('hg-client-id');
+    if (/^[A-Za-z0-9_-]{8,64}$/.test(saved || '')) return saved;
+    const created = (typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+    localStorage.setItem('hg-client-id', created);
+    return created;
+  } catch {
+    return `anon-${Math.random().toString(36).slice(2)}`;
+  }
+})();
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
-    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
     ...options,
+    headers: {
+      'X-Client-Id': CLIENT_ID,
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers || {}),
+    },
   });
   let data = null;
   try {
@@ -1149,6 +1167,7 @@ export default function App() {
 
   const activeReel = reels[activeIndex];
   const activeKey = activeReel?.key;
+  const previousActiveReelRef = useRef(null);
 
   const primePlayback = useCallback((targetKey, sourceKey) => {
     const target = videoRefs.current.get(targetKey);
@@ -1510,6 +1529,15 @@ export default function App() {
   useEffect(() => {
     if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
   }, [activeKey, isSuspended, prepareReel]);
+
+  useEffect(() => {
+    const previous = previousActiveReelRef.current;
+    previousActiveReelRef.current = activeReel || null;
+    if (!previous || !activeReel || previous.key === activeReel.key) return;
+    if (!previous.sid || !previous.vid) return;
+    // 切到下一集后只取消本设备上一集的任务；其他设备仍需要的任务由服务端保留。
+    api(`/api/play/cancel?sid=${previous.sid}&vid=${previous.vid}&mode=${PLAY_MODE}`, { method: 'POST' }).catch(() => {});
+  }, [activeKey, activeReel]);
 
   useEffect(() => {
     const sid = activeReel?.sid ? String(activeReel.sid) : '';
