@@ -272,9 +272,9 @@ function transcode(input, output, duration, onProgress, signal) {
   });
 }
 
-function remux(input, output) {
+function remux(input, output, tag = '') {
   return new Promise((resolve, reject) => {
-    const child = spawn(FFMPEG, ['-y', '-v', 'error', '-nostdin', '-i', input, '-c', 'copy', '-movflags', '+faststart', output], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(FFMPEG, ['-y', '-v', 'error', '-nostdin', '-i', input, '-c', 'copy', ...(tag ? ['-tag:v', tag] : []), '-movflags', '+faststart', output], { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', (chunk) => {
       if (stderr.length < 4000) stderr += chunk.toString();
@@ -570,7 +570,9 @@ async function runJob(job) {
     if ((play.contentKey || play.spadeA) && (!decryptKey || !/^[a-f\d]{32}$/i.test(decryptKey))) {
       throw fail('解密信息无效', 502, 'BAD_KEY');
     }
-    if (decryptKey && /^https?:\/\//i.test(play.url)) {
+    // 直链（direct）模式多为 HEVC 浏览器/Apple 设备，原生不支持分片 MP4 渐进播放，
+    // 继续走下载解密后封装为 faststart MP4，避免卡在封面。
+    if (decryptKey && mode !== 'direct' && /^https?:\/\//i.test(play.url)) {
       job.streamCapable = true;
       try {
         await runStreamingJob(job, play, decryptKey, signal);
@@ -623,13 +625,13 @@ async function runJob(job) {
 
     if (signal.aborted) throw cancelledError();
     const duration = await probeDuration(files.decrypted);
-    const codec = mode === 'direct' ? '' : await probeCodec(files.decrypted);
+    const codec = await probeCodec(files.decrypted);
     if (signal.aborted) throw cancelledError();
     if (mode === 'direct' || codec === 'h264') {
       job.phase = '整理片源';
       job.progress = 55;
       try {
-        await remux(files.decrypted, files.partial);
+        await remux(files.decrypted, files.partial, codec === 'hevc' ? 'hvc1' : '');
         await fsp.rm(files.decrypted, { force: true });
       } catch {
         await fsp.rename(files.decrypted, files.partial);
