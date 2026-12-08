@@ -312,8 +312,6 @@ function streamFfmpegArgs(mode, key) {
 async function runStreamingJob(job, play, key, signal) {
   const { sid, vid, mode = 'transcode' } = job;
   const files = cacheFiles(sid, vid, mode);
-  job.streaming = true;
-  job.streamPath = files.partial;
   job.phase = mode === 'direct' ? '流式解密' : '流式转码';
   job.progress = 8;
 
@@ -352,6 +350,8 @@ async function runStreamingJob(job, play, key, signal) {
   const child = spawn(FFMPEG, streamFfmpegArgs(mode, key), { stdio: ['pipe', 'pipe', 'pipe'] });
   job.streamChild = child;
   const out = fs.createWriteStream(files.partial, { flags: 'w', mode: 0o600 });
+  job.streaming = true;
+  job.streamPath = files.partial;
   let stderr = '';
   let inputError = null;
   child.stderr.on('data', (chunk) => {
@@ -444,6 +444,7 @@ async function followPartial(response, request, job, files) {
   let fd = null;
   try {
     while (!fd) {
+      if (response.destroyed) return;
       if (job.status === 'error' || job.status === 'cancelled') throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
       if (job.status === 'ready' && fs.existsSync(files.final)) return sendFile(response, request, files.final);
       if (!job.streaming) throw fail('片源准备已回退，请稍候重试', 409, 'NOT_READY');
@@ -455,6 +456,7 @@ async function followPartial(response, request, job, files) {
     }
     let pos = 0;
     while (pos === 0) {
+      if (response.destroyed) return;
       const stat = await fd.stat();
       if (stat.size > 0) break;
       if (job.status === 'error' || job.status === 'cancelled') throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
@@ -1097,13 +1099,17 @@ async function serveStatic(request, response, pathname, url) {
   sendFile(response, request, file);
 }
 
+process.on('unhandledRejection', (error) => {
+  console.error(`[web] 未处理的异步异常：${safeMessage(error)}`);
+});
+
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost');
     const pathname = decodeURIComponent(url.pathname);
     if (!pathname.startsWith('/api/')) {
       if (!['GET', 'HEAD'].includes(request.method)) throw fail('方法不允许', 405);
-      return serveStatic(request, response, pathname, url);
+      return await serveStatic(request, response, pathname, url);
     }
 
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1249,7 +1255,7 @@ const server = http.createServer(async (request, response) => {
       }
       const job = jobs.get(`${streamMatch[1]}_${streamMatch[2]}_${modeParam}`);
       if (job && job.streaming && job.streamPath) {
-        return followPartial(response, request, job, cache);
+        return await followPartial(response, request, job, cache);
       }
       throw fail('分集尚未准备好', 409, 'NOT_READY');
     }
