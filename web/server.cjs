@@ -315,6 +315,7 @@ async function runJob(job) {
     }
     if (signal.aborted) throw cancelledError();
     if (!play?.url) throw fail(play?.error || '未取得可播放片源', 502, 'NO_SOURCE');
+    job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
 
     if (play.publicFallback) {
       job.status = 'ready';
@@ -520,6 +521,7 @@ function publicJob(job) {
     progress: Math.round(job.progress || 0),
     phase: job.phase,
     error: job.error || null,
+    directUrl: job.directUrl || null,
     url: ready ? (job.remoteUrl || `/api/stream/${job.sid}/${job.vid}${suffix}`) : null,
   };
 }

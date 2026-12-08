@@ -326,9 +326,17 @@ function Reel({
   const soundRef = useRef(false);
   const soundTapRef = useRef(false);
 
-  const src = reel.play?.status === 'ready' ? reel.play.url : null;
+  const [failedDirect, setFailedDirect] = useState('');
+  const directUrl = reel.play?.directUrl || '';
+  const directSrc = directUrl && failedDirect !== directUrl ? directUrl : '';
+  const localSrc = reel.play?.status === 'ready' ? reel.play.url : null;
+  const src = directSrc || localSrc;
   const loading = !src && reel.play?.status !== 'error';
-  const error = reel.play?.status === 'error' ? reel.play.error : null;
+  const error = !src && reel.play?.status === 'error' ? reel.play.error : null;
+
+  useEffect(() => {
+    setFailedDirect('');
+  }, [reel.key, directUrl]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -613,14 +621,29 @@ function Reel({
         }
       } else {
         state.attempts = 0;
+        if (directSrc) {
+          fallbackFromDirect();
+          return;
+        }
         onRetry?.(reel);
       }
     }, 2500);
     return () => clearInterval(timer);
-  }, [active, suspended, src, reel, onRetry]);
+  }, [active, suspended, src, reel, onRetry, directSrc]);
+
+  function fallbackFromDirect() {
+    const node = videoRef.current;
+    if (node && (node.currentTime || 0) > 2) onProgress?.(reel, node.currentTime, Number.isFinite(node.duration) ? node.duration : 0);
+    resumedRef.current = false;
+    setFailedDirect(directSrc);
+  }
 
   function handleVideoError() {
     setPaused(true);
+    if (directSrc) {
+      fallbackFromDirect();
+      return;
+    }
     const node = videoRef.current;
     if (!node) return;
     errorRef.current += 1;
