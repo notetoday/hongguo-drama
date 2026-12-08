@@ -4,6 +4,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
+const { pipeline } = require('node:stream/promises');
 const axios = require('axios');
 
 const hongguo = require('../src/native/hongguo');
@@ -286,6 +287,231 @@ function remux(input, output) {
   });
 }
 
+function streamFfmpegArgs(mode, key) {
+  const args = [
+    '-y', '-v', 'error', '-nostdin',
+    '-protocol_whitelist', 'file,pipe',
+    '-decryption_key', key,
+    '-i', 'pipe:0',
+    '-map', '0:v:0', '-map', '0:a?',
+  ];
+  if (mode === 'direct') {
+    args.push('-c', 'copy');
+  } else {
+    args.push(
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20',
+      '-maxrate', '8000k', '-bufsize', '16000k', '-pix_fmt', 'yuv420p',
+      '-vf', "scale='min(1080,iw)':-2",
+      '-c:a', 'copy',
+    );
+  }
+  args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+  return args;
+}
+
+async function runStreamingJob(job, play, key, signal) {
+  const { sid, vid, mode = 'transcode' } = job;
+  const files = cacheFiles(sid, vid, mode);
+  job.streaming = true;
+  job.streamPath = files.partial;
+  job.phase = mode === 'direct' ? '流式解密' : '流式转码';
+  job.progress = 8;
+
+  const headers = {
+    'User-Agent': play.userAgent || hongguo.UA,
+    'Accept-Encoding': 'identity',
+    ...(play.referer ? { Referer: play.referer } : {}),
+  };
+  let response;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await axios.get(play.url, {
+        responseType: 'stream',
+        timeout: DOWNLOAD_TIMEOUT_MS,
+        maxContentLength: MAX_SOURCE_BYTES,
+        maxBodyLength: MAX_SOURCE_BYTES,
+        signal,
+        headers,
+      });
+      break;
+    } catch (error) {
+      if (isCancelled(job, error)) throw cancelledError();
+      if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(error)) throw error;
+      const wait = DOWNLOAD_RETRY_DELAY_MS * (attempt + 1);
+      console.warn(`[web] 流式取源失败，${wait / 1000} 秒后重试（${attempt + 1}/${DOWNLOAD_RETRIES}）sid=${sid} vid=${vid}: ${safeMessage(error)}`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  const size = Number(response.headers['content-length']) || 0;
+  const type = String(response.headers['content-type'] || '');
+  if (response.status < 200 || response.status >= 300 || /text\/|json/i.test(type) || size > MAX_SOURCE_BYTES) {
+    try { response.data.destroy(); } catch {}
+    throw fail('片源响应不是完整视频或超过 1 GiB 上限', 502, 'BAD_SOURCE_RESPONSE');
+  }
+
+  const child = spawn(FFMPEG, streamFfmpegArgs(mode, key), { stdio: ['pipe', 'pipe', 'pipe'] });
+  job.streamChild = child;
+  const out = fs.createWriteStream(files.partial, { flags: 'w', mode: 0o600 });
+  let stderr = '';
+  let inputError = null;
+  child.stderr.on('data', (chunk) => {
+    if (stderr.length < 4000) stderr += chunk.toString();
+  });
+  let received = 0;
+  response.data.on('data', (chunk) => {
+    received += chunk.length;
+    if (received > MAX_SOURCE_BYTES) {
+      inputError = fail('片源超过 1 GiB 上限', 502, 'SOURCE_TOO_LARGE');
+      try { response.data.destroy(); } catch {}
+      try { child.kill('SIGKILL'); } catch {}
+      return;
+    }
+    if (size > 0) {
+      const ratio = Math.min(1, received / size);
+      job.progress = Math.max(job.progress, 8 + Math.floor(ratio * 80));
+    }
+  });
+  response.data.on('error', (error) => { if (!inputError) inputError = error; });
+  child.stdin.on('error', () => {});
+  response.data.pipe(child.stdin);
+  const outputDone = pipeline(child.stdout, out);
+
+  const abort = () => {
+    try { response.data.destroy(); } catch {}
+    try { child.kill('SIGKILL'); } catch {}
+  };
+  signal.addEventListener('abort', abort, { once: true });
+
+  try {
+    const childDone = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    const [code] = await Promise.all([childDone, outputDone]);
+    if (signal.aborted) throw cancelledError();
+    if (code !== 0) {
+      if (inputError) throw inputError;
+      throw fail(`视频流式转码失败（${code}）${stderr ? `：${stderr.slice(0, 200)}` : ''}`, 500, 'TRANSCODE_FAILED');
+    }
+    job.progress = 96;
+    const output = await fsp.stat(files.partial);
+    if (!output.size) throw fail('流式转码输出为空', 500, 'EMPTY_OUTPUT');
+    const duration = await probeDuration(files.partial);
+    const codec = mode === 'direct' ? '' : await probeCodec(files.partial);
+    if (signal.aborted) throw cancelledError();
+    await fsp.rename(files.partial, files.final);
+    rememberMeta(sid, vid, mode, {
+      sid, vid,
+      mode,
+      title: play.title || '',
+      codec: play.codec || '',
+      duration,
+      quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
+      createdAt: Date.now(),
+    });
+    job.progress = 100;
+    job.phase = '就绪';
+    job.status = 'ready';
+    job.streaming = false;
+    job.streamPath = null;
+    job.clients = new Set();
+  } catch (error) {
+    try { child.kill('SIGKILL'); } catch {}
+    try { response.data.destroy(); } catch {}
+    await fsp.rm(files.partial, { force: true }).catch(() => {});
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', abort);
+    job.streamChild = null;
+    try { response.data.destroy(); } catch {}
+  }
+}
+
+function waitForDrain(response) {
+  return new Promise((resolve) => {
+    const done = () => {
+      response.off('drain', done);
+      response.off('close', done);
+      resolve();
+    };
+    response.on('drain', done);
+    response.on('close', done);
+  });
+}
+
+async function followPartial(response, request, job, files) {
+  const start = Date.now();
+  let fd = null;
+  try {
+    while (!fd) {
+      if (job.status === 'error' || job.status === 'cancelled') throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
+      if (job.status === 'ready' && fs.existsSync(files.final)) return sendFile(response, request, files.final);
+      if (!job.streaming) throw fail('片源准备已回退，请稍候重试', 409, 'NOT_READY');
+      try { fd = await fsp.open(files.partial, 'r'); } catch { fd = null; }
+      if (!fd) {
+        if (Date.now() - start > 20000) throw fail('片源准备超时', 504, 'STREAM_TIMEOUT');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    let pos = 0;
+    while (pos === 0) {
+      const stat = await fd.stat();
+      if (stat.size > 0) break;
+      if (job.status === 'error' || job.status === 'cancelled') throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
+      if (job.status === 'ready') {
+        await fd.close();
+        fd = null;
+        return sendFile(response, request, files.final);
+      }
+      if (!job.streaming) throw fail('片源准备已回退，请稍候重试', 409, 'NOT_READY');
+      if (Date.now() - start > 25000) throw fail('片源准备超时', 504, 'STREAM_TIMEOUT');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    response.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Cache-Control': 'no-store',
+      'Accept-Ranges': 'none',
+    });
+    if (request.method === 'HEAD') {
+      response.end();
+      return;
+    }
+    let closed = response.destroyed;
+    response.on('close', () => { closed = true; });
+    response.on('error', () => { closed = true; });
+    const buffer = Buffer.alloc(256 * 1024);
+    while (!closed) {
+      const stat = await fd.stat();
+      if (stat.size > pos) {
+        const toRead = Math.min(buffer.length, stat.size - pos);
+        const { bytesRead } = await fd.read(buffer, 0, toRead, pos);
+        if (bytesRead > 0) {
+          pos += bytesRead;
+          try {
+            if (!response.write(Buffer.from(buffer.subarray(0, bytesRead)))) await waitForDrain(response);
+          } catch {
+            closed = true;
+            break;
+          }
+        }
+        continue;
+      }
+      if (job.status === 'ready') {
+        if (pos >= stat.size) break;
+        continue;
+      }
+      if (job.status === 'error' || job.status === 'cancelled' || !job.streaming) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!response.destroyed) response.end();
+  } catch (error) {
+    if (!response.headersSent) throw error;
+    try { response.destroy(error); } catch {}
+  } finally {
+    if (fd) { try { await fd.close(); } catch {} }
+  }
+}
+
 async function runJob(job) {
   const { sid, vid, mode = 'transcode' } = job;
   const key = `${sid}_${vid}_${mode}`;
@@ -328,6 +554,33 @@ async function runJob(job) {
       return;
     }
 
+    let decryptKey = null;
+    if (play.contentKey) {
+      decryptKey = String(play.contentKey).toLowerCase();
+    } else if (play.spadeA) {
+      try {
+        const derived = hongguo.deriveKey(play.spadeA);
+        if (derived) decryptKey = Buffer.from(derived).toString('hex');
+      } catch {
+        decryptKey = null;
+      }
+    }
+    if ((play.contentKey || play.spadeA) && (!decryptKey || !/^[a-f\d]{32}$/i.test(decryptKey))) {
+      throw fail('解密信息无效', 502, 'BAD_KEY');
+    }
+    if (decryptKey && /^https?:\/\//i.test(play.url)) {
+      job.streamCapable = true;
+      try {
+        await runStreamingJob(job, play, decryptKey, signal);
+        return;
+      } catch (error) {
+        if (isCancelled(job, error)) throw cancelledError();
+        job.streaming = false;
+        job.streamPath = null;
+        console.warn(`[web] 流式播放失败，改用本地准备 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
+      }
+    }
+
     job.phase = '下载视频';
     job.progress = 8;
     let response;
@@ -361,9 +614,8 @@ async function runJob(job) {
 
     job.phase = '解密视频';
     job.progress = 30;
-    if (play.contentKey) {
-      if (!/^[a-f\d]{32}$/i.test(play.contentKey)) throw fail('解密信息无效', 502, 'BAD_KEY');
-      data = hongguo.decryptMp4Buffer(data, Buffer.from(play.contentKey, 'hex'));
+    if (decryptKey) {
+      data = hongguo.decryptMp4Buffer(data, Buffer.from(decryptKey, 'hex'));
     }
     await fsp.writeFile(files.decrypted, data, { mode: 0o600 });
 
@@ -522,6 +774,9 @@ function publicJob(job) {
     phase: job.phase,
     error: job.error || null,
     directUrl: job.directUrl || null,
+    streamUrl: job.streamCapable && (job.streaming || job.status === 'ready')
+      ? `/api/stream/${job.sid}/${job.vid}${suffix}`
+      : null,
     url: ready ? (job.remoteUrl || `/api/stream/${job.sid}/${job.vid}${suffix}`) : null,
   };
 }
@@ -983,14 +1238,20 @@ const server = http.createServer(async (request, response) => {
     const streamMatch = /^\/api\/stream\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
     if ((request.method === 'GET' || request.method === 'HEAD') && streamMatch) {
       const cache = cacheFiles(streamMatch[1], streamMatch[2], modeParam);
-      if (!fs.existsSync(cache.final)) throw fail('分集尚未准备好', 409, 'NOT_READY');
-      activeStreams.set(cache.base, (activeStreams.get(cache.base) || 0) + 1);
-      response.on('close', () => {
-        const count = (activeStreams.get(cache.base) || 1) - 1;
-        if (count > 0) activeStreams.set(cache.base, count);
-        else activeStreams.delete(cache.base);
-      });
-      return sendFile(response, request, cache.final);
+      if (fs.existsSync(cache.final)) {
+        activeStreams.set(cache.base, (activeStreams.get(cache.base) || 0) + 1);
+        response.on('close', () => {
+          const count = (activeStreams.get(cache.base) || 1) - 1;
+          if (count > 0) activeStreams.set(cache.base, count);
+          else activeStreams.delete(cache.base);
+        });
+        return sendFile(response, request, cache.final);
+      }
+      const job = jobs.get(`${streamMatch[1]}_${streamMatch[2]}_${modeParam}`);
+      if (job && job.streaming && job.streamPath) {
+        return followPartial(response, request, job, cache);
+      }
+      throw fail('分集尚未准备好', 409, 'NOT_READY');
     }
 
     throw fail('接口不存在', 404);

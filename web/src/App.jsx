@@ -327,16 +327,20 @@ function Reel({
   const soundTapRef = useRef(false);
 
   const [failedDirect, setFailedDirect] = useState('');
+  const [failedStream, setFailedStream] = useState('');
   const directUrl = reel.play?.directUrl || '';
   const directSrc = directUrl && failedDirect !== directUrl ? directUrl : '';
+  const streamUrl = reel.play?.streamUrl || '';
+  const streamSrc = streamUrl && failedStream !== streamUrl ? streamUrl : '';
   const localSrc = reel.play?.status === 'ready' ? reel.play.url : null;
-  const src = directSrc || localSrc;
+  const src = directSrc || streamSrc || localSrc;
   const loading = !src && reel.play?.status !== 'error';
   const error = !src && reel.play?.status === 'error' ? reel.play.error : null;
 
   useEffect(() => {
     setFailedDirect('');
-  }, [reel.key, directUrl]);
+    setFailedStream('');
+  }, [reel.key, directUrl, streamUrl]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -625,23 +629,40 @@ function Reel({
           fallbackFromDirect();
           return;
         }
+        if (streamSrc) {
+          fallbackFromStream();
+          return;
+        }
         onRetry?.(reel);
       }
     }, 2500);
     return () => clearInterval(timer);
-  }, [active, suspended, src, reel, onRetry, directSrc]);
+  }, [active, suspended, src, reel, onRetry, directSrc, streamSrc]);
 
-  function fallbackFromDirect() {
+  function savePlaybackProgress() {
     const node = videoRef.current;
     if (node && (node.currentTime || 0) > 2) onProgress?.(reel, node.currentTime, Number.isFinite(node.duration) ? node.duration : 0);
     resumedRef.current = false;
+  }
+
+  function fallbackFromDirect() {
+    savePlaybackProgress();
     setFailedDirect(directSrc);
+  }
+
+  function fallbackFromStream() {
+    savePlaybackProgress();
+    setFailedStream(streamUrl);
   }
 
   function handleVideoError() {
     setPaused(true);
     if (directSrc) {
       fallbackFromDirect();
+      return;
+    }
+    if (streamSrc) {
+      fallbackFromStream();
       return;
     }
     const node = videoRef.current;
