@@ -1180,11 +1180,13 @@ export default function App() {
   const [searchKeyword, setSearchKeyword] = useState('');
   const [searchPage, setSearchPage] = useState(1);
   const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchAutoFillDone, setSearchAutoFillDone] = useState(false);
   const [searchHistory, setSearchHistory] = useState(() => readStore('hg-search-history', []));
   const containerRef = useRef(null);
   const browseScrollRef = useRef(null);
   const searchBodyRef = useRef(null);
   const searchSeqRef = useRef(0);
+  const searchAutoFillRef = useRef({ keyword: '', count: 0 });
   const reelRefs = useRef(new Map());
   const videoRefs = useRef(new Map());
   const reelsRef = useRef([]);
@@ -1953,6 +1955,8 @@ export default function App() {
       setSearchLoading(true);
       setSearchError('');
       setSearchKeyword(kw);
+      setSearchAutoFillDone(false);
+      searchAutoFillRef.current = { keyword: kw, count: 0 };
     }
     try {
       const data = await api(`/api/search?q=${encodeURIComponent(kw)}&page=${page}`);
@@ -1963,7 +1967,7 @@ export default function App() {
         const seen = new Set(prev.map((item) => item.sid));
         return [...prev, ...incoming.filter((item) => !seen.has(item.sid))];
       });
-      setSearchPage(page);
+      setSearchPage(Number(data.page) || page);
       setSearchHasMore(data.hasMore === true);
       if (!append) {
         setSearchHistory((prev) => {
@@ -1996,6 +2000,7 @@ export default function App() {
     setSearchKeyword('');
     setSearchPage(1);
     setSearchHasMore(false);
+    setSearchAutoFillDone(false);
     setSearchLoading(false);
     setSearchLoadingMore(false);
     setSearchOpen(true);
@@ -2015,6 +2020,25 @@ export default function App() {
       fetchSearchResults(searchKeyword, searchPage + 1, true);
     }
   }, [searchHasMore, searchLoading, searchLoadingMore, searchKeyword, searchPage, fetchSearchResults]);
+
+  // 搜索后若结果不足以填满列表，自动继续拉取下一页，避免用户还要手动点“加载更多”；
+  // 列表可滚动后交由 handleSearchScroll 做无限加载。
+  useEffect(() => {
+    if (!searchOpen || !searchKeyword || searchLoading || searchLoadingMore || !searchHasMore) return;
+    const element = searchBodyRef.current;
+    if (!element) return;
+    if (searchAutoFillRef.current.keyword !== searchKeyword) {
+      searchAutoFillRef.current = { keyword: searchKeyword, count: 0 };
+    }
+    if (searchAutoFillRef.current.count >= 8) {
+      setSearchAutoFillDone(true);
+      return;
+    }
+    const filled = element.scrollHeight > element.clientHeight + 8;
+    if (filled && searchResults.length >= 8) return;
+    searchAutoFillRef.current.count += 1;
+    fetchSearchResults(searchKeyword, searchPage + 1, true);
+  }, [searchOpen, searchKeyword, searchLoading, searchLoadingMore, searchHasMore, searchResults.length, searchPage, fetchSearchResults]);
 
   const clearSearchHistory = useCallback(() => {
     writeStore('hg-search-history', []);
@@ -2538,7 +2562,7 @@ export default function App() {
               <div className="search-loading"><div className="spinner small" /><span>正在搜索</span></div>
             )}
             {searchError && <p className="search-error">{searchError}</p>}
-            {!searchLoading && !searchError && searchResults.length === 0 && (
+            {!searchLoading && !searchError && searchResults.length === 0 && !searchKeyword && (
               searchHistory.length > 0 ? (
                 <div className="search-history">
                   <div className="search-history-head">
@@ -2568,6 +2592,12 @@ export default function App() {
                 </div>
               )
             )}
+            {!searchLoading && !searchError && searchResults.length === 0 && searchKeyword && (
+              <div className="search-empty">
+                <p>{searchHasMore ? '暂时没有匹配结果' : '没有找到相关短剧'}</p>
+                {searchHasMore && <span>{searchAutoFillDone ? '可点击下方“加载更多”继续查找' : '正在继续查找…'}</span>}
+              </div>
+            )}
             <div className="result-grid">
               {searchGroups.map((item) => (
                 <button
@@ -2591,7 +2621,7 @@ export default function App() {
             {searchLoadingMore && (
               <div className="search-loading"><div className="spinner small" /><span>正在加载更多</span></div>
             )}
-            {!searchLoading && searchHasMore && searchResults.length > 0 && !searchLoadingMore && (
+            {!searchLoading && searchHasMore && !searchLoadingMore && searchAutoFillDone && (
               <button
                 type="button"
                 className="search-more"

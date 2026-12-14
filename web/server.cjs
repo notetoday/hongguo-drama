@@ -872,9 +872,66 @@ async function getSeries(sid) {
   };
 }
 
-async function getSearch(keyword, page) {
+const APP_SEARCH_SESSIONS = new Map();
+const APP_SEARCH_SESSION_TTL = 5 * 60 * 1000;
+const APP_SEARCH_SESSION_LIMIT = 32;
+
+function emptySearchPage(page) {
+  return { results: [], page, hasMore: false };
+}
+
+// App 搜索第 2 页起必须带上第 1 页返回的 cursor，否则会报游标失效。
+// 这里按关键词缓存每页的下一跳游标，既能支撑 Web「加载更多」，也能让合集跨页收集全部季。
+async function searchAppPaged(keyword, page) {
+  const target = Number(page) || 1;
+  const key = normalizedTitle(keyword);
+  let session = APP_SEARCH_SESSIONS.get(key);
+  if (!session || session.expires <= Date.now() || target === 1) {
+    session = { cursors: [null], lastFetched: 0, exhaustedAt: 0, expires: 0 };
+    APP_SEARCH_SESSIONS.set(key, session);
+    if (APP_SEARCH_SESSIONS.size > APP_SEARCH_SESSION_LIMIT) {
+      const oldest = APP_SEARCH_SESSIONS.keys().next().value;
+      if (oldest !== key) APP_SEARCH_SESSIONS.delete(oldest);
+    }
+  }
+  session.expires = Date.now() + APP_SEARCH_SESSION_TTL;
+  if (session.exhaustedAt && target > session.exhaustedAt) return emptySearchPage(target);
+  for (let current = session.lastFetched + 1; current < target; current += 1) {
+    if (session.exhaustedAt && current > session.exhaustedAt) return emptySearchPage(target);
+    const cursor = current === 1 ? null : session.cursors[current - 1];
+    if (current > 1 && !cursor) {
+      session.exhaustedAt = session.exhaustedAt || current - 1;
+      return emptySearchPage(target);
+    }
+    const result = await searchApp(keyword, { page: current, cursor });
+    session.lastFetched = current;
+    if (result.hasMore && result.cursor) {
+      session.cursors[current] = result.cursor;
+    } else {
+      session.cursors[current] = null;
+      session.exhaustedAt = current;
+      return emptySearchPage(target);
+    }
+  }
+  const cursor = target === 1 ? null : session.cursors[target - 1];
+  if (target > 1 && !cursor) {
+    session.exhaustedAt = session.exhaustedAt || target - 1;
+    return emptySearchPage(target);
+  }
+  const result = await searchApp(keyword, { page: target, cursor });
+  session.lastFetched = Math.max(session.lastFetched, target);
+  if (result.hasMore && result.cursor) {
+    session.cursors[target] = result.cursor;
+  } else {
+    session.cursors[target] = null;
+    session.exhaustedAt = target;
+  }
+  return result;
+}
+
+async function searchOnce(keyword, page) {
   const [app, web] = await Promise.allSettled([
-    searchApp(keyword, { page }),
+    searchAppPaged(keyword, page),
     searchHongguo(keyword, { page, retries: 1, deadline: Date.now() + 15000 }),
   ]);
   const webList = web.status === 'fulfilled' ? web.value.results || [] : [];
@@ -928,6 +985,18 @@ async function getSearch(keyword, page) {
   };
 }
 
+// App 搜索前面若干页可能全是广告/搜索建议而被过滤成空页（如「少夫人」首页为空），
+// 直接返回空结果会让前端误以为没有结果；这里向后跳过空页，并返回实际页码。
+async function getSearch(keyword, page) {
+  let current = Number(page) || 1;
+  let data = await searchOnce(keyword, current);
+  for (let attempt = 0; attempt < 5 && !data.results.length && data.hasMore; attempt += 1) {
+    current += 1;
+    data = await searchOnce(keyword, current);
+  }
+  return { ...data, page: current };
+}
+
 async function getSeasons(sid) {
   const series = await cached(`series:${sid}`, 600000, () => getSeries(sid));
   const parsed = webSeason(series.title || '');
@@ -950,14 +1019,35 @@ async function getSeasons(sid) {
     });
   };
   add({ sid, title: series.title, total: series.total, cover: series.cover });
-  for (let page = 1; page <= 2; page += 1) {
-    try {
-      const data = await cached(`season-search:${parsed.base}:${page}`, 300000, () => getSearch(parsed.base, page));
-      for (const item of data.results || []) add(item);
-      if (data.hasMore !== true) break;
-    } catch {
-      break;
+  // App 搜索对「完整剧名」往往只返回同名词条，带「第N季」的续季要用剧名片段才搜得到；
+  // 这里用去标点后的各个片段分别搜索，再按完整族名过滤，避免漏季。
+  const terms = [...new Set(parsed.base.split(/[^\p{L}\p{N}]+/u).filter((term) => term.length >= 2))];
+  terms.sort((left, right) => right.length - left.length);
+  for (const term of terms.slice(0, 3)) {
+    let misses = 0;
+    for (let page = 1; page <= 4; page += 1) {
+      let data;
+      try {
+        data = await cached(`season-search:${term}:${page}`, 300000, () => searchAppPaged(term, page));
+      } catch {
+        break;
+      }
+      const before = collected.size;
+      for (const item of data.results || []) {
+        add({
+          sid: item.series_id,
+          title: item.series_title,
+          cover: item.cover,
+          episodes: item.episode_count,
+        });
+      }
+      // 搜索结果按相关度排序，同族续季集中在前面几页；连续两页没有新季才停止翻页，
+      // 避免第一页恰好被同名词条占满而漏掉第二页的续季。
+      misses = collected.size > before ? 0 : misses + 1;
+      if (misses >= 2 || data.hasMore !== true) break;
     }
+    // 已找到同族续季就不必再用其它片段重复搜索。
+    if (collected.size > 1) break;
   }
   const seasons = [...collected.values()].sort((left, right) => left.season - right.season);
   return { base: parsed.base, seasons };
