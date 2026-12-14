@@ -1332,6 +1332,7 @@ export default function App() {
   const [accountError, setAccountError] = useState('');
   const [accountUsername, setAccountUsername] = useState('');
   const [accountPassword, setAccountPassword] = useState('');
+  const [accountConfirmPassword, setAccountConfirmPassword] = useState('');
   const [hongguoAccount, setHongguoAccount] = useState({ loading: true, signedIn: false, account: null, progress: null, error: '' });
   const [hongguoQr, setHongguoQr] = useState(null);
   const [hongguoBusy, setHongguoBusy] = useState(false);
@@ -1568,6 +1569,10 @@ export default function App() {
       setAccountError('请输入用户名和密码');
       return;
     }
+    if (accountMode === 'register' && password !== accountConfirmPassword) {
+      setAccountError('两次输入的密码不一致');
+      return;
+    }
     setAccountBusy(true);
     setAccountError('');
     try {
@@ -1585,6 +1590,7 @@ export default function App() {
         } catch {}
       }
       setAccountPassword('');
+      setAccountConfirmPassword('');
       setAccountOpen(false);
       showToast(accountMode === 'register' ? '注册成功，已开启观看记录同步' : '登录成功');
     } catch (error) {
@@ -1592,7 +1598,7 @@ export default function App() {
     } finally {
       setAccountBusy(false);
     }
-  }, [accountBusy, accountMode, accountPassword, accountUsername, applyAccountData, showToast, syncGuestHistory]);
+  }, [accountBusy, accountConfirmPassword, accountMode, accountPassword, accountUsername, applyAccountData, showToast, syncGuestHistory]);
 
   const logoutAccount = useCallback(async () => {
     if (accountBusy) return;
@@ -3336,7 +3342,7 @@ export default function App() {
                     <button
                       type="button"
                       className={accountMode === 'login' ? 'active' : ''}
-                      onClick={() => { setAccountMode('login'); setAccountError(''); }}
+                      onClick={() => { setAccountMode('login'); setAccountError(''); setAccountConfirmPassword(''); }}
                     >
                       登录
                     </button>
@@ -3370,6 +3376,19 @@ export default function App() {
                         placeholder="6-64 位密码"
                       />
                     </label>
+                    {accountMode === 'register' && (
+                      <label>
+                        <span>确认密码</span>
+                        <input
+                          type="password"
+                          value={accountConfirmPassword}
+                          onChange={(event) => setAccountConfirmPassword(event.target.value)}
+                          autoComplete="new-password"
+                          maxLength={64}
+                          placeholder="请再次输入密码"
+                        />
+                      </label>
+                    )}
                     {accountError && <p className="account-error">{accountError}</p>}
                     <button type="submit" className="account-submit" disabled={accountBusy}>
                       {accountBusy ? '处理中…' : accountMode === 'register' ? '注册并登录' : '登录'}
