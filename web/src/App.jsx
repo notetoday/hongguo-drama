@@ -1327,6 +1327,8 @@ export default function App() {
   const nextReelKeyRef = useRef(new Map());
   const commentCountsRef = useRef(new Map());
   const commentCountPending = useRef(new Set());
+  const commentsListRef = useRef(null);
+  const loadMoreCommentsRef = useRef(null);
   const pollers = useRef(new Map());
   const toastTimer = useRef(null);
 
@@ -2161,6 +2163,21 @@ export default function App() {
         setCommentsSheet((current) => (current && current.reel.key === reel.key ? { ...current, loadingMore: false } : current));
       });
   }, [commentsSheet]);
+  loadMoreCommentsRef.current = loadMoreComments;
+
+  const handleCommentsScroll = useCallback((event) => {
+    const element = event.currentTarget;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight > 120) return;
+    loadMoreComments();
+  }, [loadMoreComments]);
+
+  useEffect(() => {
+    if (!commentsSheet || commentsSheet.loading || commentsSheet.loadingMore || !commentsSheet.hasMore || !commentsSheet.cursor) return;
+    const element = commentsListRef.current;
+    if (!element) return;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight > 120) return;
+    loadMoreCommentsRef.current?.();
+  }, [commentsSheet?.reel.key, commentsSheet?.comments?.length, commentsSheet?.loading, commentsSheet?.loadingMore, commentsSheet?.hasMore, commentsSheet?.cursor]);
 
   const sendComment = useCallback(() => {
     setCommentsSheet((sheet) => {
@@ -2962,7 +2979,7 @@ export default function App() {
                   : commentsSheet.notice}
               </p>
             )}
-            <div className="comment-list">
+            <div className="comment-list" ref={commentsListRef} onScroll={handleCommentsScroll}>
               {commentsSheet.loading && currentComments.length === 0 && (
                 <div className="comment-empty">
                   <div className="spinner small" />
@@ -2991,17 +3008,13 @@ export default function App() {
                   </div>
                 </div>
               ))}
+              {commentsSheet.loadingMore && (
+                <div className="comment-more-loading" role="status">
+                  <div className="spinner small" />
+                  <span>正在加载更多评论</span>
+                </div>
+              )}
             </div>
-            {!commentsSheet.loading && commentsSheet.hasMore && commentsSheet.cursor && (
-              <button
-                type="button"
-                className="comments-more"
-                onClick={loadMoreComments}
-                disabled={commentsSheet.loadingMore}
-              >
-                {commentsSheet.loadingMore ? '加载中...' : `加载更多评论（已加载 ${currentComments.length} 条）`}
-              </button>
-            )}
             <div className="comment-input">
               <input
                 value={commentsSheet.draft}
