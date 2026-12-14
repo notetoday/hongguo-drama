@@ -1,5 +1,4 @@
-// 红果短剧 7.9：版本及发行状态见 package.json 和 docs/release-7.9.md。
-// 红果短剧 6.2：桌面桥接入口，发行说明见 docs/release-6.0.md。
+// 红果短剧 9.3 正式版：桌面桥接入口，版本及发行状态见 package.json。
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -37,6 +36,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('announcement-preferences-changed', listener);
     return () => ipcRenderer.removeListener('announcement-preferences-changed', listener);
   },
+  getSourcePackStatus: () => ipcRenderer.invoke('get-source-pack-status'),
+  setSourcePackEnabled: enabled => ipcRenderer.invoke('set-source-pack-enabled', enabled),
+  checkSourcePack: () => ipcRenderer.invoke('check-source-pack'),
+  rollbackSourcePack: () => ipcRenderer.invoke('rollback-source-pack'),
+  getPlaybackSourceOrder: () => ipcRenderer.invoke('get-playback-source-order'),
+  setPlaybackSourceOrder: order => ipcRenderer.invoke('set-playback-source-order', order),
+  onSourcePackStatus: cb => {
+    const listener = (_event, status) => cb(status);
+    ipcRenderer.on('source-pack-status', listener);
+    return () => ipcRenderer.removeListener('source-pack-status', listener);
+  },
   checkAppUpdate: () => ipcRenderer.invoke('check-app-update'),
   openAppUpdate: () => ipcRenderer.invoke('open-app-update'),
   getAppUpdateState: () => ipcRenderer.invoke('get-app-update-state'),
@@ -54,6 +64,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('app-update-preference', listener);
   },
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
+  getPlaybackGpuState: () => ipcRenderer.invoke('get-playback-gpu-state'),
+  onPlaybackGpuState: cb => {
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('playback-gpu-state', listener);
+    return () => ipcRenderer.removeListener('playback-gpu-state', listener);
+  },
   setInterfaceLanguage: language => ipcRenderer.invoke('set-interface-language', language),
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
 
@@ -72,7 +88,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   searchSeries: (keyword, options) => ipcRenderer.invoke('search-series', keyword, options),
   searchSeriesMore: (keyword, options) => ipcRenderer.invoke('search-series-more', keyword, options),
   findSeriesSequels: (seriesId, options) => ipcRenderer.invoke('find-series-sequels', seriesId, options),
-  searchResolve: (seriesId) => ipcRenderer.invoke('search-resolve', seriesId),
+  searchResolve: (seriesId, options) => ipcRenderer.invoke('search-resolve', seriesId, options),
   searchWindowShow: (visible, sourceUrl) => ipcRenderer.invoke('search-window-show', visible, sourceUrl),
   getSeriesList: (options) => ipcRenderer.invoke('get-series-list', options),
   forgetSeries: (seriesId, options) => ipcRenderer.invoke('forget-series', seriesId, options),
@@ -102,6 +118,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 兼容模式（HEVC -> H.264 转码，解决「黑屏有声」）
   transcodeForPlayback: (payload) => ipcRenderer.invoke('transcode-for-playback', payload),
+  promoteTranscodeForPlayback: (payload) => ipcRenderer.invoke('promote-transcode-for-playback', payload),
+  checkCompatCache: (payload) => ipcRenderer.invoke('check-compat-cache', payload),
   cancelTranscodeForPlayback: (payload) => ipcRenderer.invoke('cancel-transcode-for-playback', payload),
   compatCacheStatus: () => ipcRenderer.invoke('compat-cache-status'),
   clearCompatCache: () => ipcRenderer.invoke('clear-compat-cache'),
@@ -117,6 +135,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveCustomSource: draft => ipcRenderer.invoke('save-custom-source',draft),
   deleteCustomSource: id => ipcRenderer.invoke('delete-custom-source',id),
   testCustomSource: draft => ipcRenderer.invoke('test-custom-source',draft),
+  pickCustomSourcesImportFile: () => ipcRenderer.invoke('pick-custom-sources-import-file'),
+  previewCustomSourcesImport: text => ipcRenderer.invoke('preview-custom-sources-import', text),
+  fetchCustomSourcesImportUrl: url => ipcRenderer.invoke('fetch-custom-sources-import-url', url),
+  importCustomSources: payload => ipcRenderer.invoke('import-custom-sources', payload),
+  exportCustomSources: () => ipcRenderer.invoke('export-custom-sources'),
   getMediaSources: () => ipcRenderer.invoke('get-media-sources'),
   setBuiltinSourceEnabled: (id, enabled) => ipcRenderer.invoke('set-builtin-source-enabled', id, enabled),
   onMediaSourcesChanged: cb => {
@@ -161,7 +184,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('watch-history-progress', listener);
   },
 
-  // 红果账号（网页扫码，只读同步 APP 观看记录）
+  // 红果账号
+  setProgressSync: (accountId, enabled) => ipcRenderer.invoke('set-progress-sync', accountId, enabled),
+  onAccountProgress: (cb) => {
+    const listener = (_event, data) => cb(data);
+    ipcRenderer.on('account-progress', listener);
+    return () => ipcRenderer.removeListener('account-progress', listener);
+  },
   getAccountStatus: () => ipcRenderer.invoke('get-account-status'),
   openAccountWebLogin: () => ipcRenderer.invoke('open-account-web-login'),
   startAccountLogin: () => ipcRenderer.invoke('start-account-login'),
@@ -169,6 +198,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelAccountLogin: (loginId) => ipcRenderer.invoke('cancel-account-login', loginId),
   logoutAccount: () => ipcRenderer.invoke('logout-account'),
   getAccountHistory: (options) => ipcRenderer.invoke('get-account-history', options),
+  getAccountFavorites: () => ipcRenderer.invoke('get-account-favorites'),
+  setAccountFavorite: (seriesId, favorite) => ipcRenderer.invoke('set-account-favorite', seriesId, favorite),
+  moveAccountFavorite: (options) => ipcRenderer.invoke('move-account-favorite', options),
+  playAccountFavorite: (seriesId) => ipcRenderer.invoke('play-account-favorite', seriesId),
   playAccountHistory: (seriesId) => ipcRenderer.invoke('play-account-history', seriesId),
   onAccountUpdated: (cb) => {
     const listener = (_event, data) => cb(data);
@@ -207,6 +240,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   getWindowLayout: () => ipcRenderer.invoke('get-window-layout'),
   setWindowLayout: (mode) => ipcRenderer.invoke('set-window-layout', mode),
+  setWindowButtonsVisible: (visible) => ipcRenderer.invoke('set-window-buttons-visible', visible),
   changeWindowZoom: (direction) => ipcRenderer.invoke('change-window-zoom', direction),
   onInterfaceZoomChanged: (cb) => {
     const listener = (_event, zoom) => cb(zoom);
@@ -284,3 +318,4 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('download-queue-changed', listener);
   },
 });
+

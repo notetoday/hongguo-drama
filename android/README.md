@@ -1,4 +1,4 @@
-<!-- 7.9 desktop release; mobile and TV versions remain independent. -->
+<!-- 9.3 desktop official release; mobile and TV versions remain independent. -->
 
 TV 7.2／code70200开发补充包已公开，沿用6.6 TV签名；**电视实机未测试**，下载及验证边界见[7.2 TV发行记录](../docs/release-7.2-tv.md)。手机个人版保持1.1/code2，本轮不构建或安装手机。
 <!-- 6.8 desktop/Docker release; this directory keeps its existing scope. -->
@@ -87,3 +87,4 @@ python3 android/build.py
 按“发现／搜索 → 详情 → 选集 → 准备完整单集 → 静音播放 → 拖动 → 倍速 → 全屏 → 后台暂停 → 返回续播 → 自动下一集 → 离开清缓存”走完整流程；断网、来源拒绝、准备中返回再切剧也需验证。
 
 来源记录只记剧名、剧集编号、选集与时间；不记录临时签名媒体地址、解密密钥、登录信息。真机步骤未执行前保留本文件的“待真机验收”状态。
+

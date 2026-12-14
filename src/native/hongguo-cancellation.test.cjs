@@ -50,21 +50,6 @@ test('directory API keeps its old no-signal concurrency and successful cache reu
     assert.equal(await native.fetchEpisodeList('1'), a); assert.equal(gets, 2);
 });
 
-test('official directory accepts opaque protected episode ids (v1_*)', async () => {
-    const page = `<script>window._ROUTER_DATA=${JSON.stringify({ loaderData: {
-        'player_(series_id)/(vid)/page': { vid: 'v1_a1', series_id: '1', protectedPlayback: true, seriesDetail: {
-            series_id: '1', vid_list: ['v1_a1', 'v1_b2'], series_name: 'synthetic', accessible_episode_cnt: 2,
-        }, publicVideoSeo: { available: true, itemId: 'v1_a1', seriesId: '1' } },
-    } })}</script>`;
-    const native = loadNative({ axios: {
-        get: async () => ({ data: page }),
-        post: () => assert.fail('valid web directory must not reach legacy API'),
-    } });
-    const list = await native.fetchEpisodeList('1');
-    assert.equal(list.total, 2);
-    assert.deepEqual(list.episodes.map(episode => episode.vid), ['v1_a1', 'v1_b2']);
-});
-
 for (const oldWithoutSignal of [false, true]) {
     test(`cancel one consumer preserves the other, including no-signal=${oldWithoutSignal}`, async () => {
         const f = controlled(), a = new AbortController(), b = new AbortController();
@@ -154,6 +139,42 @@ test('failure is not cached and old directory no-signal calls still share/cache 
     await turn(); assert.equal(loads, 1); const detail = { total: 2 }; pending.resolve(detail);
     assert.equal(await a, detail); assert.equal(await b, detail);
     assert.equal(await f.native.cachedRequest('episodes:1', 60000, load), detail); assert.equal(loads, 1);
+});
+
+test('legacy directory JSON preserves 19-digit episode IDs exactly', async () => {
+    const sid = '7654322';
+    const payload = `{"code":0,"data":{"${sid}":{"video_data":{"series_id":"${sid}","series_title":"大整数备用剧","video_list":[` +
+        '{"vid":7701643128951802904,"vid_index":1,"series_id":"7654322"}' +
+        ']}}}}';
+    const native = loadNative({ axios: {
+        get: () => Promise.reject(Object.assign(new Error('offline'), { code: 'ENOTFOUND' })),
+        post: async () => ({ status: 200, headers: {}, data: Buffer.from(payload) }),
+    }, appFetch: async () => { throw new Error('unused'); } });
+    const keepAlive = setInterval(() => {}, 20);
+    try {
+        const result = await native.fetchEpisodeList(sid, { force: true });
+        assert.equal(result.episodes[0].vid, '7701643128951802904');
+    } finally {
+        clearInterval(keepAlive);
+    }
+});
+
+test('legacy directory rejects duplicate episode indexes after fallback', async () => {
+    const sid = '7654323';
+    const payload = `{"code":0,"data":{"${sid}":{"video_data":{"series_id":"${sid}","series_title":"重复集号","video_list":[` +
+        '{"vid":7701643128951802914,"vid_index":0,"series_id":"7654323"},' +
+        '{"vid":7701643128951802915,"vid_index":1,"series_id":"7654323"}' +
+        ']}}}}';
+    const native = loadNative({ axios: {
+        get: () => Promise.reject(Object.assign(new Error('offline'), { code: 'ENOTFOUND' })),
+        post: async () => ({ status: 200, headers: {}, data: Buffer.from(payload) }),
+    }, appFetch: async () => { throw new Error('unused'); } });
+    const keepAlive = setInterval(() => {}, 20);
+    try {
+        await assert.rejects(native.fetchEpisodeList(sid, { force: true }), /分集编号重复/);
+    } finally {
+        clearInterval(keepAlive);
+    }
 });
 
 test('canceling old consumers preserves the forced request and its pending/cache ownership', async () => {

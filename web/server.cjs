@@ -820,7 +820,8 @@ function withSeason(item) {
 }
 
 async function getFeed(page, category, genre) {
-  const result = await catalog.browseList({ category, page, genre: genre || '' });
+  const raw = await catalog.browseList({ category, page, genre: genre || '' });
+  const result = raw?.response || raw;
   if (!result.success) throw fail(result.error || '目录加载失败', 502, result.code);
   return {
     results: (result.results || []).map((item) => withSeason({

@@ -1,7 +1,36 @@
-<!-- 7.9 source and release target; historical credits retained. -->
+<!-- 9.3 official release; historical credits retained. -->
 # 贡献者与问题反馈致谢
 
-7.9 延续公开贡献记录；感谢 [@xiaowangbb](https://github.com/xiaowangbb) 在 [#176](https://github.com/jackotom/hongguo-drama/issues/176) 与 [#177](https://github.com/jackotom/hongguo-drama/issues/177) 提供近千条任务、SMB 延迟、主进程 I/O 阻塞和发现页复现证据。详细署名与历史致谢保留在下方。
+## 9.3 观看进度同步贡献（2026-12-14）
+
+- **[@ekkooo233](https://github.com/ekkooo233)**：提交 [PR #244](https://github.com/jackotom/hongguo-drama/pull/244)，新增默认关闭的红果在线剧集观看进度同步、账号状态显示与相关回归测试。
+
+## 9.0 官方收藏修复致谢（2026-12-10）
+
+- **[@yueguang2](https://github.com/yueguang2)**：提交 [PR #234](https://github.com/jackotom/hongguo-drama/pull/234)，修复新版官方收藏读取、收藏夹合并、JSON POST 签名与 19 位剧号精度问题；合并记录保留其 3 个原始提交。
+- **[@nnname117](https://github.com/nnname117)**：提交 [Issue #232](https://github.com/jackotom/hongguo-drama/issues/232)，提供收藏夹读取失败、整理需求与参考播放器信息。
+
+## 8.6 社区代码贡献与问题修复致谢（2026-12-05）
+
+- **[@tenyi](https://github.com/tenyi)**：提交 [PR #225](https://github.com/jackotom/hongguo-drama/pull/225) 新增繁體中文（台灣）語系、完整台灣在地化詞典與 macOS 多語系應用名稱支援。
+- **[@GreenLv](https://github.com/GreenLv)**：提交 [Issue #224](https://github.com/jackotom/hongguo-drama/issues/224) 与 [PR #226](https://github.com/jackotom/hongguo-drama/pull/226) 修复 macOS 连播黑屏、播放兼容回退与 Anime4K WebGPU 资源释放问题。
+- **[@SunMoonStar2000](https://github.com/SunMoonStar2000)**：提交 [Issue #223](https://github.com/jackotom/hongguo-drama/issues/223) 定位并提供 Linux Wayland 会话下隐身小窗消失的完整修复方案。
+
+## 8.5 社区反馈与方案致谢（2026-11-27）
+
+- **[@81199000](https://github.com/81199000)**：提交 [#217](https://github.com/jackotom/hongguo-drama/issues/217) 详尽分析官网 `vid_list` 变动及签名 App `video_detail/v1` 全集读取方案。
+- **[@13-shisan](https://github.com/13-shisan)**（[#215](https://github.com/jackotom/hongguo-drama/issues/215)）、**[@lonfund](https://github.com/lonfund)**（[#216](https://github.com/jackotom/hongguo-drama/issues/216)）：及时反馈双栈 Fake-IP 校验与兼容模式重复转码问题。
+
+## 8.3 / 8.4 社区取源与云端书架致谢（2026-11-26）
+
+- **[@beilunyang](https://github.com/beilunyang)**：提供开源项目 [beilunyang/openhongguo](https://github.com/beilunyang/openhongguo)，为本项目提供 `openhongguo` 社区 SDK 取源通道。
+- **[@xiaowangbb](https://github.com/xiaowangbb)**：提交 [PR #194](https://github.com/jackotom/hongguo-drama/pull/194) 支持读取红果账号官方收藏夹（云端书架），并长期反馈关键性能与稳定性问题（#176、#177、#193、#206）。
+
+8.0 延续公开贡献记录；感谢 #179 的多位用户及时提供空响应、无法在线播放和下载失败现象，感谢 #178 提供弹幕表情代码的显示需求。详细署名与历史致谢保留在下方。
+
+## 8.2 SDK 会话与批量取源致谢（2026-11-24）
+
+- **[@hoangnecon（Hoàng Nguyễn）](https://github.com/hoangnecon)**：提交 [PR #189](https://github.com/jackotom/hongguo-drama/pull/189)，提供 Windows SDK v5 helper、跨平台文件锁和 `--serve` 会话复用；提交 [PR #190](https://github.com/jackotom/hongguo-drama/pull/190)，提供数字下载队列的 8 集批量 SDK 取源、缓存与取消方案。两项提交已以真实 merge commit 合入 8.2 修复候选，并在保留现有 V8 优先架构、创作者合集内容类型和错误原因透传的基础上调整。
 
 ## 7.5 播放修复特别致谢（2026-11-16）
 
@@ -37,6 +66,7 @@
 | [@anupam-orbis](https://github.com/anupam-orbis) | [#140](https://github.com/jackotom/hongguo-drama/pull/140)（历史已核对，当前列表未返回，保留署名） |
 | [@alair-s](https://github.com/alair-s) | [#163](https://github.com/jackotom/hongguo-drama/pull/163)、[#164](https://github.com/jackotom/hongguo-drama/pull/164) |
 | [@ceco3000](https://github.com/ceco3000) | [#18](https://github.com/jackotom/hongguo-drama/pull/18) |
+| [@hoangnecon](https://github.com/hoangnecon) | [#189](https://github.com/jackotom/hongguo-drama/pull/189)、[#190](https://github.com/jackotom/hongguo-drama/pull/190) |
 | [@j2-cuong](https://github.com/j2-cuong) | [#159](https://github.com/jackotom/hongguo-drama/pull/159) |
 | [@jackotom](https://github.com/jackotom) | [#29](https://github.com/jackotom/hongguo-drama/pull/29)、[#88](https://github.com/jackotom/hongguo-drama/pull/88) |
 | [@jayeeliu](https://github.com/jayeeliu) | [#61](https://github.com/jackotom/hongguo-drama/pull/61) |
@@ -143,3 +173,4 @@
 本轮公开查询快照随源码及桌面包保存在 `src/native/community-credits.json`；当前查询未返回的历史贡献继续在本文及NOTICE保留。既有上游、组件和算法作者的署名继续保留在 README、NOTICE、THIRD-PARTY-NOTICES.md 及相应许可文件中。
 
 GitHub 仓库右侧 Contributors 由平台根据实际提交历史生成，无法通过这份名单指定。Issue 反馈者和未采用 PR 的作者在此公开致谢，不伪造提交作者、共同作者或合并记录。
+

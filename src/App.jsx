@@ -1,7 +1,7 @@
 import { t, useLanguage } from './i18n';
 // 红果短剧：版本及发行状态见 package.json 和 docs/release-6.4.md。
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
-import { Film, Download, Settings, Play, Home, Search, Clock, User } from './components/icons';
+import { Film, Download, Settings, Play, Home, Search, Clock, User, Moon, Sun, Sparkles } from './components/icons';
 import HongguoDownload from './components/HongguoDownload';
 import DownloadManager from './components/DownloadManager';
 import SettingsPage from './components/Settings';
@@ -15,16 +15,16 @@ import './components/StealthWindow.css';
 import AppUpdateNotice from './components/AppUpdateNotice';
 import AnnouncementNotice from './components/AnnouncementNotice';
 import DramaFeed from './components/DramaFeed';
-import ReleaseCalendar from './components/ReleaseCalendar';
+import ImmersiveFeed from './components/ImmersiveFeed';
 import AccountManagement from './components/AccountManagement';
 
 const MENU = [
   { id: 'browse', label: '发现短剧', icon: Home },
   { id: 'feed', label: '热播推荐', icon: Film },
+  { id: 'immersive', label: '沉浸刷剧', icon: Sparkles },
   { id: 'download', label: '搜索与下载', icon: Search },
   { id: 'player', label: '我的剧库', icon: Play },
   { id: 'history', label: '观看记录', icon: Clock },
-  { id: 'calendar', label: '收藏与上新', icon: Clock },
   { id: 'manager', label: '下载管理', icon: Download },
   { id: 'account', label: '红果账号', icon: User },
   { id: 'settings', label: '设置', icon: Settings },
@@ -48,8 +48,12 @@ export default function App({ platformPages = {} }) {
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
+  const [lightsOffEnabled, setLightsOffEnabled] = useState(false);
+  const [lightsDimmed, setLightsDimmed] = useState(false);
+  const [lightsButtonSettled, setLightsButtonSettled] = useState(false);
   const layoutLock = useRef(false);
   const [page, setPage] = useState('browse');
+  const [immersiveStage, setImmersiveStage] = useState(false);
   const pageRef = useRef('browse');
   const calendarRequest = useRef(0);
   const calendarOpeningRef = useRef(false);
@@ -69,9 +73,50 @@ export default function App({ platformPages = {} }) {
   useEffect(() => {
     window.electronAPI.getWindowLayout?.().then(setLayout);
     window.electronAPI.getAlwaysOnTop?.().then(setAlwaysOnTop);
+    window.electronAPI.getSettings?.().then((settings) => {
+      if (settings) setLightsOffEnabled(!mobile && settings.lights_off_mode === true);
+    }).catch(() => {});
     window.electronAPI.getAppInfo().then((info) => {
       setAppInfo(info);
     });
+  }, [mobile]);
+
+  useEffect(() => {
+    if (mobile || page !== 'immersive') return undefined;
+    let cancelled = false;
+    window.electronAPI.setWindowLayout?.('immersive')
+      .then(result => { if (!cancelled && result?.success) setLayout(result.mode || 'landscape'); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [mobile, page]);
+
+  useEffect(() => {
+    if (typeof window.addEventListener !== 'function') return undefined;
+    const sync = (event) => {
+      const s = event?.detail;
+      if (!s || !Object.hasOwn(s, 'lights_off_mode')) return;
+      setLightsOffEnabled(!mobile && s.lights_off_mode === true);
+    };
+    window.addEventListener('hongguo-playback-settings', sync);
+    return () => window.removeEventListener?.('hongguo-playback-settings', sync);
+  }, [mobile]);
+
+  useEffect(() => {
+    if (page !== 'player' || !lightsOffEnabled || stealthMode) setLightsDimmed(false);
+  }, [page, lightsOffEnabled, stealthMode]);
+
+  useEffect(() => {
+    if (!lightsDimmed) {
+      setLightsButtonSettled(false);
+      return undefined;
+    }
+    setLightsButtonSettled(false);
+    const timer = setTimeout(() => setLightsButtonSettled(true), 1000);
+    return () => clearTimeout(timer);
+  }, [lightsDimmed]);
+
+  const toggleLightsDimmed = useCallback((nextValue) => {
+    setLightsDimmed(prev => (typeof nextValue === 'boolean' ? nextValue : !prev));
   }, []);
 
   useEffect(() => window.electronAPI.onStorageError?.((data) => {
@@ -83,6 +128,10 @@ export default function App({ platformPages = {} }) {
     if (!window.electronAPI.onNavigate) return undefined;
     return window.electronAPI.onNavigate((data) => {
       if (!data || !data.page) return;
+      if (data.page === 'player' && pageRef.current === 'immersive') {
+        setPlayerTarget({ ...data.payload, ts: Date.now() });
+        return;
+      }
       if (data.payload) setPlayerTarget({ ...data.payload, ts: Date.now() });
       navigate(data.page);
     });
@@ -100,6 +149,7 @@ export default function App({ platformPages = {} }) {
       setCalendarOpening('');
       pageRef.current = nextPage;
     }
+    if (nextPage === 'immersive') setPlayerMounted(false);
     if (nextPage === 'player' || (nextPage === 'feed' && !floatingPlayer.current)) setPlayerMounted(nextPage === 'player');
     setVisited((pages) => pages.includes(nextPage) ? pages : [...pages, nextPage]);
     setPage(nextPage);
@@ -128,12 +178,20 @@ export default function App({ platformPages = {} }) {
       case 'browse':
         return <Browse active={page === id} onNavigate={navigate} />;
       case 'player':
-        return playerMounted ? <Player portrait={layout === 'portrait'} episodesOpen={episodesOpen} setEpisodesOpen={setEpisodesOpen} actionsHidden={actionsHidden || (borderless && layout === 'portrait')} active={page === id} target={playerTarget} onSeriesSelected={rememberPlayerSeries} onFloatingChange={setFloatingPlayer} onNavigate={navigate} /> : null;
+        return playerMounted ? <Player portrait={layout === 'portrait'} episodesOpen={episodesOpen} setEpisodesOpen={setEpisodesOpen} actionsHidden={actionsHidden || (borderless && layout === 'portrait')} active={page === id} target={playerTarget} onSeriesSelected={rememberPlayerSeries} onFloatingChange={setFloatingPlayer} onNavigate={navigate} lightsOffEnabled={lightsOffEnabled} lightsDimmed={lightsDimmed} onToggleLightsOff={toggleLightsDimmed} /> : null;
       case 'feed':
         return page === 'feed' ? <DramaFeed onNavigate={navigate} /> : null;
-      case 'calendar':
-        return <ReleaseCalendar opening={calendarOpening} active={page === id} onPlay={async ({ seriesId }) => {
-          if (pageRef.current !== 'calendar' || calendarOpeningRef.current) return;
+      case 'immersive':
+        return <ImmersiveFeed active={page === id} target={playerTarget} onNavigate={navigate}
+          onStageChange={setImmersiveStage}
+          onTargetChange={payload => {
+            if (pageRef.current === 'immersive') setPlayerTarget(payload ? { ...payload, autoplay: true, ts: Date.now() } : null);
+          }} />;
+      case 'history':
+        return <WatchHistory active={page === id} onNavigate={navigate} />;
+      case 'account':
+        return <AccountManagement active={page === id} opening={calendarOpening} onNavigate={navigate} onPlay={async ({ seriesId }) => {
+          if (pageRef.current !== 'account' || calendarOpeningRef.current) return;
           const version = ++calendarRequest.current;
           calendarOpeningRef.current = true;
           setCalendarOpening(seriesId);
@@ -154,10 +212,6 @@ export default function App({ platformPages = {} }) {
             if (version === calendarRequest.current) { calendarOpeningRef.current = false; setCalendarOpening(''); }
           }
         }} />;
-      case 'history':
-        return <WatchHistory active={page === id} onNavigate={navigate} />;
-      case 'account':
-        return <AccountManagement active={page === id} />;
       case 'manager':
         return <DownloadManager active={page === id} onNavigate={navigate} />;
       case 'settings':
@@ -188,10 +242,17 @@ export default function App({ platformPages = {} }) {
   };
 
   const isMac = appInfo?.platform === 'darwin' || (!appInfo?.platform && /Mac/.test(navigator.platform));
+  useEffect(() => {
+    if (!isMac || typeof window.electronAPI.setWindowButtonsVisible !== 'function') return undefined;
+    window.electronAPI.setWindowButtonsVisible(!(page === 'immersive' && immersiveStage)).catch(() => {});
+    return () => {
+      if (page === 'immersive' && immersiveStage) window.electronAPI.setWindowButtonsVisible(true).catch(() => {});
+    };
+  }, [immersiveStage, isMac, page]);
   const currentPage = MENU.find((item) => item.id === page);
 
   return (
-    <div className={`app-layout ${mobile ? 'platform-android' : ''} ${stealthMode ? 'stealth-mode' : ''} ${isMac ? 'platform-mac' : ''} layout-${layout} ${page === 'player' ? 'player-focused' : ''} ${borderless && page === 'player' && layout === 'portrait' ? 'player-borderless' : ''}`}>
+    <div className={`app-layout ${mobile ? 'platform-android' : ''} ${stealthMode ? 'stealth-mode' : ''} ${isMac ? 'platform-mac' : ''} ${page === 'immersive' ? 'immersive-page' : ''} layout-${layout} ${page === 'player' ? 'player-focused' : ''} ${borderless && page === 'player' && layout === 'portrait' ? 'player-borderless' : ''}`}>
       <aside className="sidebar" aria-label={t("主导航")}>
         <div className="sidebar-window-drag" aria-hidden="true" />
         <div className="sidebar-brand">
@@ -199,7 +260,6 @@ export default function App({ platformPages = {} }) {
           <div><div className="brand-text">{t(appInfo?.appName || '红果短剧')}</div><div className="brand-sub">{t(appInfo?.preview ? '独立体验 · 本机保存' : '每一集，都值得期待')}</div></div>
         </div>
         <nav className="sidebar-menu">
-          <div className="sidebar-group-label">{t("内容")}</div>
           {MENU.filter((item) => item.id !== 'settings').map((item) => {
             const Icon = item.icon;
             return (
@@ -234,6 +294,12 @@ export default function App({ platformPages = {} }) {
               }}>{t(actionsHidden || borderless && layout === 'portrait' ? '显示按钮' : '隐藏按钮')}</button>}
             {page === 'player' && layout === 'portrait' && <button className="btn btn-outline btn-sm borderless-toggle" aria-pressed={borderless}
               onClick={() => setBorderless(value => !value)}>{t(borderless ? '恢复边框' : '去掉边框')}</button>}
+            {!mobile && page === 'player' && lightsOffEnabled && <button type="button" className={`btn btn-outline btn-sm lights-toggle ${lightsDimmed ? 'lights-toggle-on' : ''} ${lightsDimmed && lightsButtonSettled ? 'lights-toggle-settled' : ''}`}
+              aria-pressed={lightsDimmed} aria-label={t(lightsDimmed ? '开灯' : '关灯')}
+              title={t(lightsDimmed ? '开灯（恢复周围亮度，也可按 Esc）' : '关灯：压暗周边界面，聚焦画面')}
+              onClick={() => toggleLightsDimmed(!lightsDimmed)}>
+              {lightsDimmed ? <Sun size={15} /> : <Moon size={15} />}{t(lightsDimmed ? '开灯' : '关灯')}
+            </button>}
             <button className="btn btn-outline btn-sm pin-toggle" aria-pressed={alwaysOnTop} disabled={pinBusy}
               aria-label={t(alwaysOnTop ? '取消置顶' : '置顶')} title={t(alwaysOnTop ? '取消置顶' : '置顶')}
               onClick={async () => {
@@ -278,7 +344,7 @@ export default function App({ platformPages = {} }) {
         </div></div>}
         {stealthError && <div className="app-storage-error" role="alert">{t(stealthError)}</div>}
         {storageError && <div className="app-storage-error" role="alert"><span>{t(storageError)}</span><button className="btn btn-outline btn-sm" onClick={() => setStorageError('')}>{t("关闭提示")}</button></div>}
-        {visited.map((id) => <main className="main-content" data-page={id} hidden={page !== id} key={id}>{t(renderPage(id))}</main>)}
+        {visited.map((id) => <main className="main-content" data-page={id} hidden={page !== id} key={id}>{renderPage(id)}</main>)}
         {mobile && <nav className="mobile-navigation" aria-label={t("手机主导航")}>
           {MENU.filter(item => ['browse','download','player','history'].includes(item.id)).map(item => {
             const Icon = item.icon;

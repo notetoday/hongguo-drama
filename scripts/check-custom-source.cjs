@@ -25,7 +25,7 @@ function fixture() {
     require: name => name === '../store' ? { getSettings: () => ({ custom_sources: state.sources }) }
       : name === './web-media-guard' ? guardContext.module.exports : name === 'axios' ? { get: async (url, options) => {
         state.calls.push({ url, options });
-        assert.equal(options.proxy, undefined, 'preserve the application proxy environment instead of forcing direct access');
+        assert.equal(options.proxy, false, 'custom endpoints must stay on the direct checked-DNS path');
         await new Promise((resolve, reject) => options.lookup(new URL(url).hostname, { all: true }, error => error ? reject(error) : resolve()));
         if (state.redirect) options.beforeRedirect({}, { headers: { location: state.redirect } }, { url });
         if (state.failure) throw state.failure;
@@ -148,15 +148,75 @@ test('source probe can validate an unsaved draft without persisting configuratio
   assert.equal(state.sources.length, 0);
 });
 
-test('requests retain the existing proxy configuration and allow its local socket lookup', async () => {
+test('custom source requests stay direct so target DNS cannot be supplied by a proxy', async () => {
   const { provider, state } = fixture();
   assert.equal((await provider.fetchCatalog({ source })).success, true);
   const options = state.calls.at(-1).options;
-  assert.equal(Object.hasOwn(options, 'proxy'), false);
+  assert.equal(options.proxy, false);
   state.address = '127.0.0.1';
-  const addresses = await new Promise((resolve, reject) => options.lookup('configured-proxy.local', { all: true },
-    (error, result) => error ? reject(error) : resolve(result)));
-  assert.equal(addresses[0].address, '127.0.0.1', 'user-selected local proxy is trusted; target DNS belongs to that proxy');
+  assert.equal((await provider.fetchCatalog({ source })).success, false);
+});
+
+test('supports MacCMS XML responses, automatic XML fallback, XXE rejection and expanded direct stream formats', async () => {
+  const { provider, state } = fixture();
+  const xmlPayload = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<rss version="5.1">',
+    '  <list page="1" pagecount="3" recordcount="50">',
+    '    <video>',
+    '      <id>88</id>',
+    '      <name>XML 短剧 &amp; 测试</name>',
+    '      <type>古风</type>',
+    '      <pic>https://images.example/xml.jpg</pic>',
+    '      <note>全20集</note>',
+    '      <des><![CDATA[原文 &amp; &#60;raw&#62;]]></des>',
+    '      <dl>',
+    '        <dd flag="线路WebM"><![CDATA[第1集$https://cdn.example/ep1.webm#第2集$https://cdn.example/ep2.flv]]></dd>',
+    '        <dd flag="线路TS"><![CDATA[第1集$https://cdn.example/ep1.ts#第2集$https://cdn.example/ep2.mkv]]></dd>',
+    '      </dl>',
+    '    </video>',
+    '  </list>',
+    '  <class><ty id="9"><![CDATA[短剧分类]]></ty></class>',
+    '</rss>',
+  ].join('\n');
+
+  state.body = xmlPayload;
+  const catalog = await provider.fetchCatalog({ source, page: 1 });
+  assert.equal(catalog.success, true, catalog.error);
+  assert.equal(catalog.results.length, 1);
+  assert.equal(catalog.results[0].series_id, `${source}:88`);
+  assert.equal(catalog.results[0].series_title, 'XML 短剧 & 测试');
+  assert.equal(catalog.results[0].intro, '原文 &amp; &#60;raw&#62;', 'CDATA literal text must not be double-decoded');
+  assert.equal(catalog.genres[0].slug, '9');
+  assert.equal(catalog.genres[0].label, '短剧分类');
+
+  const episodes = await provider.fetchEpisodeList(`${source}:88`);
+  assert.equal(episodes.episodes.length, 2);
+  const play1 = await provider.fetchPlayUrlSingle(episodes.episodes[0].vid, `${source}:88`);
+  assert.equal(play1.format, 'webm');
+  assert.equal(play1.candidates[1].format, 'ts');
+  const play2 = await provider.fetchPlayUrlSingle(episodes.episodes[1].vid, `${source}:88`);
+  assert.equal(play2.format, 'flv');
+  assert.equal(play2.candidates[1].format, 'mkv');
+
+  // Valid JSON with code=0 must not trigger a redundant XML fallback request.
+  const callsBeforeJsonErr = state.calls.length;
+  state.body = { code: 0, msg: 'maintenance' };
+  const jsonErr = await provider.fetchCatalog({ source, page: 1 });
+  assert.equal(jsonErr.success, false);
+  assert.equal(state.calls.length, callsBeforeJsonErr + 1);
+
+  // Malformed unclosed XML tags must parse in linear time without ReDoS stalls.
+  const startMs = Date.now();
+  const malformed = `<rss><list>${'<video><id>1</id>'.repeat(5000)}</list></rss>`;
+  assert.equal(provider.parseMacCmsXml(malformed).list.length, 0);
+  assert.ok(Date.now() - startMs < 500, 'malformed XML scan must remain linear time');
+
+  // XXE / DOCTYPE declaration must be rejected safely.
+  state.body = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss><list><video><id>1</id><name>&xxe;</name></video></list></rss>';
+  const xxeResult = await provider.fetchCatalog({ source, page: 1 });
+  assert.equal(xxeResult.success, false);
+  assert.match(xxeResult.error, /不受支持的声明/);
 });
 
 test('hongguo routes custom identities without built-in cache or source fallback', async () => {

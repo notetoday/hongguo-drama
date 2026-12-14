@@ -30,7 +30,8 @@ function fixture(tabAnswer, v5Answer = '') {
       if (name === 'axios') return async config => {
         calls.push(config);
         const url = new URL(config.url);
-        if (url.pathname === '/novel/player/multi_video_model/player/v1') {
+        if (url.pathname === '/novel/player/multi_video_model/preload/v1'
+            || url.pathname === '/novel/player/multi_video_model/player/v1') {
           const answer = typeof v5Answer === 'function' ? v5Answer(config, calls.length) : v5Answer;
           return typeof answer === 'string' ? { status: 200, headers: {}, data: answer } : answer;
         }
@@ -49,6 +50,49 @@ function fixture(tabAnswer, v5Answer = '') {
     registrations: () => registrations.length, resets: () => resets };
 }
 
+function episodeFixture(payload, sid = '7700000000000000100') {
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./app-source'), 'utf8'), {
+    module, Buffer, URL, AbortSignal, setTimeout, clearTimeout,
+    require(name) {
+      if (name === './playback-device') return {
+        async getPlaybackDevice() { return identity; },
+        async registerPlaybackDevice() { return identity; },
+      };
+      if (name === 'axios') return async config => {
+        if (new URL(config.url).pathname === '/novel/player/video_detail/v1/') {
+          return { status: 200, headers: {}, data: payload };
+        }
+        throw new Error(`unexpected request ${new URL(config.url).pathname}`);
+      };
+      return require(name.startsWith('.') ? path.join(__dirname, name) : name);
+    },
+  }, { filename: require.resolve('./app-source') });
+  return options => module.exports.fetchAppEpisodeList(sid, options);
+}
+
+test('App episode list preserves large IDs and keeps index+1 fallback when unique', async () => {
+  const sid = '7700000000000000100';
+  const list = episodeFixture(`{"code":0,"data":{"video_data":{"series_id":"${sid}","series_title":"大整数剧","episode_cnt":2,"video_list":[
+    {"vid":7701643128951802904,"vid_index":0,"title":"第一集"},
+    {"vid":7701643128951802905,"vid_index":2,"title":"第二集"}
+  ]}}}`, sid);
+  const result = await list({ content_type: '1004' });
+  assert.deepEqual(Array.from(result.episodes, item => [item.vid, item.vid_index]), [
+    ['7701643128951802904', 1],
+    ['7701643128951802905', 2],
+  ]);
+});
+
+test('App episode list rejects duplicate indexes created by fallback', async () => {
+  const sid = '7700000000000000101';
+  const list = episodeFixture(`{"code":0,"data":{"video_data":{"series_id":"${sid}","series_title":"重复集号","episode_cnt":2,"video_list":[
+    {"vid":7701643128951802914,"vid_index":0,"title":"第一集"},
+    {"vid":7701643128951802915,"vid_index":1,"title":"第二集"}
+  ]}}}`, sid);
+  await assert.rejects(list({ content_type: '1004' }), { code: 'INVALID_RESPONSE' });
+});
+
 test('empty V5 responses recover through the current episode video_tab with the same identity', async () => {
   const f = fixture(answer({ code: 0, data: { video_model_data: { [vid]: { video_model: model } } } }));
   assert.equal((await f.fetch()).url, media);
@@ -65,8 +109,8 @@ test('empty V5 responses recover through the current episode video_tab with the 
 test('empty current routes keep the failure bounded and never accept the preview page', async () => {
   const f = fixture({ status: 200, headers: {}, data: '' });
   await assert.rejects(f.fetch(), { code: 'EMPTY_RESPONSE' });
-  assert.equal(f.calls.length, 24);
-  assert.equal(f.registrations(), 2);
+  assert.equal(f.calls.length, 15);
+  assert.equal(f.registrations(), 1);
   assert.ok(f.calls.some(call => new URL(call.url).pathname === '/novel/player/video_model/v1/'));
   assert.ok(f.calls.some(call => new URL(call.url).pathname === '/reading/bookapi/video_tab/multi_video_model/v1/'));
   assert.equal(new URL(f.calls.at(-1).url).pathname, '/novel/player/multi_video_model/v1/');
@@ -83,7 +127,7 @@ test('an empty route is reprobed with the same identity instead of registering a
   assert.equal((await f.fetch()).url, media);
   assert.equal(f.registrations(), 1);
   assert.equal(f.resets(), 0);
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 5);
 });
 
 test('business code 110001 rotates the anonymous identity and retries', async () => {
@@ -96,7 +140,7 @@ test('business code 110001 rotates the anonymous identity and retries', async ()
   });
   assert.equal((await f.fetch()).url, media);
   assert.equal(f.registrations(), 2);
-  assert.equal(f.calls.length, 6);
+  assert.equal(f.calls.length, 2);
   assert.equal(f.resets(), 1);
 });
 
@@ -105,5 +149,5 @@ test('a timeout is surfaced without immediately rotating the anonymous identity'
   await assert.rejects(f.fetch(), { code: 'ETIMEDOUT' });
   assert.equal(f.registrations(), 1);
   assert.equal(f.resets(), 0);
-  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.length, 1);
 });

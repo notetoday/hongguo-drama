@@ -1,6 +1,6 @@
 ﻿@echo off
-rem 7.9 release target.
-rem Hongguo Drama 7.9 source candidate - version metadata: package.json
+rem 9.3 official release.
+rem Hongguo Drama 9.3 official release - version metadata: package.json
 chcp 65001 >nul
 cd /d "%~dp0"
 if exist "dist\win-unpacked\红果短剧.exe" (
@@ -17,3 +17,4 @@ for %%F in ("dist\hongguo-downloader-*-win-x64-setup.exe") do (
 )
 echo 未找到已打包的程序。请先执行 npm run build，或双击「开发模式.bat」。
 pause
+

@@ -10,9 +10,15 @@ const videoEnhancementStub = {
   useVideoEnhancement: () => ({ mode: 'original', strength: 50, update() {}, status: {}, setStatus() {} }),
 };
 const shortcutSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/shortcuts.js'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const seriesPickerSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/SeriesPicker.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
+const playerDialogsSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/PlayerDialogs.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
+const playerHelpersSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/playerHelpers.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const qualityModelSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/qualityModel.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const playerDisplaySource = transformSync(fs.readFileSync(path.join(__dirname, '../src/playerDisplay.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const qualityOptions = require('../src/native/quality-options.json');
 const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/Player.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
 
-function mount({ local = false, localIndexes = [], localQuality, saved = null, transcode, prepare, props = {}, episodeCount = 2, storage = new Map(), seriesId = 'A', settings = {}, lockedIndexes = [], apiOverrides = {}, now = () => Date.now() } = {}) {
+function mount({ local = false, localIndexes = [], localQuality, saved = null, transcode, prepare, props = {}, episodeCount = 2, gpuState = null, storage = new Map(), seriesId = 'A', settings = {}, lockedIndexes = [], apiOverrides = {}, now = () => Date.now() } = {}) {
   // Playback fixtures model an explicit play command; target:null exercises passive library entry.
   props = { setEpisodesOpen() {}, ...((local || saved) ? { target: { seriesId, resume: true, ts: 1 } } : {}), ...props };
   const slots = [], effects = [], cleanups = [], saves = [], prepares = [], transcodes = [], cancelled = [];
@@ -45,8 +51,12 @@ function mount({ local = false, localIndexes = [], localQuality, saved = null, t
     load: () => { media.currentTime = 0; media.readyState = 0; media.currentSrc = ''; media.paused = true; },
     addEventListener: (name, fn) => mediaEvents.set(name, fn), removeEventListener: name => mediaEvents.delete(name) };
   const changed = (old, deps) => !old || deps.some((d, i) => !Object.is(d, old[i]));
+  const expandedComponents = new Set();
   const react = {
-    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    Fragment: Symbol.for('react.fragment'),
+    createElement: (type, props, ...children) => expandedComponents.has(type)
+      ? type({ ...(props || {}), children: children.flat(Infinity) })
+      : ({ type, props: props || {}, children: children.flat(Infinity) }),
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; },
     useRef: initial => { const i = cursor++; return slots[i] ||= { current: initial }; },
     useMemo: (fn, deps) => { const i = cursor++; if (!slots[i] || changed(slots[i].deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value; },
@@ -87,8 +97,30 @@ function mount({ local = false, localIndexes = [], localQuality, saved = null, t
   const popupDocument = { ...document, defaultView: floatingWindow };
   const shortcutModule = { exports: {} };
   vm.runInNewContext(shortcutSource, { module: shortcutModule, exports: shortcutModule.exports, window, Event });
+  const playerHelpersModule = { exports: {} };
+  vm.runInNewContext(playerHelpersSource, { module: playerHelpersModule, exports: playerHelpersModule.exports, window });
+  const qualityModelModule = { exports: {} };
+  vm.runInNewContext(qualityModelSource, {
+    module: qualityModelModule,
+    exports: qualityModelModule.exports,
+    require: n => n === '../native/quality-options.json' ? qualityOptions : {},
+  });
+  const playerDisplayModule = { exports: {} };
+  vm.runInNewContext(playerDisplaySource, {
+    module: playerDisplayModule,
+    exports: playerDisplayModule.exports,
+  });
+  const loadChildComponent = (code) => {
+    const mod = { exports: {} };
+    vm.runInNewContext(code, { module: mod, exports: mod.exports, window, document, console, require: n => n === 'react' ? react : n === '../i18n' ? i18nStub : {} });
+    const comp = mod.exports.default || mod.exports;
+    if (typeof comp === 'function') expandedComponents.add(comp);
+    return mod.exports;
+  };
+  const seriesPickerModule = loadChildComponent(seriesPickerSource);
+  const playerDialogsModule = loadChildComponent(playerDialogsSource);
   const setTimer = (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; };
-  const context = { module: { exports: {} }, Date: class extends Date { static now() { return now(); } }, require: n => n === '../i18n' ? i18nStub : n === './SoftwareVideo' ? { __esModule: true, default: 'video' } : n === 'react-dom' ? { createPortal: children => children } : n === './useFloatingPlayer' ? { __esModule: true, default: () => ({ host: {}, attachSlot() {}, floating, toggle() { floating = !floating; stage.ownerDocument = floating ? popupDocument : document; render(); } }) } : n === 'react' ? react : n === './useDialogKeyboard' ? () => {} : n === '../shortcuts' ? shortcutModule.exports : n === './VideoEnhancement' ? videoEnhancementStub : n === './danmakuSource.mjs' ? { useDanmakuSource: () => 'official', writeDanmakuSource() {} } : n === './OfficialDanmaku' ? { useOfficialDanmaku: ({ preferences, active }) => ({ ...preferences, active }) } : n === './CommentDanmaku' ? { useCommentDanmaku: () => ({ enabled: false, settings: {}, comments: [] }) } : {}, window, document, navigator: {}, crypto: require('node:crypto').webcrypto, setTimeout: setTimer, clearTimeout: id => timers.delete(id), setInterval: setTimer, clearInterval: id => timers.delete(id), requestAnimationFrame: fn => setTimer(fn, 0), cancelAnimationFrame: id => timers.delete(id), console };
+  const context = { module: { exports: {} }, Date: class extends Date { static now() { return now(); } }, require: n => n === '../i18n' ? i18nStub : n === './qualityModel.mjs' ? qualityModelModule.exports : n === './playerHelpers.mjs' ? playerHelpersModule.exports : n === '../playerDisplay.mjs' ? playerDisplayModule.exports : n === './SeriesPicker' ? seriesPickerModule : n === './PlayerDialogs' ? playerDialogsModule : n === './SoftwareVideo' ? { __esModule: true, default: 'video' } : n === 'react-dom' ? { createPortal: children => children } : n === './useFloatingPlayer' ? { __esModule: true, default: () => ({ host: {}, attachSlot() {}, floating, toggle() { floating = !floating; stage.ownerDocument = floating ? popupDocument : document; render(); } }) } : n === 'react' ? react : n === './useDialogKeyboard' ? () => {} : n === '../shortcuts' ? shortcutModule.exports : n === './VideoEnhancement' ? { ...videoEnhancementStub, usePlaybackGpuState: () => gpuState } : n === './danmakuSource.mjs' ? { useDanmakuSource: () => 'official', writeDanmakuSource() {} } : n === './OfficialDanmaku' ? { useOfficialDanmaku: ({ preferences, active }) => ({ ...preferences, active }) } : n === './CommentDanmaku' ? { useCommentDanmaku: () => ({ enabled: false, settings: {}, comments: [] }) } : {}, window, document, navigator: {}, crypto: require('node:crypto').webcrypto, setTimeout: setTimer, clearTimeout: id => timers.delete(id), setInterval: setTimer, clearInterval: id => timers.delete(id), requestAnimationFrame: fn => setTimer(fn, 0), cancelAnimationFrame: id => timers.delete(id), console };
   context.exports = context.module.exports;
   vm.runInNewContext(source, context);
   const nodes = () => { const out = []; const walk = n => { if (!n || typeof n !== 'object') return; out.push(n); n.children?.forEach(walk); }; walk(tree); return out; };
@@ -211,6 +243,21 @@ if (require.main === module) (async () => {
     assert.ok(ui.button('重新连接片源')); assert.ok(!ui.button('转码后播放'), 'unavailable sources must not offer a decoder-only repair');
     ui.unmount();
   });
+  await test('only online playback carries the account consent on pause', async () => {
+    for (const local of [true, false]) {
+      const ui = mount({ local, saved: { vid_index: 1, currentTime: 5 }, apiOverrides: {
+        setProgressSync: async () => {},
+        getAccountStatus: async () => ({ progress: { syncId: 'session' } }),
+      } });
+      try {
+        await ui.flush(); ui.metadata(); await ui.flush();
+        assert.ok(ui.saves.every(save => !save[3].syncId));
+        ui.media.currentTime = 16.7; ui.media.pause();
+        ui.find(node => node.type === 'video').props.onPause({ currentTarget: ui.media });
+        assert.equal(ui.saves.at(-1)[3].syncId, local ? undefined : 'session');
+      } finally { ui.unmount(); }
+    }
+  });
   await test('saved online episode resumes after metadata', async () => {
     const ui = mount({ saved: { vid_index: 2, currentTime: 34 } }); await ui.flush();
     assert.equal(ui.prepares.at(-1)?.vidIndex, 2, 'saved online episode must be prepared');
@@ -224,6 +271,24 @@ if (require.main === module) (async () => {
     assert.ok(ui.saves.some(p => p[1] === 2 && p[2] === 1.2), 'hide must bypass periodic save threshold');
     assert.equal(ui.events.has('keydown'), false, 'hidden player must not capture keys');
     assert.equal([...ui.timers.values()].some(t => t.delay === 2000), false, 'hidden idle detail polling must stop'); ui.unmount();
+  });
+  await test('HEVC decode error with unavailable hardware keeps conversion manual', async () => {
+    const ui = mount({
+      ...fixedPlayback(),
+      props: { target: { seriesId: 'A', vidIndex: 1, ts: 1 } },
+      gpuState: { anime4kRequiresOptIn: true, gpuExit: 'crashed', gpuInterrupted: true, videoDecode: 'unavailable' },
+      prepare: () => ({ success: true, url: 'hongguo-stream://mock-hevc', codec: 'hvc1' }),
+    });
+    await ui.flush();
+    ui.metadata();
+    ui.error(3);
+    await ui.flush();
+    assert.equal(ui.transcodes.length, 0);
+    assert.ok(ui.find(n => n.type === 'p' && n.children.includes('硬件视频解码暂不可用')));
+    ui.button('重新转码后播放').props.onClick();
+    await ui.flush();
+    assert.equal(ui.transcodes.length, 1);
+    ui.unmount();
   });
   await test('fixed-quality online decoding error auto-falls back once and retains time', async () => {
     const ui = mount({ ...fixedPlayback(), props: { target: { seriesId: 'A', vidIndex: 1, ts: 1 } } }); await ui.flush(); ui.metadata(); ui.media.currentTime = 27;

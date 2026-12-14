@@ -67,6 +67,10 @@ async function keyHandoff(key, code, expectedSource) {
   await evaluate(`(() => {
     const video = document.querySelector('video');
     const originalSource = video.currentSrc;
+    if (typeof window.__verificationNextFrame !== 'function') window.__verificationNextFrame = () => new Promise(resolve => {
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(false); }, 100);
+      const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(true); });
+    });
     window.__keyHandoff = { key: ${JSON.stringify(key)}, trusted: false, ended: false, sourceChanged: false, nextPlaying: false, frames: 0, visibleFrames: 0, fullscreenLost: false };
     const result = window.__keyHandoff;
     const keydown = event => { if (event.key === result.key) result.trusted = event.isTrusted; };
@@ -117,9 +121,14 @@ async function realFootage(mediaDir, ffmpeg, ffprobe, dataFile) {
       const unlocked = series.episodes.filter(episode => !episode.locked);
       if (unlocked.length < 2) continue;
       const start = Math.floor(Math.random() * unlocked.length);
-      const ordered = [...unlocked.slice(start), ...unlocked.slice(0, start)];
+      const rotated = [...unlocked.slice(start), ...unlocked.slice(0, start)];
+      const sample = [];
+      for (const ep of [...unlocked.slice(0, 3), ...rotated]) {
+        if (!sample.some(item => item.vid === ep.vid)) sample.push(ep);
+        if (sample.length === 12) break;
+      }
       const episodes = [];
-      for (const episode of ordered.slice(0, 12)) {
+      for (const episode of sample) {
         try {
           const info = await native.fetchPlayUrlSingle(episode.vid, series.series_id, { force: true });
           if (info?.url) episodes.push(episode);
@@ -157,11 +166,13 @@ async function realFootage(mediaDir, ffmpeg, ffprobe, dataFile) {
   const exe = path.join(packaged, pkg.build.productName + '.exe');
   const ffmpeg = path.join(packaged, 'resources/bin/ffmpeg.exe');
   const ffprobe = path.join(packaged, 'resources/bin/ffprobe.exe');
+  const sdkPlayback = path.join(packaged, 'resources/app.asar.unpacked/build/sdk-playback/win32-x64/hongguo-sdk-playback.exe');
   const mediaDir = path.join(temp, 'media');
   fs.mkdirSync(mediaDir);
   let samples = [];
-  for (const file of [exe, ffmpeg, ffprobe]) pe64(file);
-  result.checks.push('Portable payload: Electron/FFmpeg/FFprobe are PE x64');
+  for (const file of [exe, ffmpeg, ffprobe, sdkPlayback]) pe64(file);
+  result.sdkPlayback = { executable: path.basename(sdkPlayback), arch: 'x64', requiredSourceProvider: 'sdk' };
+  result.checks.push('Portable payload: Electron/FFmpeg/FFprobe/SDK playback helper are PE x64');
   // Real portable startup: copy the single-file EXE elsewhere, launch it without
   // --user-data-dir, then verify the running app reports the program-relative
   // configMode/dataDir and actually persists a setting into data/data.json.
@@ -330,6 +341,7 @@ async function realFootage(mediaDir, ffmpeg, ffprobe, dataFile) {
   })()`);
   assert.deepEqual(qualityUi, { initial: 'auto', options: [
     { value: 'auto', label: '自动（兼容优先）' }, { value: '1080p', label: '1080P' }, { value: '720p', label: '720P' },
+    { value: '540p', label: '540P' }, { value: '360p', label: '360P' },
   ], saved: '1080p' });
   assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'data.json'), 'utf8')).settings.download_quality, '1080p');
   const qualityScreenshot = await cdp('Page.captureScreenshot', { format: 'png' });
@@ -339,7 +351,7 @@ async function realFootage(mediaDir, ffmpeg, ffprobe, dataFile) {
     return window.electronAPI.saveSettings({ ...current, download_quality: 'auto' });
   })()`)).success, true);
   result.downloadQuality = { ...qualityUi, persistedToIsolatedProfile: true, restoredDefault: 'auto', realPlatformDownloadTested: false };
-  result.checks.push('Actual single-file EXE: download quality settings offer auto/1080p/720p; UI saves 1080p to isolated profile; default restored without platform download');
+  result.checks.push('Actual single-file EXE: download quality settings offer auto/1080p/720p/540p/360p; UI saves 1080p to isolated profile; default restored without platform download');
   assert.equal((await evaluate('window.electronAPI.setWindowLayout("portrait")')).success, true);
   assert.equal(await evaluate('window.electronAPI.getWindowLayout()'), 'portrait');
   assert.equal(await evaluate('window.electronAPI.setAlwaysOnTop(true)'), true);
@@ -447,6 +459,10 @@ async function realFootage(mediaDir, ffmpeg, ffprobe, dataFile) {
   const automaticHandoff = await evaluate(`(async () => {
     const video = document.querySelector('video');
     const originalSource = video.currentSrc;
+    if (typeof window.__verificationNextFrame !== 'function') window.__verificationNextFrame = () => new Promise(resolve => {
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(false); }, 100);
+      const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(true); });
+    });
     const result = { ended: false, sourceChanged: false, nextPlaying: false, frames: 0, visibleFrames: 0, fullscreenLost: false };
     const ended = () => { result.ended = true; };
     video.addEventListener('ended', ended, { once: true });
