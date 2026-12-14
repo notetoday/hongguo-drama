@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const CATEGORIES = [
   { id: 'real-drama', label: '推荐' },
@@ -432,7 +432,7 @@ function makeSeriesReel(sid, series, epIndex, previous = {}) {
   };
 }
 
-function Reel({
+const Reel = memo(function Reel({
   reel,
   active,
   suspended,
@@ -452,7 +452,7 @@ function Reel({
   nativeFullscreen,
   getResumeTime,
   onProgress,
-  onNearEnd,
+  onPrefetch,
   playRate,
   onPlayRateChange,
 }) {
@@ -467,7 +467,7 @@ function Reel({
   const [landscape, setLandscape] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
   const resumedRef = useRef(false);
-  const nearEndRef = useRef(false);
+  const prefetchRef = useRef(false);
   const lastSavedRef = useRef(0);
   const stallRef = useRef({ lastTime: 0, lastAt: 0, attempts: 0 });
   const errorRef = useRef(0);
@@ -480,7 +480,7 @@ function Reel({
   const autoplayTimersRef = useRef([]);
   const [needsTap, setNeedsTap] = useState(false);
   const [needsSound, setNeedsSound] = useState(false);
-  const soundRef = useRef(false);
+  const mutedByAutoplayRef = useRef(false);
   const soundTapRef = useRef(false);
 
   const [failedDirect, setFailedDirect] = useState('');
@@ -530,12 +530,14 @@ function Reel({
 
   useEffect(() => {
     resumedRef.current = false;
-    nearEndRef.current = false;
+    prefetchRef.current = false;
     lastSavedRef.current = 0;
     stallRef.current = { lastTime: 0, lastAt: 0, attempts: 0, lastBuffered: 0 };
     errorRef.current = 0;
     pressActiveRef.current = false;
     suppressTapRef.current = false;
+    mutedByAutoplayRef.current = false;
+    setNeedsSound(false);
     setBoostSpeed(false);
   }, [src]);
 
@@ -575,9 +577,22 @@ function Reel({
     autoplayTimersRef.current = [];
   }
 
+  function syncSoundState(node) {
+    if (!node) return;
+    if (!node.muted) {
+      mutedByAutoplayRef.current = false;
+      setNeedsSound(false);
+      return;
+    }
+    if (!node.paused) {
+      mutedByAutoplayRef.current = true;
+      setNeedsSound(true);
+    }
+  }
+
   function unlockSound() {
     const video = videoRef.current;
-    soundRef.current = false;
+    mutedByAutoplayRef.current = false;
     setNeedsSound(false);
     soundTapRef.current = true;
     window.setTimeout(() => { soundTapRef.current = false; }, 500);
@@ -593,6 +608,7 @@ function Reel({
     if (!video || !active || suspended || !src) return;
     if (!video.paused) {
       setNeedsTap(false);
+      syncSoundState(video);
       return;
     }
     const begin = () => {
@@ -604,6 +620,7 @@ function Reel({
     };
     begin().then(() => {
       setNeedsTap(false);
+      syncSoundState(videoRef.current);
     }).catch(() => {
       const node = videoRef.current;
       if (!node || !autoplayRef.current || node.ended || !node.paused) return;
@@ -612,15 +629,15 @@ function Reel({
         return;
       }
       // 续集自动播放被浏览器拦截时先静音起播，保证不中断；下一次触摸即可恢复声音。
-      try { node.muted = true; } catch {
+      try {
+        node.muted = true;
+        mutedByAutoplayRef.current = true;
+      } catch {
         // 忽略，仍按自动播放失败处理
       }
       Promise.resolve(node.play()).then(() => {
         setNeedsTap(false);
-        if (!soundRef.current) {
-          soundRef.current = true;
-          setNeedsSound(true);
-        }
+        syncSoundState(videoRef.current);
       }).catch(() => {
         if (autoplayRef.current && node.paused) setNeedsTap(true);
       });
@@ -635,9 +652,10 @@ function Reel({
       video.pause();
       return undefined;
     }
-    if (!soundRef.current && video.muted) video.muted = false;
+    if (!mutedByAutoplayRef.current && video.muted) video.muted = false;
     autoplayRef.current = true;
     setNeedsTap(false);
+    syncSoundState(video);
     clearAutoplayTimers();
     attemptPlay();
     const retry = (delay) => {
@@ -918,6 +936,11 @@ function Reel({
     if (!video || !src) return;
     if (video.paused) {
       autoplayRef.current = true;
+      if (video.muted) {
+        try { video.muted = false; } catch {}
+        mutedByAutoplayRef.current = false;
+        setNeedsSound(false);
+      }
       attemptPlay();
     } else {
       autoplayRef.current = false;
@@ -925,25 +948,31 @@ function Reel({
     }
   }
 
+  function triggerPrefetch() {
+    if (prefetchRef.current) return;
+    prefetchRef.current = true;
+    onPrefetch?.(reel);
+  }
+
   function handleTimeUpdate() {
     const video = videoRef.current;
     if (!video) return;
+    const current = video.currentTime || 0;
     const total = video.duration || 0;
-    setElapsed(video.currentTime || 0);
-    setDuration(total);
+    const wholeSeconds = Math.floor(current);
+    const wholeDuration = Math.floor(total);
+    setElapsed((prev) => (prev === wholeSeconds ? prev : wholeSeconds));
+    setDuration((prev) => (prev === wholeDuration ? prev : wholeDuration));
     if (progressRef.current) {
-      progressRef.current.style.width = total ? `${Math.min(100, (video.currentTime / total) * 100)}%` : '0%';
+      progressRef.current.style.width = total ? `${Math.min(100, (current / total) * 100)}%` : '0%';
     }
     if (active && !suspended) {
       const now = Date.now();
       if (now - lastSavedRef.current > 4000) {
         lastSavedRef.current = now;
-        onProgress?.(reel, video.currentTime || 0, total);
+        onProgress?.(reel, current, total);
       }
-      if (total && !nearEndRef.current && (video.currentTime >= 4 || total - video.currentTime <= 25)) {
-        nearEndRef.current = true;
-        onNearEnd?.(reel);
-      }
+      if (current >= 2) triggerPrefetch();
     }
   }
 
@@ -1003,12 +1032,16 @@ function Reel({
               state.stuckSince = 0;
               state.attempts = 0;
               state.lastBuffered = 0;
+              syncSoundState(videoRef.current);
             }}
             onPlaying={() => {
               hasStartedPlayback = true;
               errorRef.current = 0;
               setPaused(false);
+              syncSoundState(videoRef.current);
+              triggerPrefetch();
             }}
+            onVolumeChange={(event) => syncSoundState(event.currentTarget)}
             onPause={() => {
               stopPress();
               setPaused(true);
@@ -1283,7 +1316,7 @@ function Reel({
       </div>
     </section>
   );
-}
+});
 
 export default function App() {
   const standaloneRef = useRef(parseStandaloneHash());
@@ -1379,6 +1412,8 @@ export default function App() {
   const pollers = useRef(new Map());
   const toastTimer = useRef(null);
   const historyRef = useRef(history);
+  const historyOpenRef = useRef(false);
+  const accountOpenRef = useRef(false);
   const progressRef = useRef(readStore('hg-progress', {}));
   const accountRef = useRef(null);
   const hongguoAccountRef = useRef(hongguoAccount);
@@ -1397,6 +1432,15 @@ export default function App() {
   useEffect(() => {
     historyRef.current = history;
   }, [history]);
+
+  useEffect(() => {
+    historyOpenRef.current = historyOpen;
+    if (historyOpen) setHistory(historyRef.current);
+  }, [historyOpen]);
+
+  useEffect(() => {
+    accountOpenRef.current = accountOpen;
+  }, [accountOpen]);
 
   useEffect(() => {
     accountRef.current = account;
@@ -1492,7 +1536,7 @@ export default function App() {
     list.unshift(entry);
     const trimmed = list.slice(0, 60);
     historyRef.current = trimmed;
-    setHistory(trimmed);
+    if (historyOpenRef.current) setHistory(trimmed);
 
     const hongguo = hongguoAccountRef.current;
     if (hongguo?.signedIn && hongguo.progress?.syncId && reel.vid
@@ -1513,7 +1557,7 @@ export default function App() {
             duration: safeDuration,
           }),
         }).then((data) => {
-          if (data?.progress) setHongguoAccount((prev) => ({ ...prev, progress: data.progress }));
+          if (data?.progress && accountOpenRef.current) setHongguoAccount((prev) => ({ ...prev, progress: data.progress }));
         }).catch(() => {
           if (hongguoSyncRef.current.get(syncKey) === time) hongguoSyncRef.current.delete(syncKey);
         });
@@ -2127,6 +2171,11 @@ export default function App() {
       prefetching.current.delete(nextKey);
     }
   }, [findNextSeason, loadSeries, prepareReel, syncCommentCount]);
+
+  const retryReel = useCallback((item) => {
+    if (PLAY_MODE === 'direct') PLAY_MODE = 'transcode';
+    prepareReel(item.key, true, true);
+  }, [prepareReel]);
 
   const loadFeed = useCallback(async (reset) => {
     setFeedLoading(true);
@@ -3119,16 +3168,13 @@ export default function App() {
             onShare={handleShare}
             onEnded={handleEnded}
             onNextEpisode={handleNextEpisode}
-            onRetry={(item) => {
-              if (PLAY_MODE === 'direct') PLAY_MODE = 'transcode';
-              prepareReel(item.key, true, true);
-            }}
+            onRetry={retryReel}
             registerRef={registerRef}
             registerVideo={registerVideo}
             nativeFullscreen={allowNativeFullscreen}
             getResumeTime={getResumeTime}
             onProgress={recordProgress}
-            onNearEnd={prefetchNextEpisode}
+            onPrefetch={prefetchNextEpisode}
             playRate={playRate}
             onPlayRateChange={changePlayRate}
           />
