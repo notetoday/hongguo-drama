@@ -179,6 +179,14 @@ SOFTWARE.
 - 2.9 在本项目现有 2.8 修复之上移植相关模块，并非用该 fork 的旧版本整体覆盖。
 - 来源接口不是官方开放平台，也不代表获得平台授权；接口变动可能使获取失效。
 
+## 官方 App 普通分集评论列表参考：margbug01/MyDouyin
+
+- 项目：https://github.com/margbug01/MyDouyin
+- 许可：Apache-2.0。
+- 引用范围：只读分集评论列表的请求参数、`session_id` + `offset` 分页游标、响应字段解析与分页守卫。文件内保留来源说明，签名复用本项目已有的纯 JavaScript 实现。
+- 仅使用评论列表读取；不接入账号、Cookie、点赞、回复或写入接口，也不改动上游风控或权益逻辑。
+- 来源接口不是官方开放平台，也不代表获得平台授权；接口变动可能使获取失效。
+
 ## libmedia CPU software player (6.1)
 
 - @libmedia/avplayer 1.3.1 and its @libmedia modules: LGPL-3.0-or-later.

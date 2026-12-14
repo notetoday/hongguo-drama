@@ -158,6 +158,115 @@ function formatNumber(value) {
   return String(number);
 }
 
+const COMMENT_EMOJIS = {
+  '赞': '👍',
+  '棒': '👍',
+  '好': '👍',
+  '强': '💪',
+  '加油': '💪',
+  '弱': '👎',
+  '踩': '👎',
+  '鼓掌': '👏',
+  '送花': '💐',
+  '玫瑰': '🌹',
+  '鲜花': '🌸',
+  '送心': '💗',
+  '爱心': '❤️',
+  '心': '❤️',
+  '心碎': '💔',
+  '比心': '🫰',
+  '爱慕': '😍',
+  '色': '😍',
+  '花痴': '😍',
+  '喜欢': '😊',
+  '可爱': '😊',
+  '微笑': '🙂',
+  '笑': '😊',
+  '大笑': '😄',
+  '笑哭': '😂',
+  '偷笑': '🤭',
+  '捂脸': '🤦',
+  '奸笑': '😏',
+  '得意': '😏',
+  '爽': '😆',
+  '尬笑': '😅',
+  '舔屏': '🤤',
+  '口水': '🤤',
+  '没看够': '🥺',
+  '委屈': '🥺',
+  '可怜': '🥺',
+  '哭': '😭',
+  '流泪': '😢',
+  '怒': '😠',
+  '生气': '😠',
+  '发怒': '😡',
+  '撇嘴': '😒',
+  '傲慢': '😤',
+  '白眼': '🙄',
+  '无语': '😑',
+  '惊讶': '😲',
+  '害怕': '😱',
+  '恐惧': '😨',
+  '困': '😴',
+  '睡': '😴',
+  '思考': '🤔',
+  '疑问': '❓',
+  '问号': '❓',
+  '害羞': '😳',
+  '呆': '😳',
+  '懵': '😵',
+  '酷': '😎',
+  '打脸': '🤦',
+  '鞠躬': '🙇',
+  '谢谢': '🙏',
+  '抱拳': '🙏',
+  '祈祷': '🙏',
+  '握手': '🤝',
+  '再见': '👋',
+  '挥手': '👋',
+  '亲亲': '😘',
+  '送吻': '😘',
+  '吃瓜': '🍉',
+  '奶茶': '🧋',
+  '咖啡': '☕',
+  '啤酒': '🍺',
+  '干杯': '🍻',
+  '蛋糕': '🎂',
+  '鸡腿': '🍗',
+  '红包': '🧧',
+  '礼物': '🎁',
+  '星星': '⭐',
+  '月亮': '🌙',
+  '太阳': '☀️',
+  '火': '🔥',
+  '炸弹': '💣',
+  '钱': '💰',
+  '狗头': '🐶',
+  '喵': '🐱',
+  '牛': '🐮',
+  '猪': '🐷',
+  '兔': '🐰',
+  '熊猫': '🐼',
+  '666': '🤙',
+  'OK': '👌',
+  'ok': '👌',
+  '胜利': '✌️',
+  '耶': '✌️',
+};
+
+function renderCommentText(text) {
+  return String(text || '').split(/(\[[^\[\]]{1,10}\])/g).map((part, index) => {
+    const match = /^\[([^\[\]]{1,10})\]$/.exec(part);
+    const emoji = match && Object.prototype.hasOwnProperty.call(COMMENT_EMOJIS, match[1]) ? COMMENT_EMOJIS[match[1]] : '';
+    if (!emoji) return part;
+    return (
+      <span key={index} className="comment-emoji" role="img" aria-label={match[1]} title={match[1]}>
+        {emoji}
+      </span>
+    );
+  });
+}
+
 function readStore(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -222,6 +331,19 @@ function coverUrl(url) {
   return `/api/image?url=${encodeURIComponent(url)}`;
 }
 
+function mapRemoteComments(comments) {
+  return (comments || []).map((item) => ({
+    id: `r:${item.id}`,
+    text: item.content || '',
+    author: item.author || '漫潮用户',
+    avatar: item.avatar ? coverUrl(item.avatar.replace(/^http:/i, 'https:')) : '',
+    likes: item.likes ?? null,
+    time: item.created_at
+      ? new Date(item.created_at).toLocaleString('zh-CN', { hour12: false }).slice(0, 16)
+      : '',
+  })).filter((item) => item.text);
+}
+
 function groupByFamily(items, { collectionsFirst = false } = {}) {
   const map = new Map();
   const groups = [];
@@ -261,6 +383,7 @@ function groupByFamily(items, { collectionsFirst = false } = {}) {
 
 function makeSeriesReel(sid, series, epIndex, previous = {}) {
   const episode = series?.episodes?.[epIndex - 1];
+  const commentCount = Number(episode?.commentCount);
   return {
     key: `${sid}:${epIndex}`,
     sid: String(sid),
@@ -271,6 +394,7 @@ function makeSeriesReel(sid, series, epIndex, previous = {}) {
     description: series?.description || previous.description || '',
     tags: previous.tags || [],
     total: series?.total || previous.total || 0,
+    commentCount: episode?.commentCount != null && Number.isFinite(commentCount) ? commentCount : (previous.commentCount ?? null),
     play: null,
   };
 }
@@ -1007,10 +1131,10 @@ function Reel({
             event.stopPropagation();
             onOpenComments(reel);
           }}
-          aria-label="评论"
+          aria-label={reel.commentCount != null ? `评论 ${reel.commentCount}` : '评论'}
         >
           <CommentIcon />
-          <span>评论</span>
+          <span>{reel.commentCount != null ? formatNumber(reel.commentCount) : '评论'}</span>
         </button>
 
         <button
@@ -1201,6 +1325,8 @@ export default function App() {
   const preparing = useRef(new Set());
   const prefetching = useRef(new Set());
   const nextReelKeyRef = useRef(new Map());
+  const commentCountsRef = useRef(new Map());
+  const commentCountPending = useRef(new Set());
   const pollers = useRef(new Map());
   const toastTimer = useRef(null);
 
@@ -1304,11 +1430,41 @@ export default function App() {
     }));
   }, []);
 
+  const syncCommentCount = useCallback((reel) => {
+    if (!reel || !/^\d{6,30}$/.test(String(reel.sid || '')) || !/^\d{6,30}$/.test(String(reel.vid || ''))) return;
+    if (reel.commentCount != null) return;
+    const cacheKey = `${reel.sid}:${reel.vid}`;
+    if (commentCountsRef.current.has(cacheKey)) {
+      patchReel(reel.key, { commentCount: commentCountsRef.current.get(cacheKey) });
+      return;
+    }
+    if (commentCountPending.current.has(cacheKey)) return;
+    commentCountPending.current.add(cacheKey);
+    api(`/api/comments/${reel.sid}/${reel.vid}?limit=1`)
+      .then((data) => {
+        if (data.total == null) return;
+        const total = Number(data.total);
+        if (!Number.isFinite(total) || total < 0) return;
+        commentCountsRef.current.set(cacheKey, total);
+        patchReel(reel.key, { commentCount: total });
+      })
+      .catch(() => {})
+      .finally(() => {
+        commentCountPending.current.delete(cacheKey);
+      });
+  }, [patchReel]);
+
   const loadSeries = useCallback((sid) => {
     if (seriesPromises.current.has(sid)) return seriesPromises.current.get(sid);
     const promise = api(`/api/series/${sid}`)
       .then((data) => {
         seriesCache.current.set(sid, data.series);
+        for (const episode of data.series?.episodes || []) {
+          const commentCount = Number(episode.commentCount);
+          if (episode.commentCount != null && Number.isFinite(commentCount)) {
+            commentCountsRef.current.set(`${sid}:${episode.vid}`, commentCount);
+          }
+        }
         return data.series;
       })
       .catch((error) => {
@@ -1383,6 +1539,7 @@ export default function App() {
     if (preparing.current.has(key)) return;
     const reel = reelOverride || reelsRef.current.find((item) => item.key === key);
     if (!reel) return;
+    syncCommentCount(reel);
     if (!force && reel.play && ['ready', 'processing', 'queued'].includes(reel.play.status)) return;
     preparing.current.add(key);
     if (force) {
@@ -1408,6 +1565,7 @@ export default function App() {
           cover: series.cover || reel.cover,
           description: series.description || reel.description,
         });
+        syncCommentCount({ ...reel, vid });
       }
       const target = series?.episodes?.[reel.epIndex - 1];
       if (target && target.webAvailable === false) {
@@ -1425,7 +1583,7 @@ export default function App() {
     } finally {
       preparing.current.delete(key);
     }
-  }, [loadSeries, patchReel, pollPlay]);
+  }, [loadSeries, patchReel, pollPlay, syncCommentCount]);
 
   const prefetchNextEpisode = useCallback(async (reel) => {
     if (!reel?.sid || !reel.total) return;
@@ -1435,6 +1593,7 @@ export default function App() {
       const existing = reelsRef.current.find((item) => item.key === nextKey);
       if (existing) {
         nextReelKeyRef.current.set(reel.key, nextKey);
+        syncCommentCount(existing);
         if (!existing.play) prepareReel(nextKey, false, true, existing);
         return;
       }
@@ -1450,6 +1609,7 @@ export default function App() {
         const existingSeason = reelsRef.current.find((item) => item.key === seasonKey);
         if (existingSeason) {
           nextReelKeyRef.current.set(reel.key, seasonKey);
+          syncCommentCount(existingSeason);
           if (!existingSeason.play) prepareReel(seasonKey, false, true, existingSeason);
           return;
         }
@@ -1489,7 +1649,7 @@ export default function App() {
     } finally {
       prefetching.current.delete(nextKey);
     }
-  }, [findNextSeason, loadSeries, prepareReel]);
+  }, [findNextSeason, loadSeries, prepareReel, syncCommentCount]);
 
   const loadFeed = useCallback(async (reset) => {
     setFeedLoading(true);
@@ -1709,6 +1869,9 @@ export default function App() {
     const current = reelsRef.current;
     const existingIndex = current.findIndex((item) => item.key === reel.key);
     if (existingIndex >= 0) {
+      if (reel.commentCount != null && current[existingIndex].commentCount !== reel.commentCount) {
+        patchReel(reel.key, { commentCount: reel.commentCount });
+      }
       jumpToIndex(existingIndex);
       return;
     }
@@ -1722,7 +1885,7 @@ export default function App() {
     requestAnimationFrame(() => {
       setTimeout(() => jumpToIndex(insertAt), 40);
     });
-  }, [closeOverlays, jumpToIndex]);
+  }, [closeOverlays, jumpToIndex, patchReel]);
 
   const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
     closeOverlays();
@@ -1935,35 +2098,69 @@ export default function App() {
 
   const openComments = useCallback((reel) => {
     const stored = readStore(`hg-comments:${reel.key}`, []);
-    setCommentsSheet({ reel, comments: stored, draft: '', loading: true, notice: '' });
+    setCommentsSheet({
+      reel, comments: stored, draft: '', loading: true, loadingMore: false,
+      notice: '', total: null, cursor: null, hasMore: false,
+    });
     if (!/^\d{6,30}$/.test(String(reel.vid || ''))) {
       setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false } : sheet));
       return;
     }
     api(`/api/comments/${reel.sid}/${reel.vid}?limit=30`)
       .then((data) => {
-        const remote = (data.comments || [])
-          .map((item) => ({
-            id: `r:${item.id}`,
-            text: item.content || '',
-            author: item.author || '漫潮用户',
-            avatar: item.avatar ? coverUrl(item.avatar.replace(/^http:/i, 'https:')) : '',
-            likes: item.likes ?? null,
-            time: item.created_at
-              ? new Date(item.created_at).toLocaleString('zh-CN', { hour12: false }).slice(0, 16)
-              : '',
-          }))
-          .filter((item) => item.text);
+        const remote = mapRemoteComments(data.comments);
+        const total = data.total == null ? null : Number(data.total);
+        const validTotal = Number.isFinite(total) && total >= 0 ? total : null;
+        const nextCursor = typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null;
+        const hasMore = data.hasMore === true && nextCursor != null;
+        if (validTotal != null) {
+          commentCountsRef.current.set(`${reel.sid}:${reel.vid}`, validTotal);
+          patchReel(reel.key, { commentCount: validTotal });
+        }
         setCommentsSheet((sheet) => {
           if (!sheet || sheet.reel.key !== reel.key) return sheet;
           const locals = readStore(`hg-comments:${reel.key}`, []);
-          return { ...sheet, loading: false, comments: [...locals, ...remote], notice: data.notice || '' };
+          return {
+            ...sheet, loading: false, loadingMore: false, comments: [...locals, ...remote],
+            notice: data.notice || '', total: validTotal ?? remote.length, cursor: nextCursor, hasMore,
+          };
         });
       })
       .catch(() => {
-        setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false } : sheet));
+        setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false, loadingMore: false } : sheet));
       });
-  }, []);
+  }, [patchReel]);
+
+  const loadMoreComments = useCallback(() => {
+    const sheet = commentsSheet;
+    if (!sheet || sheet.loadingMore || !sheet.hasMore || !sheet.cursor) return;
+    const { reel, cursor } = sheet;
+    setCommentsSheet((current) => (current && current.reel.key === reel.key ? { ...current, loadingMore: true } : current));
+    api(`/api/comments/${reel.sid}/${reel.vid}?limit=30&cursor=${encodeURIComponent(cursor)}`)
+      .then((data) => {
+        const remote = mapRemoteComments(data.comments);
+        const total = data.total == null ? null : Number(data.total);
+        const validTotal = Number.isFinite(total) && total >= 0 ? total : null;
+        const nextCursor = typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null;
+        const hasMore = data.hasMore === true && nextCursor != null;
+        setCommentsSheet((current) => {
+          if (!current || current.reel.key !== reel.key) return current;
+          const seen = new Set(current.comments.map((item) => item.id));
+          return {
+            ...current,
+            loadingMore: false,
+            comments: [...current.comments, ...remote.filter((item) => !seen.has(item.id))],
+            total: validTotal ?? current.total,
+            cursor: nextCursor,
+            hasMore,
+            notice: data.notice || current.notice,
+          };
+        });
+      })
+      .catch(() => {
+        setCommentsSheet((current) => (current && current.reel.key === reel.key ? { ...current, loadingMore: false } : current));
+      });
+  }, [commentsSheet]);
 
   const sendComment = useCallback(() => {
     setCommentsSheet((sheet) => {
@@ -1975,7 +2172,7 @@ export default function App() {
       try {
         localStorage.setItem(`hg-comments:${sheet.reel.key}`, JSON.stringify(comments.filter((item) => !String(item.id).startsWith('r:'))));
       } catch {}
-      return { ...sheet, comments, draft: '' };
+      return { ...sheet, comments, draft: '', total: sheet.total != null ? sheet.total + 1 : sheet.total };
     });
   }, []);
 
@@ -2753,11 +2950,18 @@ export default function App() {
           <div className="sheet comments-sheet" onClick={(event) => event.stopPropagation()} role="dialog" aria-label="评论">
             <div className="sheet-grip" />
             <div className="comments-head">
-              <h3>{currentComments.length} 条评论</h3>
+              <h3>{formatNumber(commentsSheet.total ?? commentsSheet.reel.commentCount ?? currentComments.length)} 条评论</h3>
               <button type="button" className="icon-btn" onClick={() => setCommentsSheet(null)} aria-label="关闭">
                 <CloseIcon />
               </button>
             </div>
+            {!commentsSheet.loading && commentsSheet.notice && (
+              <p className="comments-notice">
+                {commentsSheet.total != null && commentsSheet.total > currentComments.length
+                  ? `当前展示 ${currentComments.length} 条，共 ${formatNumber(commentsSheet.total)} 条。${commentsSheet.notice}`
+                  : commentsSheet.notice}
+              </p>
+            )}
             <div className="comment-list">
               {commentsSheet.loading && currentComments.length === 0 && (
                 <div className="comment-empty">
@@ -2779,7 +2983,7 @@ export default function App() {
                   </div>
                   <div>
                     {comment.author && <p className="comment-author">{comment.author}</p>}
-                    <p className="comment-text">{comment.text}</p>
+                    <p className="comment-text">{renderCommentText(comment.text)}</p>
                     <span className="comment-time">
                       {comment.time}
                       {comment.likes != null ? ` · ${comment.likes} 赞` : ''}
@@ -2788,6 +2992,16 @@ export default function App() {
                 </div>
               ))}
             </div>
+            {!commentsSheet.loading && commentsSheet.hasMore && commentsSheet.cursor && (
+              <button
+                type="button"
+                className="comments-more"
+                onClick={loadMoreComments}
+                disabled={commentsSheet.loadingMore}
+              >
+                {commentsSheet.loadingMore ? '加载中...' : `加载更多评论（已加载 ${currentComments.length} 条）`}
+              </button>
+            )}
             <div className="comment-input">
               <input
                 value={commentsSheet.draft}

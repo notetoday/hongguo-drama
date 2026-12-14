@@ -1017,6 +1017,7 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
         }
         const contentType = requestedType || detailContentType(item?.content_type, seriesType || '1004');
         const vidIndex = Number(item.vid_index);
+        const commentCount = Number(item?.comment_count);
         return {
             vid,
             vid_index: Number.isSafeInteger(vidIndex) && vidIndex > 0 ? vidIndex : index + 1,
@@ -1027,6 +1028,7 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
             content_type: contentType,
             web_available: null,
             locked: item.disable_play === true,
+            ...(Number.isFinite(commentCount) && commentCount >= 0 ? { comment_count: commentCount } : {}),
         };
     }).sort((a, b) => a.vid_index - b.vid_index);
     if (new Set(episodes.map(item => item.vid)).size !== episodes.length

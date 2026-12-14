@@ -195,8 +195,8 @@ test('openhongguo list resets rejected anonymous device once and preserves SDK c
       return [{
         series: { id: sid, title: 'PUGC剧', cover_url: 'javascript:alert(1)', content_type: 1001, episode_count: 2 },
         episodes: [
-          { id: '7700000000000000301', series_id: sid, number: 1, cover_url: 'https://img.example/ep1.jpg', content_type: 1001, playable: true },
-          { id: '7700000000000000302', series_id: sid, number: 2, cover_url: 'file:///etc/passwd', playable: false },
+          { id: '7700000000000000301', series_id: sid, number: 1, cover_url: 'https://img.example/ep1.jpg', content_type: 1001, playable: true, comment_count: 1383, digg_count: 87657 },
+          { id: '7700000000000000302', series_id: sid, number: 2, cover_url: 'file:///etc/passwd', playable: false, comment_count: 0 },
         ],
       }];
     },
@@ -210,6 +210,7 @@ test('openhongguo list resets rejected anonymous device once and preserves SDK c
   assert.deepEqual(result.episodes.map(item => item.content_type), ['1001', '1001']);
   assert.deepEqual(result.episodes.map(item => item.cover), ['https://img.example/ep1.jpg', '']);
   assert.deepEqual(result.episodes.map(item => item.locked), [false, true]);
+  assert.deepEqual(result.episodes.map(item => item.comment_count), [1383, 0]);
   const overridden = await provider.list('7700000000000000003', { content_type: '1004' });
   assert.equal(overridden.content_type, '1004');
   assert.deepEqual(overridden.episodes.map(item => item.content_type), ['1004', '1004']);

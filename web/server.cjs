@@ -868,6 +868,7 @@ async function getSeries(sid) {
       index: index + 1,
       title: episode.title || `第${index + 1}集`,
       webAvailable: Boolean(String(episode.vid || '')),
+      commentCount: episode.comment_count != null && Number.isFinite(Number(episode.comment_count)) ? Number(episode.comment_count) : null,
     })),
   };
 }
@@ -1272,12 +1273,15 @@ const server = http.createServer(async (request, response) => {
     const commentsMatch = /^\/api\/comments\/(\d{1,30})\/(\d{1,30})$/.exec(pathname);
     if (request.method === 'GET' && commentsMatch) {
       const limit = Math.max(1, Math.min(30, Number(url.searchParams.get('limit') || 30)));
-      const data = await fetchEpisodeComments({ seriesId: commentsMatch[1], episodeId: commentsMatch[2], limit });
+      const cursor = url.searchParams.get('cursor');
+      const data = await fetchEpisodeComments({ seriesId: commentsMatch[1], episodeId: commentsMatch[2], limit, cursor });
       if (!data.success) throw fail(data.error || '评论加载失败', 502, 'COMMENTS_FAILED');
       return sendJson(response, 200, {
         success: true,
         comments: data.items || [],
         total: data.total ?? null,
+        nextCursor: data.next_cursor ?? null,
+        hasMore: data.has_more === true,
         notice: data.notice || '',
         sourceLimited: data.source_limited === true,
       });

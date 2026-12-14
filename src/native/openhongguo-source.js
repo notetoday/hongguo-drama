@@ -326,6 +326,7 @@ function createOpenhongguoSource({
       }
       const contentType = requestedContentType || episodeContentType(item?.content_type, seriesContentType || '1004');
       const number = Number(item?.number);
+      const commentCount = Number(item?.comment_count);
       return {
         vid,
         vid_index: Number.isSafeInteger(number) && number > 0 ? number : index + 1,
@@ -336,6 +337,7 @@ function createOpenhongguoSource({
         content_type: contentType,
         web_available: null,
         locked: item.playable === false,
+        ...(Number.isFinite(commentCount) && commentCount >= 0 ? { comment_count: commentCount } : {}),
       };
     }).sort((a, b) => a.vid_index - b.vid_index);
     if (new Set(episodes.map(item => item.vid)).size !== episodes.length

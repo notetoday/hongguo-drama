@@ -895,6 +895,30 @@ img {
   font-size: 15px;
 }
 
+.comments-notice {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.comments-more {
+  width: 100%;
+  margin: 6px 0 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12px;
+}
+
+.comments-more:disabled {
+  opacity: 0.6;
+}
+
 .icon-btn {
   color: var(--muted);
   display: grid;
@@ -951,6 +975,14 @@ img {
   font-size: 13px;
   line-height: 1.5;
   color: rgba(255, 255, 255, 0.9);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comment-emoji {
+  font-size: 1.15em;
+  line-height: 1;
+  vertical-align: -0.15em;
 }
 
 .comment-time {
