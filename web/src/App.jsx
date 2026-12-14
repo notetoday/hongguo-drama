@@ -1336,6 +1336,8 @@ export default function App() {
   const [hongguoQr, setHongguoQr] = useState(null);
   const [hongguoBusy, setHongguoBusy] = useState(false);
   const [hongguoStatus, setHongguoStatus] = useState('');
+  const [hongguoLoginMode, setHongguoLoginMode] = useState('qr');
+  const [hongguoCookie, setHongguoCookie] = useState('');
   const [toast, setToast] = useState('');
   const [seriesSheet, setSeriesSheet] = useState(null);
   const [commentsSheet, setCommentsSheet] = useState(null);
@@ -1712,6 +1714,55 @@ export default function App() {
       if (token === hongguoLoginGenRef.current) setHongguoBusy(false);
     }
   }, [hongguoBusy, showToast, stopHongguoPoll]);
+
+  const submitHongguoCookie = useCallback(async (event) => {
+    event.preventDefault();
+    if (hongguoBusy) return;
+    const cookie = hongguoCookie.trim();
+    if (!cookie) {
+      setHongguoStatus('请粘贴红果 Cookie');
+      return;
+    }
+    const token = ++hongguoLoginGenRef.current;
+    stopHongguoPoll();
+    setHongguoQr(null);
+    setHongguoBusy(true);
+    setHongguoStatus('正在验证红果 Cookie…');
+    setHongguoAccount((prev) => ({ ...prev, error: '' }));
+    try {
+      const data = await api('/api/hongguo-account/login/cookie', {
+        method: 'POST',
+        body: JSON.stringify({ cookie }),
+      });
+      if (token !== hongguoLoginGenRef.current) return;
+      hongguoLoginGenRef.current += 1;
+      hongguoSyncRef.current.clear();
+      setHongguoCookie('');
+      setHongguoBusy(false);
+      setHongguoStatus('红果账号登录成功');
+      setHongguoAccount({
+        loading: false,
+        signedIn: true,
+        account: data.account || null,
+        progress: data.progress || null,
+        error: '',
+      });
+      showToast('红果账号登录成功');
+    } catch (error) {
+      if (token !== hongguoLoginGenRef.current) return;
+      setHongguoStatus(error.message || 'Cookie 登录失败');
+      showToast(error.message || 'Cookie 登录失败');
+    } finally {
+      if (token === hongguoLoginGenRef.current) setHongguoBusy(false);
+    }
+  }, [hongguoCookie, hongguoBusy, showToast, stopHongguoPoll]);
+
+  const switchHongguoLoginMode = useCallback((mode) => {
+    if (mode === hongguoLoginMode) return;
+    if (hongguoQr) cancelHongguoLogin();
+    setHongguoLoginMode(mode);
+    setHongguoStatus('');
+  }, [cancelHongguoLogin, hongguoLoginMode, hongguoQr]);
 
   const logoutHongguoAccount = useCallback(async () => {
     if (hongguoBusy) return;
@@ -3337,15 +3388,34 @@ export default function App() {
                     <button type="button" className="account-secondary small" disabled={hongguoBusy} onClick={logoutHongguoAccount}>
                       退出
                     </button>
-                  ) : (
+                  ) : hongguoLoginMode === 'cookie' ? (
                     <button
                       type="button"
                       className="account-secondary small"
-                      disabled={hongguoBusy || !!hongguoQr}
-                      onClick={startHongguoLogin}
+                      disabled={hongguoBusy}
+                      onClick={() => switchHongguoLoginMode('qr')}
                     >
-                      {hongguoBusy ? '处理中…' : hongguoQr ? '等待扫码' : '扫码登录'}
+                      扫码登录
                     </button>
+                  ) : (
+                    <div className="hongguo-actions">
+                      <button
+                        type="button"
+                        className="account-secondary small"
+                        disabled={hongguoBusy || !!hongguoQr}
+                        onClick={startHongguoLogin}
+                      >
+                        {hongguoBusy ? '处理中…' : hongguoQr ? '等待扫码' : '扫码登录'}
+                      </button>
+                      <button
+                        type="button"
+                        className="account-secondary small"
+                        disabled={hongguoBusy}
+                        onClick={() => switchHongguoLoginMode('cookie')}
+                      >
+                        Cookie 登录
+                      </button>
+                    </div>
                   )}
                 </div>
                 {hongguoAccount.loading && <p className="hongguo-status">正在读取红果账号状态…</p>}
@@ -3353,6 +3423,25 @@ export default function App() {
                   <p className="hongguo-status error">{hongguoAccount.error}</p>
                 )}
                 {hongguoStatus && <p className="hongguo-status">{hongguoStatus}</p>}
+                {!hongguoAccount.signedIn && hongguoLoginMode === 'cookie' && (
+                  <form className="hongguo-cookie-form" onSubmit={submitHongguoCookie}>
+                    <label>
+                      <span>红果网页 Cookie</span>
+                      <textarea
+                        value={hongguoCookie}
+                        onChange={(event) => setHongguoCookie(event.target.value)}
+                        rows={3}
+                        maxLength={32768}
+                        spellCheck={false}
+                        placeholder="粘贴已登录红果网页的 Cookie，需包含 sessionid"
+                      />
+                    </label>
+                    <p>仅用于向红果验证登录，并加密保存在本机。</p>
+                    <button type="submit" className="account-secondary small" disabled={hongguoBusy || !hongguoCookie.trim()}>
+                      {hongguoBusy ? '验证中…' : '使用 Cookie 登录'}
+                    </button>
+                  </form>
+                )}
                 {hongguoAccount.signedIn && (
                   <div className="hongguo-signed">
                     <p className="hongguo-user">已登录：{hongguoAccount.account?.nickname || '红果用户'}</p>

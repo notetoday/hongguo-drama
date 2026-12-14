@@ -442,6 +442,26 @@ test('verified website login does not require an anonymous playback device', asy
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('cookie import trims header prefix and rejects unsafe values', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-cookie-import-'));
+  const cookies = [];
+  try {
+    const service = createAccountService({
+      filePath: path.join(root, 'session.bin'), safeStorage: fakeEncryption(),
+      webRequest: async (url, options) => {
+        cookies.push(options.headers.Cookie || '');
+        return webPayload({ user_id_str: '42', name: '测试账号' });
+      },
+    });
+    await assert.rejects(service.completeWebLogin(''), /登录态无效/);
+    await assert.rejects(service.completeWebLogin('sessionid=x\r\nInjected: 1'), /登录态无效/);
+    const result = await service.completeWebLogin('  Cookie: sessionid=private-session; sessionid_ss=fixture  ');
+    assert.equal(result.status, 'signed-in');
+    assert.equal(cookies[0], 'sessionid=private-session; sessionid_ss=fixture');
+    assert.ok(!JSON.stringify(result).includes('private-session'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('confirmed QR login does not require an anonymous playback device', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-qr-login-'));
   try {

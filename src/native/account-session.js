@@ -695,15 +695,16 @@ function createAccountService({
     },
 
     async completeWebLogin(cookie) {
-      if (typeof cookie !== 'string' || !cookie.trim() || cookie.length > 32768 || /[\r\n\0]/.test(cookie)) {
+      const normalized = typeof cookie === 'string' ? cookie.trim().replace(/^cookie\s*:\s*/i, '') : '';
+      if (!normalized || normalized.length > 32768 || /[\r\n\0]/.test(normalized)) {
         throw new Error('登录态无效，请重新登录');
       }
       const attempt = ++loginGeneration;
       login = null;
       const token = generation;
-      const nextProfile = await withTimeout(verify({ cookie }), 15000, '账号资料验证超时，请重试');
+      const nextProfile = await withTimeout(verify({ cookie: normalized }), 15000, '账号资料验证超时，请重试');
       if (attempt !== loginGeneration || token !== generation) return { success: true, status: 'cancelled' };
-      const nextCredentials = { cookie };
+      const nextCredentials = { cookie: normalized };
       let storageWarning = '';
       try { sessionStore.save({ ...nextCredentials, profile: nextProfile }); } catch (error) { storageWarning = safeMessage(error); }
       credentials = nextCredentials; resetProgress(); profile = nextProfile; history = []; historyLoaded = false;

@@ -1427,6 +1427,17 @@ const server = http.createServer(async (request, response) => {
       }
     }
 
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/cookie') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      try {
+        const data = await hongguoAccount.completeWebLogin(body.cookie);
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '红果 Cookie 登录失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
     if (request.method === 'POST' && pathname === '/api/hongguo-account/login/cancel') {
       requireJson(request);
       const body = await readJsonBody(request);

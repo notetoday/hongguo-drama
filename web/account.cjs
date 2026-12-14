@@ -121,6 +121,13 @@ async function pollLogin(loginId) {
   return result;
 }
 
+async function completeWebLogin(cookie) {
+  await ready();
+  const result = await service.completeWebLogin(cookie);
+  if (result?.status === 'signed-in') syncCookie();
+  return result;
+}
+
 async function cancelLogin(loginId) {
   const result = service.cancelLogin(loginId ? String(loginId) : undefined);
   return result || { success: true };
@@ -158,6 +165,6 @@ async function reportProgress({ session, series, index, seconds, duration } = {}
 }
 
 module.exports = {
-  init, ready, status, startLogin, pollLogin, cancelLogin, logout,
+  init, ready, status, startLogin, pollLogin, completeWebLogin, cancelLogin, logout,
   history, setProgressSync, reportProgress,
 };
