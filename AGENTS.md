@@ -1,5 +1,20 @@
 # 红果短剧项目规则
 
+## 本地分支与上游同步（2026-12-14）
+
+- 本仓库 `notetoday/hongguo-drama` 是上游 `jackotom/hongguo-drama` 的本地分支，当前已同步到上游 9.3（`22410a4`）。
+- 同步上游时先抓取到独立引用，避免覆盖本地提交：`git fetch https://github.com/jackotom/hongguo-drama main:refs/remotes/upstream/main`，再以 7.9 发布提交 `46e9bd2` 为基线做三方合并，保留本地功能。
+- 必须保留的本地功能：`web/`（抖音式在线播放 Web 版，含 faststart/hvc1 直链修复）与 `agent-tools/`（源码代理）。
+- Web 功能依赖以下兼容钩子，更新上游后需复查：`src/native/account-session.js` 的 `cookie()`、`src/native/hongguo.js` 的 `setAccountCookie` 与 Cookie 注入、`web/server.cjs` 对目录接口 `response` 的兼容解包、`package.json` 的 `web`／`web:install`／`build:web` 脚本。
+- 同步前的本地快照保留在分支 `backup/pre-upstream-9.3`，不要删除。
+- 修改 Web 或相关原生模块后至少运行：`npm run lint`、`node --test src/native/*.test.cjs`、`cd web && npm run build`。
+
+## 提交署名（2026-12-14）
+
+- 用户要求所有提交与推送都不得包含 AI 署名、`Co-authored-by` 或其他 AI 归属信息。
+- 提交前确认 `prepare-commit-msg` 钩子或 `coauthor.*` 配置不会追加署名；如仍会追加，使用 `git commit --no-verify`。
+- 历史提交中的 AI 署名不回填、不改写，除非用户明确要求重写并授权 force push。
+
 ## GitHub 推送文件历史统一（2026-12-11）
 
 - 用户要求以后每次向 GitHub 推送时，都必须让 GitHub 仓库文件列表中的全部已跟踪文件显示同一次最终版本提交。
