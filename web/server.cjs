@@ -14,11 +14,16 @@ const { searchHongguo } = require('../src/native/hongguo-search');
 const { fetchEpisodeComments } = require('../src/native/episode-comments');
 const { fetchPublicDetails } = require('../src/native/public-details');
 const { seasonTitle } = require('../src/native/watch-history');
+const { isPublicMediaUrl, webMediaRequestOptions } = require('../src/native/web-media-guard');
+const { SESSION_COOKIE, SESSION_TTL_MS, createLocalAccountStore } = require('../src/native/local-account');
+const hongguoAccount = require('./account.cjs');
 
 const PORT = Number(process.env.PORT || 5173);
 const HOST = process.env.HOST || '0.0.0.0';
 const DIST = path.join(__dirname, 'dist');
 const CACHE = process.env.WEB_CACHE_DIR || path.join(__dirname, '.cache');
+const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
+const accountStore = createLocalAccountStore({ filePath: path.join(DATA_DIR, 'accounts.json') });
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
@@ -73,6 +78,124 @@ function isRetryableDownloadError(error) {
 function requestClientId(request) {
   const value = String(request.headers['x-client-id'] || '');
   return /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '';
+}
+
+const MAX_JSON_BYTES = 64 * 1024;
+const authFailures = new Map();
+
+function parseCookies(header) {
+  const cookies = {};
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 1) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (!name) continue;
+    try { cookies[name] = decodeURIComponent(value); } catch { cookies[name] = value; }
+  }
+  return cookies;
+}
+
+function sessionToken(request) {
+  const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+  return typeof token === 'string' && token.length <= 200 ? token : '';
+}
+
+function sessionCookie(request, token, maxAge) {
+  const secure = requestOrigin(request).startsWith('https://');
+  return [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAge}`,
+    secure ? 'Secure' : '',
+  ].filter(Boolean).join('; ');
+}
+
+function requireAccount(request) {
+  const account = accountStore.authenticate(sessionToken(request));
+  if (!account) throw fail('请先登录账号', 401, 'UNAUTHORIZED');
+  return account;
+}
+
+function requireJson(request) {
+  const type = String(request.headers['content-type'] || '');
+  if (!/^application\/json\b/i.test(type)) throw fail('请求格式不支持', 415, 'UNSUPPORTED_MEDIA_TYPE');
+}
+
+function readJsonBody(request) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let settled = false;
+    const chunks = [];
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve(value);
+    };
+    request.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > MAX_JSON_BYTES) {
+        finish(fail('请求内容过大', 413, 'BODY_TOO_LARGE'));
+        request.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      if (settled) return;
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (!text.trim()) return finish(null, {});
+      try {
+        const value = JSON.parse(text);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not object');
+        finish(null, value);
+      } catch {
+        finish(fail('请求数据格式无效', 400, 'BAD_JSON'));
+      }
+    });
+    request.on('error', (error) => finish(error));
+  });
+}
+
+function authRateKey(request, scope) {
+  const ip = request.socket?.remoteAddress || request.headers['x-forwarded-for'] || '';
+  return `${scope}:${String(ip).split(',')[0].trim()}`;
+}
+
+function checkAuthRate(request, scope) {
+  const key = authRateKey(request, scope);
+  const entry = authFailures.get(key);
+  if (!entry) return key;
+  if (entry.resetAt <= Date.now()) {
+    authFailures.delete(key);
+    return key;
+  }
+  if (entry.count >= 12) throw fail('尝试次数过多，请稍后再试', 429, 'RATE_LIMITED');
+  return key;
+}
+
+function recordAuthFailure(key) {
+  const now = Date.now();
+  const entry = authFailures.get(key);
+  if (!entry || entry.resetAt <= now) {
+    authFailures.set(key, { count: 1, resetAt: now + 5 * 60 * 1000 });
+  } else {
+    entry.count += 1;
+  }
+  if (authFailures.size > 2000) {
+    for (const [stored, value] of authFailures) {
+      if (value.resetAt <= now) authFailures.delete(stored);
+    }
+  }
+}
+
+function handleAuthFailure(request, scope, error) {
+  if (Number(error?.status) === 401) recordAuthFailure(authRateKey(request, scope));
+  throw error;
 }
 
 function cancelledError() {
@@ -1209,25 +1332,195 @@ const server = http.createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     if (pathname === '/api/health') return sendJson(response, 200, { success: true, status: 'ok' });
 
+    if (request.method === 'POST' && pathname === '/api/account/register') {
+      checkAuthRate(request, 'register');
+      requireJson(request);
+      const body = await readJsonBody(request);
+      const result = accountStore.register({ username: body.username, password: body.password });
+      response.setHeader('Set-Cookie', sessionCookie(request, result.token, Math.floor(SESSION_TTL_MS / 1000)));
+      return sendJson(response, 201, { success: true, account: result.account });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/account/login') {
+      checkAuthRate(request, 'login');
+      requireJson(request);
+      const body = await readJsonBody(request);
+      let result;
+      try {
+        result = accountStore.login({ username: body.username, password: body.password });
+      } catch (error) {
+        handleAuthFailure(request, 'login', error);
+      }
+      response.setHeader('Set-Cookie', sessionCookie(request, result.token, Math.floor(SESSION_TTL_MS / 1000)));
+      return sendJson(response, 200, { success: true, account: result.account });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/account/logout') {
+      accountStore.logout(sessionToken(request));
+      response.setHeader('Set-Cookie', sessionCookie(request, '', 0));
+      return sendJson(response, 200, { success: true });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/account/me') {
+      const account = accountStore.authenticate(sessionToken(request));
+      return sendJson(response, 200, { success: true, signedIn: !!account, account: account || null });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/account/history') {
+      const account = requireAccount(request);
+      return sendJson(response, 200, { success: true, signedIn: true, ...accountStore.getHistory(account.id) });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/account/history/sync') {
+      const account = requireAccount(request);
+      requireJson(request);
+      const body = await readJsonBody(request);
+      return sendJson(response, 200, {
+        success: true,
+        signedIn: true,
+        ...accountStore.syncHistory(account.id, { history: body.history, progress: body.progress }),
+      });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/account/history/progress') {
+      const account = requireAccount(request);
+      requireJson(request);
+      const body = await readJsonBody(request);
+      return sendJson(response, 200, {
+        success: true,
+        signedIn: true,
+        ...accountStore.recordProgress(account.id, { entry: body.entry, progress: body.progress }),
+      });
+    }
+
+    if (request.method === 'DELETE' && pathname === '/api/account/history') {
+      const account = requireAccount(request);
+      return sendJson(response, 200, { success: true, signedIn: true, ...accountStore.clearHistory(account.id) });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/hongguo-account/status') {
+      try {
+        const data = await hongguoAccount.status();
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error) });
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/start') {
+      try {
+        const data = await hongguoAccount.startLogin();
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '获取红果登录二维码失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/poll') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      try {
+        const data = await hongguoAccount.pollLogin(body.loginId);
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '查询红果登录状态失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/cancel') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      const data = await hongguoAccount.cancelLogin(body.loginId);
+      return sendJson(response, 200, { success: true, ...data });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/logout') {
+      try {
+        const data = await hongguoAccount.logout();
+        if (data?.success === false) throw fail(data.error || '退出红果账号失败', 500, 'HONGGUO_LOGOUT_FAILED');
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '退出红果账号失败'), 502, 'HONGGUO_LOGOUT_FAILED');
+      }
+    }
+
+    if (request.method === 'GET' && pathname === '/api/hongguo-account/history') {
+      const refresh = ['1', 'true'].includes(url.searchParams.get('refresh') || '');
+      try {
+        const data = await hongguoAccount.history(refresh);
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '读取红果观看记录失败'), 502, 'HONGGUO_HISTORY_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/progress/sync') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      try {
+        const data = hongguoAccount.setProgressSync(body.accountId, body.enabled === true);
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '设置红果进度同步失败'), 502, 'HONGGUO_SYNC_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/progress') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      try {
+        const data = await hongguoAccount.reportProgress({
+          session: body.session,
+          series: body.series,
+          index: body.index,
+          seconds: body.seconds,
+          duration: body.duration,
+        });
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '上报红果播放进度失败'), 502, 'HONGGUO_PROGRESS_FAILED');
+      }
+    }
+
     if (pathname === '/api/image') {
       const raw = String(url.searchParams.get('url') || '');
+      if (!raw || raw.length > 2048) throw fail('图片地址无效', 400, 'BAD_IMAGE');
       let target;
       try {
         target = new URL(raw);
       } catch {
         throw fail('图片地址无效', 400, 'BAD_IMAGE');
       }
-      if (target.protocol !== 'https:' || !IMAGE_HOSTS.some((host) => target.hostname === host || target.hostname.endsWith(`.${host}`))) {
-        throw fail('图片来源不允许', 403, 'BAD_IMAGE');
+      let image = null;
+      for (let hop = 0; hop <= 3 && !image; hop += 1) {
+        const allowedHost = IMAGE_HOSTS.some((host) => target.hostname === host || target.hostname.endsWith(`.${host}`));
+        if (target.protocol !== 'https:' || !allowedHost || !isPublicMediaUrl(target.href)) {
+          throw fail('图片来源不允许', 403, 'BAD_IMAGE');
+        }
+        const response = await axios.get(target.toString(), {
+          ...webMediaRequestOptions(target.href),
+          adapter: 'http',
+          responseType: 'arraybuffer',
+          timeout: 15000,
+          maxContentLength: 12 * 1024 * 1024,
+          maxRedirects: 0,
+          validateStatus: (status) => status >= 200 && status < 400,
+          headers: { Referer: 'https://www.hongguo.com/', 'User-Agent': 'Mozilla/5.0' },
+        });
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers?.location;
+          if (!location || hop === 3) throw fail('图片来源不允许', 403, 'BAD_IMAGE');
+          try {
+            target = new URL(location, target);
+          } catch {
+            throw fail('图片来源不允许', 403, 'BAD_IMAGE');
+          }
+          continue;
+        }
+        if (response.status < 200 || response.status >= 300) throw fail('图片加载失败', 502, 'BAD_IMAGE');
+        image = response;
       }
-      const image = await axios.get(target.toString(), {
-        responseType: 'arraybuffer',
-        timeout: 15000,
-        maxContentLength: 12 * 1024 * 1024,
-        maxRedirects: 3,
-        validateStatus: (status) => status >= 200 && status < 300,
-        headers: { Referer: 'https://www.hongguo.com/', 'User-Agent': 'Mozilla/5.0' },
-      });
+      if (!image) throw fail('图片来源不允许', 403, 'BAD_IMAGE');
       const type = String(image.headers['content-type'] || '');
       if (!type.startsWith('image/')) throw fail('图片格式不支持', 415, 'BAD_IMAGE');
       const buffer = Buffer.from(image.data);

@@ -7,6 +7,11 @@
 - 删除桌面端前的完整快照保留在分支 `backup/pre-web-only`，不要删除。
 - 更早的上游同步快照保留在分支 `backup/pre-upstream-9.3`，不要删除。
 
+## 上游同步
+
+- 上游仓库：`https://github.com/jackotom/hongguo-drama-mac`（`jackotom/hongguo-drama` 指向同一仓库）。
+- 标签版本号与上游保持同步一致；打标签时沿用上游的版本号与标签命名（如 `v9.3`），不得自行改号。
+
 ## 运行与验证
 
 - 安装：`npm install`、`npm run web:install`

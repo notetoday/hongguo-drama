@@ -65,10 +65,13 @@ async function webRequest(url, options = {}) {
   return { status: response.status, headers, data: response.data || '' };
 }
 
+let latestProgress = null;
+
 const service = createAccountService({
   filePath: SESSION_FILE,
   safeStorage,
   webRequest,
+  onProgress: (progress) => { latestProgress = progress; },
   onAccountExpired: () => hongguo.setAccountCookie(''),
 });
 
@@ -98,9 +101,11 @@ async function status() {
   const result = await ready();
   const restored = result?.signedIn ? result : await service.status();
   syncCookie();
-  return restored?.signedIn
-    ? { signedIn: true, account: restored.account }
-    : { signedIn: false, account: null, error: restored?.error };
+  if (restored?.signedIn) {
+    if (restored.progress) latestProgress = restored.progress;
+    return { signedIn: true, account: restored.account, progress: restored.progress || latestProgress || null };
+  }
+  return { signedIn: false, account: null, error: restored?.error };
 }
 
 async function startLogin() {
@@ -124,8 +129,35 @@ async function cancelLogin(loginId) {
 async function logout() {
   await ready();
   const result = await service.logout();
-  hongguo.setAccountCookie('');
+  if (result?.success !== false) {
+    latestProgress = null;
+    hongguo.setAccountCookie('');
+  }
   return result;
 }
 
-module.exports = { init, ready, status, startLogin, pollLogin, cancelLogin, logout };
+async function history(refresh = false) {
+  await ready();
+  const result = await service.history({ refresh: refresh === true });
+  syncCookie();
+  if (result?.progress) latestProgress = result.progress;
+  return result;
+}
+
+async function setProgressSync(accountId, enabled) {
+  await ready();
+  const result = service.setProgressSync(String(accountId || ''), enabled === true);
+  if (result?.progress) latestProgress = result.progress;
+  return result;
+}
+
+async function reportProgress({ session, series, index, seconds, duration } = {}) {
+  await ready();
+  await service.reportProgress(session, series, index, seconds, duration);
+  return { success: true, progress: latestProgress };
+}
+
+module.exports = {
+  init, ready, status, startLogin, pollLogin, cancelLogin, logout,
+  history, setProgressSync, reportProgress,
+};

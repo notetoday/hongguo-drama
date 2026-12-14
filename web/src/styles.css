@@ -2014,3 +2014,303 @@ img {
   color: #fff;
   font-weight: 600;
 }
+
+.account-entry {
+  position: relative;
+}
+
+.account-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #39d98a;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45);
+}
+
+.history-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 2px 0 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.history-account-bar span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-account-bar button {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.account-sheet {
+  position: relative;
+  max-height: 86%;
+}
+
+.account-scroll {
+  overflow-y: auto;
+  padding: 6px 2px 4px;
+}
+
+.account-title {
+  margin: 2px 0 14px;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.account-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.account-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--panel-2);
+}
+
+.account-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.account-name {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.account-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.account-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.account-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--panel-2);
+}
+
+.account-tabs button {
+  flex: 1;
+  padding: 8px 0;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-tabs button.active {
+  background: #fff;
+  color: #111;
+  font-weight: 800;
+}
+
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.account-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.account-form input {
+  height: 42px;
+  border: 0;
+  outline: none;
+  border-radius: 12px;
+  padding: 0 12px;
+  background: var(--panel-2);
+  color: #fff;
+  font-size: 14px;
+}
+
+.account-form input:focus {
+  box-shadow: 0 0 0 2px rgba(254, 44, 85, 0.45);
+}
+
+.account-error {
+  margin: 0;
+  font-size: 12px;
+  color: #ff6b81;
+}
+
+.account-submit,
+.account-secondary,
+.account-danger {
+  height: 40px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0 14px;
+}
+
+.account-submit {
+  background: var(--accent);
+  color: #fff;
+}
+
+.account-secondary {
+  background: var(--panel-2);
+  color: #fff;
+}
+
+.account-danger {
+  background: rgba(254, 44, 85, 0.16);
+  color: #ff6b81;
+}
+
+.account-secondary.small {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  flex: none;
+}
+
+.account-submit:disabled,
+.account-secondary:disabled,
+.account-danger:disabled {
+  opacity: 0.55;
+}
+
+.account-tip {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.hongguo-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.hongguo-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hongguo-head h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.hongguo-head p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.hongguo-signed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.hongguo-user {
+  margin: 0;
+  font-size: 13px;
+  color: #fff;
+}
+
+.hongguo-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hongguo-check input {
+  accent-color: var(--accent);
+}
+
+.hongguo-status {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hongguo-status.error {
+  color: #ff6b81;
+}
+
+.hongguo-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: #fff;
+  color: #111;
+}
+
+.hongguo-qr img {
+  width: min(200px, 60vw);
+  height: min(200px, 60vw);
+  object-fit: contain;
+}
+
+.hongguo-qr p {
+  margin: 0;
+  font-size: 12px;
+  color: #333;
+}
+
+.hongguo-qr .account-secondary {
+  background: #eee;
+  color: #111;
+}

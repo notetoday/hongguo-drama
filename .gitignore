@@ -20,6 +20,7 @@ data.json
 /downloads/
 /logs/
 /outputs/
+web/.data/
 
 # 编辑器
 .vscode/
