@@ -1844,7 +1844,7 @@ export default function App() {
     const preparedIndex = preparedKey ? list.findIndex((item) => item.key === preparedKey) : -1;
     if (preparedIndex >= 0) {
       primePlayback(preparedKey, reel.key);
-      jumpToIndex(preparedIndex);
+      scrollToIndex(preparedIndex);
       setTimeout(() => { releaseEndedCaches(); }, 1500);
       return;
     }
@@ -1855,7 +1855,7 @@ export default function App() {
       const nextIndex = list.findIndex((item) => item.key === nextKey);
       if (nextIndex >= 0) {
         primePlayback(nextKey, reel.key);
-        jumpToIndex(nextIndex);
+        scrollToIndex(nextIndex);
       } else openEpisode(reel.sid, reel.epIndex + 1, reel);
     } else {
       const ordered = await familySeasons(reel);
@@ -1873,7 +1873,7 @@ export default function App() {
       }
     }
     setTimeout(() => { releaseEndedCaches(); }, 1500);
-  }, [familySeasons, jumpToIndex, openEpisode, primePlayback, releaseEndedCaches, scrollToIndex, showToast]);
+  }, [familySeasons, openEpisode, primePlayback, releaseEndedCaches, scrollToIndex, showToast]);
 
   const handleNextEpisode = useCallback((reel) => {
     if (reel.epIndex >= reel.total) return;
@@ -1885,12 +1885,12 @@ export default function App() {
     const nextIndex = reelsRef.current.findIndex((item) => item.key === nextKey);
     if (nextIndex >= 0) {
       primePlayback(nextKey, reel.key);
-      jumpToIndex(nextIndex);
+      scrollToIndex(nextIndex);
       return;
     }
     primePlayback(nextKey, reel.key);
     openEpisode(reel.sid, reel.epIndex + 1, reel);
-  }, [jumpToIndex, openEpisode, primePlayback, showToast]);
+  }, [openEpisode, primePlayback, scrollToIndex, showToast]);
 
   const toggleLike = useCallback((reel) => {
     setLikes((prev) => {
