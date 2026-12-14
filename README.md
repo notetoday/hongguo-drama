@@ -1,148 +1,73 @@
-<p align="center">
-  <img src="build/icon.png" alt="Hongguo Drama Desktop Icon" width="112" height="112">
-</p>
+# 红果短剧 Web 版
 
-<h1 align="center">Hongguo Drama · Desktop</h1>
+抖音式竖屏在线播放红果短剧的 Web 应用。仓库现在只保留 Web 版本：`web/` 提供前端与服务端，`src/native/` 提供搜索、取源、播放地址解析等后端能力，`src/store.js` 提供本地持久化。
 
-<p align="center"><strong>Discover, stream, track, download, and merge short dramas in one desktop app.</strong></p>
+## 功能
 
-<p align="center">
-  Unified browsing across Hongguo, Xifan, and Hema on macOS, Windows, and Linux.<br>
-  Watch history, favorites, and download records are stored locally.
-</p>
+- 竖屏沉浸播放、上下滑动切集
+- 搜索短剧，支持分页、自动继续加载与空页跳过
+- 按剧名族聚合多季合集，自动补齐同族续季
+- 浏览、分类、播放记录与收藏
+- 自定义播放源与多来源回退
+- 账号 Cookie 登录态接入
 
-<p align="center">
-  <a href="https://github.com/jackotom/hongguo-drama/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/jackotom/hongguo-drama?style=flat-square"></a>
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-555555?style=flat-square">
-  <img alt="macOS arm64 / x64 · Windows x64 · Linux x64" src="https://img.shields.io/badge/platforms-Mac_arm64_%2F_x64_%C2%B7_Windows_x64_%C2%B7_Linux_x64-55746b?style=flat-square">
-  <img alt="Local Storage" src="https://img.shields.io/badge/data-local_only-2f6f62?style=flat-square">
-  <a href="LICENSE"><img alt="GPL-3.0 License" src="https://img.shields.io/badge/license-GPL--3.0-555555?style=flat-square"></a>
-</p>
+## 环境要求
 
-<p align="center">
-  <strong>English</strong> · <a href="README_ZH.md">简体中文</a>
-</p>
+- Node.js 20 或更高版本
+- 可选：系统 `ffmpeg` / `ffprobe`，用于非标准 MP4 直链的缓存与转码
 
-<p align="center">
-  <a href="#download--install"><strong>Download</strong></a> ·
-  <a href="#core-features">Core Features</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#keyboard-shortcuts">Shortcuts</a> ·
-  <a href="#preview">Preview</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="https://github.com/jackotom/hongguo-drama/issues">Issues</a>
-</p>
+## 安装与运行
 
-## Core Features
+```bash
+# 安装服务端依赖
+npm install
 
-| Capability | What You Get |
-|---|---|
-| **Unified Discovery** | Search Hongguo, Xifan, and Hema in one place; browse categories, charts, share-link parsing, and full episode lists. |
-| **Continuous Playback** | Shared progress across online and local playback with resume, auto-play next, 0.25x–4x speed, system Picture-in-Picture, and 2-episode prefetching. |
-| **Download & Merge** | Episode selection, quality selection, retry failed tasks, concurrent downloads, local library management, and full-series MP4 merging. |
-| **Flexible Windows** | Landscape/portrait layouts, always-on-top, stealth mini-window mode, and native Picture-in-Picture. |
-| **Multi-Language UI** | Automatically follows your system locale (Chinese for `zh*` locales, English for all other locales), with manual switching in Settings (Simplified Chinese, Traditional Chinese, English). |
+# 安装前端依赖
+npm run web:install
 
-## Disclaimer
+# 构建前端
+npm run build:web
 
-This project is an unofficial desktop client independently maintained by an individual developer for learning, research, and personal technical exchange. It is not affiliated with, sponsored by, endorsed by, or officially authorized by Hongguo Drama or its operators. Third-party names and trademarks are referenced solely to describe compatibility.
+# 启动 Web 服务，默认 http://localhost:5173
+npm run web
+```
 
-- **Third-Party APIs & Content**: Content is fetched from third-party interfaces controlled by their respective platforms. All copyrights to videos, images, and text belong to their respective owners. This project's open-source license applies only to its source code and grants no rights to third-party content, services, or accounts.
-- **Usage Boundaries**: Users must comply with applicable laws, platform terms of service, and rights holders' requirements. Do not use this app to bypass paywalls, access controls, or DRM, or for unauthorized redistribution or commercial use.
-- **Service & Account Risks**: Third-party endpoints may change, rate-limit, or stop working at any time. Availability and continuous maintenance are not guaranteed.
-- **Limitation of Liability**: Provided "as is" without warranty of any kind, to the extent permitted by applicable law.
-- **Rights Holder Feedback**: If you are a rights holder and believe this project infringes your rights, please open an [Issue](https://github.com/jackotom/hongguo-drama/issues) with details and proof of ownership. Do not post credentials or sensitive personal data publicly.
+可通过环境变量覆盖监听地址与端口：
 
-## Download & Install
+```bash
+PORT=8080 HOST=0.0.0.0 npm run web
+```
 
-**Current Release: v9.3** (internal `9.3.0`, desktop build `9.3.1`).
+前端开发模式：
 
-Highlights in v9.3:
-
-- **Official website search restored (#240):** searches now run through a hidden same-origin website window so the official SDK supplies `msToken` and `a_bogus`; timeouts, response limits, and retry classification are enforced.
-- **Douyin QR login restored (#241):** the restricted website login window now permits only the official `open.douyin.com/platform/oauth/` authorization path while retaining the Hongguo-domain boundary.
-- **Search and account hardening:** the server falls back to signed `openhongguo` search, preserves pagination channels and 19-digit IDs, rejects duplicate episode numbers, and prevents partial favorite data from being modified.
-- **Network and file safety:** proxy credentials are no longer inherited by SDK child processes, custom sources use public-DNS direct connections, private/loopback covers are rejected, signed-search values cannot inject script, and download/NAS checks remain asynchronous and bounded.
-- Four-platform builds remain GitHub Actions-only (unsigned/unnotarized macOS arm64 & x64, Windows x64, Linux x64 AppImage); the Release does not actively include source archives.
-
-| Platform | v9.3 Assets | Notes |
-|---|---|---|
-| **Apple Silicon Mac** (M1–M4, macOS 13+) | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/Hongguo-9.3-mac-arm64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/hongguo-downloader-9.3-mac-arm64.zip) | Cloud build (unsigned/unnotarized); see First Launch below |
-| **Intel Mac** (x64, macOS 13+) | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/Hongguo-9.3-mac-x64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/hongguo-downloader-9.3-mac-x64.zip) | Cloud build (unsigned/unnotarized); see First Launch below |
-| **Windows x64** | [Installer](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/hongguo-downloader-9.3-win-x64-setup.exe) · [Portable EXE](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/hongguo-downloader-9.3-win-x64.exe) · [Portable ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/hongguo-downloader-9.3-win-x64.zip) | Cloud build; unsigned EXE |
-| **Linux x64** | [AppImage](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/hongguo-downloader-9.3-linux-x64.AppImage) | Cloud build; mark executable before running |
-
-[v9.3 Release Page](https://github.com/jackotom/hongguo-drama/releases/tag/v9.3) · [SHA256](https://github.com/jackotom/hongguo-drama/releases/download/v9.3/SHA256SUMS.txt).
-
-> **Android Phone APK / Android TV:** Please download from [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) (independently maintained).
-
-### First Launch Tips
-
-> [!WARNING]
-> **macOS (v9.3 is unsigned / unnotarized)**
->
-> macOS may report that the app is "damaged" or from an "unidentified developer" on first launch:
-> 1. Open the `.dmg` and drag the app into **Applications**.
-> 2. Run in Terminal:
->    ```sh
->    xattr -cr /Applications/红果短剧.app
->    ```
-> 3. Open the app from Applications. If prompted again, allow it in **System Settings → Privacy & Security**.
-
-| Platform | First Launch |
-|---|---|
-| **Windows** | If Microsoft Defender SmartScreen warns on the unsigned EXE, click **More info → Run anyway**. |
-| **Linux** | Make the AppImage executable and run it: `chmod +x hongguo-downloader-9.3-linux-x64.AppImage && ./hongguo-downloader-9.3-linux-x64.AppImage` |
-
-## Quick Start
-
-1. Open **Settings** and choose your download folder.
-2. Browse in **Discover**, or search by title, share link, or drama ID.
-3. Open a drama's details to stream immediately or queue episodes for download.
-4. Resume anytime from **My Library** or **Watch History**; manage retries and full-series MP4 merging in **Downloads**.
-
-## Keyboard Shortcuts
-
-| Key | Action |
-|---|---|
-| `Space` | Play / Pause |
-| `←` / `→` | Seek backward / forward 5 seconds |
-| `↑` / `↓` | Previous / Next episode |
-| `A` | Toggle auto-play next |
-| `S` / `D` | Decrease / Increase playback speed (default step 0.25x) |
-| `F` | Toggle fullscreen |
-| `Esc` | Exit portrait fill-window mode or close menus/dialogs |
-
-All shortcuts can be customized in **Settings → Playback Shortcuts**.
-
-## Preview
-
-![Hongguo Drama immersive feed](docs/screenshots/macos-v9.3-immersive.png)
-
-## FAQ
-
-- **Why are some episodes locked or unavailable?** Availability and resolution are determined by the upstream sources. The app does not bypass paywalls or unlock paid episodes.
-- **Where are settings, history, and downloads stored?**
-  - macOS: `~/Library/Application Support/hongguo-downloader/`
-  - Windows Installer: `%APPDATA%\hongguo-downloader\`
-  - Windows Portable: `data\` alongside the executable
-  - Linux: `~/.config/hongguo-downloader/`
-- **How do I switch interface language?** The app defaults to Chinese on Chinese system locales (`zh*`) and English on all other locales (reading `LC_ALL` / `LC_MESSAGES` / `LANG` on Linux). You can override this anytime in **Settings → Language**.
-- **How do I report a bug?** Open an [Issue](https://github.com/jackotom/hongguo-drama/issues) with your app version, OS/architecture, source, reproduction steps, and error message (strip any personal paths or proxy credentials).
-
-## Building from Source
-
-Built with **Electron + React + Node.js** (requires Node.js 22.12+).
-
-```sh
-git clone https://github.com/jackotom/hongguo-drama.git
-cd hongguo-drama
-npm ci
+```bash
+cd web
 npm run dev
 ```
 
-For platform packaging, FFmpeg/x264 GPLv3 corresponding source packages, and release workflows, see [docs/RELEASING.md](docs/RELEASING.md) and the full Chinese documentation in [README_ZH.md](README_ZH.md).
+## 验证
 
-## License & Acknowledgments
+```bash
+npm run lint
+npm test
+npm run build:web
+```
 
-Licensed under **[GPL-3.0](LICENSE)**. See [NOTICE](NOTICE), [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and [CONTRIBUTORS.md](CONTRIBUTORS.md) for upstream attributions and contributor credits.
+## 目录
+
+```text
+web/            前端页面、Vite 配置与 Web 服务端
+src/native/     搜索、取源、播放解析等后端模块
+src/store.js    本地持久化
+scripts/        代码卫生检查
+```
+
+## 说明
+
+- 官网搜索接口不可用时会自动回退到 App 搜索。
+- 合集续季通过剧名片段分页搜索并按完整族名过滤，避免漏季。
+- 请仅将本项目用于个人学习与已获授权的内容访问。
+
+## 许可
+
+见 `LICENSE`、`NOTICE` 与 `THIRD-PARTY-NOTICES.md`。

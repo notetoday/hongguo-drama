@@ -9,7 +9,7 @@ const errors = [];
 function walk(dir, exts, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name.startsWith('.') || entry.name === '__tests__') continue;
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name.startsWith('.') || entry.name === '__tests__') continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full, exts, out);
     else if (exts.some(ext => entry.name.endsWith(ext))) out.push(full);
@@ -90,11 +90,9 @@ function stripCommentsAndStrings(code) {
 }
 
 const codeFiles = [
-  path.join(root, 'main.js'),
-  path.join(root, 'preload.js'),
-  path.join(root, 'vite.config.js'),
-  ...walk(path.join(root, 'src'), ['.js', '.jsx', '.cjs', '.mjs']),
-  ...walk(path.join(root, 'server'), ['.js', '.cjs', '.mjs']),
+  path.join(root, 'src', 'store.js'),
+  ...walk(path.join(root, 'src', 'native'), ['.js', '.jsx', '.cjs', '.mjs']),
+  ...walk(path.join(root, 'web'), ['.js', '.jsx', '.cjs', '.mjs']),
 ].filter(file => fs.existsSync(file) && !file.endsWith('.test.cjs') && !file.endsWith('.test.mjs'));
 
 for (const file of codeFiles) {
@@ -116,7 +114,7 @@ for (const file of codeFiles) {
 
 const jsonFiles = [
   path.join(root, 'package.json'),
-  ...walk(path.join(root, 'src/i18n'), ['.json']),
+  path.join(root, 'web', 'package.json'),
 ].filter(file => fs.existsSync(file));
 
 for (const jsonFile of jsonFiles) {

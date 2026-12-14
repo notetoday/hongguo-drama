@@ -50,18 +50,6 @@ function loadNative({ axios = {}, appFetch, timers, sourceOrder = ['app', 'sdk',
     return local('./hongguo');
 }
 
-function loadMedia(native) {
-    const file = path.resolve(__dirname, '../../server/media.cjs'), req = createRequire(file);
-    const module = { exports: {} };
-    new Function('require', 'module', 'exports', fs.readFileSync(file, 'utf8'))(name => {
-        if (name === '../src/native/hongguo') return native;
-        if (name === 'node:fs') return { existsSync: () => false,
-            mkdtempSync() { throw new Error('UNEXPECTED_MEDIA_WRITE'); } };
-        return req(name);
-    }, module, module.exports);
-    return module.exports;
-}
-
 const info = name => ({ url: `https://qznovelvod.com/${name}.mp4`, vid: '11', source: 'app' });
 const turn = () => new Promise(resolve => setImmediate(resolve));
-module.exports = { deferred, loadNative, loadMedia, info, turn };
+module.exports = { deferred, loadNative, info, turn };
