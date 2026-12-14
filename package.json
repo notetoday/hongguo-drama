@@ -2,7 +2,7 @@
   "name": "hongguo-reels-web",
   "version": "1.0.0",
   "private": true,
-  "description": "红果短剧 · 抖音式在线播放 Web",
+  "description": "漫潮短剧 · 抖音式在线播放 Web",
   "scripts": {
     "start": "node web/server.cjs",
     "web": "node web/server.cjs",

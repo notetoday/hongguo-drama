@@ -142,7 +142,7 @@ function createCastingService({ discoverDevices = discover, sendAction = soap } 
       server.on('error', () => { if (current === context) close(); });
       ensureActive();
       const url=`http://${device.localAddress}:${server.address().port}/${token}.mp4`;
-      const metadata=`<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(media.title || '红果短剧')}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mp4:*" size="${size}">${xmlEscape(url)}</res></item></DIDL-Lite>`;
+      const metadata=`<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xmlEscape(media.title || '漫潮短剧')}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mp4:*" size="${size}">${xmlEscape(url)}</res></item></DIDL-Lite>`;
       await sendAction(device, 'SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: metadata }, controller.signal);
       ensureActive();
       await sendAction(device, 'Play', { Speed: '1' }, controller.signal);

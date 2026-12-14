@@ -64,7 +64,7 @@ async function fetchPublicDetails(seriesId, vid = '', options = {}) {
               new RegExp(`^/player/${seriesId}/\\d{6,30}$`).test(redirect.pathname) &&
               redirect.searchParams.get('pc_locked_episode') === vid) {
             return { success: false, sourceUrl: url, source_limited: true,
-              code: 'EPISODE_COMMENTS_UNAVAILABLE', error: '官网未开放本集评论，请到红果短剧 App 查看。' };
+              code: 'EPISODE_COMMENTS_UNAVAILABLE', error: '官网未开放本集评论，请到漫潮短剧 App 查看。' };
           }
         } catch (_) {}
       }

@@ -266,7 +266,7 @@ function makeSeriesReel(sid, series, epIndex, previous = {}) {
     sid: String(sid),
     epIndex,
     vid: episode ? String(episode.vid) : null,
-    title: series?.title || previous.title || '红果短剧',
+    title: series?.title || previous.title || '漫潮短剧',
     cover: series?.cover || previous.cover || '',
     description: series?.description || previous.description || '',
     tags: previous.tags || [],
@@ -1115,13 +1115,13 @@ function Reel({
           )}
         </div>
         <p className={`desc ${expanded ? 'expanded' : ''}`} onClick={() => setExpanded((value) => !value)}>
-          {reel.description || '这部红果短剧正在热播，下滑继续发现更多好剧。'}
+          {reel.description || '这部漫潮短剧正在热播，下滑继续发现更多好剧。'}
         </p>
         <div className="tag-row">
           {(reel.tags || []).slice(0, 4).map((tag) => (
             <span key={tag} className="tag">#{tag}</span>
           ))}
-          <span className="tag brand-tag">#红果短剧</span>
+          <span className="tag brand-tag">#漫潮短剧</span>
         </div>
       </div>
     </section>
@@ -1200,6 +1200,7 @@ export default function App() {
   const warmedEpisodes = useRef(new Set());
   const preparing = useRef(new Set());
   const prefetching = useRef(new Set());
+  const nextReelKeyRef = useRef(new Map());
   const pollers = useRef(new Map());
   const toastTimer = useRef(null);
 
@@ -1219,7 +1220,8 @@ export default function App() {
     const target = videoRefs.current.get(targetKey);
     if (!target) return;
     const item = reelsRef.current.find((entry) => entry.key === targetKey);
-    if (!item || item.play?.status !== 'ready') return;
+    const play = item?.play;
+    if (!item || !play || (play.status !== 'ready' && !play.directUrl && !play.streamUrl)) return;
     const source = sourceKey ? videoRefs.current.get(sourceKey) : null;
     try {
       if (source && source !== target) source.pause();
@@ -1232,7 +1234,7 @@ export default function App() {
 
   useEffect(() => {
     if (!activeReel?.title) return;
-    document.title = `${activeReel.title} 第${activeReel.epIndex}集 - 红果短剧`;
+    document.title = `${activeReel.title} 第${activeReel.epIndex}集 - 漫潮短剧`;
   }, [activeReel?.title, activeReel?.epIndex]);
 
   const showToast = useCallback((message) => {
@@ -1265,7 +1267,7 @@ export default function App() {
     list.unshift({
       sid: reel.sid,
       epIndex: reel.epIndex,
-      title: reel.title || '红果短剧',
+      title: reel.title || '漫潮短剧',
       cover: reel.cover || '',
       total: reel.total || 0,
       time,
@@ -1429,7 +1431,14 @@ export default function App() {
     if (!reel?.sid || !reel.total) return;
     const seasonEnded = reel.epIndex >= reel.total;
     const nextKey = seasonEnded ? `${reel.sid}:season-next` : `${reel.sid}:${reel.epIndex + 1}`;
-    if (reelsRef.current.some((item) => item.key === nextKey)) return;
+    if (!seasonEnded) {
+      const existing = reelsRef.current.find((item) => item.key === nextKey);
+      if (existing) {
+        nextReelKeyRef.current.set(reel.key, nextKey);
+        if (!existing.play) prepareReel(nextKey, false, true, existing);
+        return;
+      }
+    }
     if (prefetching.current.has(nextKey)) return;
     prefetching.current.add(nextKey);
     try {
@@ -1438,7 +1447,12 @@ export default function App() {
         if (!nextSeason) return;
         const nextSid = String(nextSeason.sid);
         const seasonKey = `${nextSid}:1`;
-        if (reelsRef.current.some((item) => item.key === seasonKey)) return;
+        const existingSeason = reelsRef.current.find((item) => item.key === seasonKey);
+        if (existingSeason) {
+          nextReelKeyRef.current.set(reel.key, seasonKey);
+          if (!existingSeason.play) prepareReel(seasonKey, false, true, existingSeason);
+          return;
+        }
         const nextSeries = seriesCache.current.get(nextSid) || await loadSeries(nextSid);
         if (!nextSeries?.episodes?.length) return;
         const nextReel = makeSeriesReel(nextSid, nextSeries, 1, reel);
@@ -1450,6 +1464,7 @@ export default function App() {
           copy.splice(at + 1, 0, nextReel);
           return copy;
         });
+        nextReelKeyRef.current.set(reel.key, seasonKey);
         prepareReel(seasonKey, false, true, nextReel);
         return;
       }
@@ -1467,6 +1482,7 @@ export default function App() {
         copy.splice(at + 1, 0, nextReel);
         return copy;
       });
+      nextReelKeyRef.current.set(reel.key, nextKey);
       prepareReel(nextKey, false, true, nextReel);
     } catch {
       // 下一集信息暂不可用时保留原逻辑，结束时再插入
@@ -1823,13 +1839,24 @@ export default function App() {
   const handleEnded = useCallback(async (reel) => {
     endedReels.current.add(reel.key);
     const list = reelsRef.current;
+    // 预取已完成时直接瞬时切到下一集并起播，避免滚动动画和等待取源造成断档。
+    const preparedKey = nextReelKeyRef.current.get(reel.key);
+    const preparedIndex = preparedKey ? list.findIndex((item) => item.key === preparedKey) : -1;
+    if (preparedIndex >= 0) {
+      primePlayback(preparedKey, reel.key);
+      jumpToIndex(preparedIndex);
+      setTimeout(() => { releaseEndedCaches(); }, 1500);
+      return;
+    }
     if (reel.epIndex < reel.total && seriesCache.current.get(String(reel.sid))?.episodes?.[reel.epIndex]?.webAvailable === false) {
       showToast('后续分集请在官方 App 观看');
     } else if (reel.epIndex < reel.total) {
       const nextKey = `${reel.sid}:${reel.epIndex + 1}`;
       const nextIndex = list.findIndex((item) => item.key === nextKey);
-      if (nextIndex >= 0) scrollToIndex(nextIndex);
-      else openEpisode(reel.sid, reel.epIndex + 1, reel);
+      if (nextIndex >= 0) {
+        primePlayback(nextKey, reel.key);
+        jumpToIndex(nextIndex);
+      } else openEpisode(reel.sid, reel.epIndex + 1, reel);
     } else {
       const ordered = await familySeasons(reel);
       const currentIdx = ordered.findIndex((season) => String(season.sid) === String(reel.sid));
@@ -1846,7 +1873,7 @@ export default function App() {
       }
     }
     setTimeout(() => { releaseEndedCaches(); }, 1500);
-  }, [familySeasons, openEpisode, releaseEndedCaches, scrollToIndex, showToast]);
+  }, [familySeasons, jumpToIndex, openEpisode, primePlayback, releaseEndedCaches, scrollToIndex, showToast]);
 
   const handleNextEpisode = useCallback((reel) => {
     if (reel.epIndex >= reel.total) return;
@@ -1854,9 +1881,16 @@ export default function App() {
       showToast('后续分集请在官方 App 观看');
       return;
     }
-    primePlayback(`${reel.sid}:${reel.epIndex + 1}`, reel.key);
+    const nextKey = nextReelKeyRef.current.get(reel.key) || `${reel.sid}:${reel.epIndex + 1}`;
+    const nextIndex = reelsRef.current.findIndex((item) => item.key === nextKey);
+    if (nextIndex >= 0) {
+      primePlayback(nextKey, reel.key);
+      jumpToIndex(nextIndex);
+      return;
+    }
+    primePlayback(nextKey, reel.key);
     openEpisode(reel.sid, reel.epIndex + 1, reel);
-  }, [openEpisode, primePlayback, showToast]);
+  }, [jumpToIndex, openEpisode, primePlayback, showToast]);
 
   const toggleLike = useCallback((reel) => {
     setLikes((prev) => {
@@ -1872,10 +1906,10 @@ export default function App() {
 
   const handleShare = useCallback(async (reel) => {
     const title = reel?.sid
-      ? `${reel.title || '红果短剧'} 第${reel.epIndex}集`
-      : '红果短剧';
+      ? `${reel.title || '漫潮短剧'} 第${reel.epIndex}集`
+      : '漫潮短剧';
     const desc = String(reel?.description || '').trim().slice(0, 60);
-    const text = desc ? `${title}｜${desc}` : `${title} · 红果短剧`;
+    const text = desc ? `${title}｜${desc}` : `${title} · 漫潮短剧`;
     let url = location.href;
     if (reel?.sid) {
       const params = new URLSearchParams();
@@ -1912,7 +1946,7 @@ export default function App() {
           .map((item) => ({
             id: `r:${item.id}`,
             text: item.content || '',
-            author: item.author || '红果用户',
+            author: item.author || '漫潮用户',
             avatar: item.avatar ? coverUrl(item.avatar.replace(/^http:/i, 'https:')) : '',
             likes: item.likes ?? null,
             time: item.created_at
@@ -2245,7 +2279,7 @@ export default function App() {
       try {
         session.metadata = new MediaMetadata({
           title: `${activeReel.title} 第${activeReel.epIndex}集`,
-          artist: '红果短剧',
+          artist: '漫潮短剧',
           album: activeReel.title || '',
           artwork: activeReel.cover ? [{ src: coverUrl(activeReel.cover), sizes: '512x512', type: 'image/jpeg' }] : [],
         });
@@ -2291,7 +2325,7 @@ export default function App() {
     <div className={`phone${browse || historyOpen ? ' list-open' : ''}${pseudoFullscreen ? ' pseudo-fullscreen' : ''}`} ref={phoneRef}>
       <aside className="desktop-side" aria-label="主导航">
         <div className="desktop-brand">
-          红果<span>短剧</span>
+          漫潮<span>短剧</span>
         </div>
         <nav className="desktop-nav">
           {CATEGORIES.map((item) => (
@@ -2312,7 +2346,7 @@ export default function App() {
             观看记录
           </button>
         </nav>
-        <p className="desktop-side-tip">红果短剧 · 网页版</p>
+        <p className="desktop-side-tip">漫潮短剧 · 网页版</p>
       </aside>
       <header className="topbar">
         <div className="topbar-spacer" aria-hidden="true" />
@@ -2397,7 +2431,7 @@ export default function App() {
         {feedLoading && reels.length === 0 && (
           <div className="feed-skeleton">
             <div className="spinner" />
-            <p className="state-sub">正在加载红果短剧</p>
+            <p className="state-sub">正在加载漫潮短剧</p>
           </div>
         )}
         {feedLoading && reels.length > 0 && (
@@ -2457,7 +2491,7 @@ export default function App() {
                   </div>
                   <p className="browse-name">{item.title}</p>
                   <p className="browse-sub">
-                    {(item.tags || []).slice(0, 2).map((tag) => `#${tag}`).join(' ') || '红果短剧'}
+                    {(item.tags || []).slice(0, 2).map((tag) => `#${tag}`).join(' ') || '漫潮短剧'}
                   </p>
                 </button>
               ))}
@@ -2587,7 +2621,7 @@ export default function App() {
                 </div>
               ) : (
                 <div className="search-empty">
-                  <p>输入剧名，开始刷红果短剧</p>
+                  <p>输入剧名，开始刷漫潮短剧</p>
                   <span>例如：少夫人、战神、重生</span>
                 </div>
               )

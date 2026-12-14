@@ -1,7 +1,7 @@
 const { createHash } = require('node:crypto');
 const { fetchPublicDetails } = require('./public-details');
 
-const NOTICE = '官网仅提供本集部分评论，暂未提供可用的公开翻页接口；更多评论请到红果短剧 App 查看。';
+const NOTICE = '官网仅提供本集部分评论，暂未提供可用的公开翻页接口；更多评论请到漫潮短剧 App 查看。';
 
 async function fetchEpisodeComments(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return { success: false, error: '评论请求无效' };

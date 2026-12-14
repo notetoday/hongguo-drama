@@ -1144,18 +1144,18 @@ function sendShareHtml(request, response, file, url) {
   }
   const origin = requestOrigin(request);
   const ep = Math.max(1, Math.min(9999, Number(url.searchParams.get('ep')) || 1));
-  const rawTitle = String(url.searchParams.get('title') || '').trim() || '红果短剧';
+  const rawTitle = String(url.searchParams.get('title') || '').trim() || '漫潮短剧';
   const rawDesc = String(url.searchParams.get('desc') || '').trim().slice(0, 120);
   const cover = String(url.searchParams.get('cover') || '');
   const image = /^https:\/\//i.test(cover) ? `${origin}/api/image?url=${encodeURIComponent(cover)}` : '';
   const title = `${rawTitle} 第${ep}集`;
-  const description = rawDesc ? `${rawDesc} · 红果短剧` : `${title}，红果短剧免费在线观看`;
+  const description = rawDesc ? `${rawDesc} · 漫潮短剧` : `${title}，漫潮短剧免费在线观看`;
   const shareUrl = `${origin}${url.pathname}${url.search}`;
   const tags = [
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
     `<meta property="og:type" content="video.other" />`,
-    `<meta property="og:site_name" content="红果短剧" />`,
+    `<meta property="og:site_name" content="漫潮短剧" />`,
     `<meta property="og:title" content="${escapeHtml(title)}" />`,
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:url" content="${escapeHtml(shareUrl)}" />`,
@@ -1363,7 +1363,7 @@ server.requestTimeout = 180000;
 server.headersTimeout = 30000;
 
 server.listen(PORT, HOST, () => {
-  console.log(`红果短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
+  console.log(`漫潮短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
 });
 
 const maintenance = setInterval(() => {
