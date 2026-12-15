@@ -23,6 +23,7 @@ function detectDirectPlayback() {
 
 let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
 const AUTO_RETRY_PLAY_DELAYS = [1200, 2500, 4500, 7000, 10000, 14000];
+const LOCKED_PLAY_ERROR_RE = /官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/;
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
 
@@ -1417,6 +1418,7 @@ export default function App() {
   const loadMoreCommentsRef = useRef(null);
   const pollers = useRef(new Map());
   const autoRetriedRef = useRef(new Map());
+  const prefetchRetriesRef = useRef(new Map());
   const toastTimer = useRef(null);
   const historyRef = useRef(history);
   const historyOpenRef = useRef(false);
@@ -1512,6 +1514,13 @@ export default function App() {
   const activePlayStatus = activeReel?.play?.status;
   const activePlayError = activeReel?.play?.error;
   const activeVid = activeReel?.vid;
+  const activeNextKey = activeReel?.key
+    ? (nextReelKeyRef.current.get(activeReel.key) || (activeReel.epIndex < activeReel.total ? `${activeReel.sid}:${activeReel.epIndex + 1}` : ''))
+    : '';
+  const activeNextReel = activeNextKey ? reels.find((item) => item.key === activeNextKey) : null;
+  const activeNextPlayStatus = activeNextReel?.play?.status;
+  const activeNextPlayError = activeNextReel?.play?.error;
+  const activeNextVid = activeNextReel?.vid;
   const previousActiveReelRef = useRef(null);
 
   const primePlayback = useCallback((targetKey, sourceKey) => {
@@ -2281,7 +2290,7 @@ export default function App() {
       if (existing) {
         nextReelKeyRef.current.set(reel.key, nextKey);
         syncCommentCount(existing);
-        if (!existing.play) prepareReel(nextKey, false, true, existing);
+        if (!existing.play || !['ready', 'processing', 'queued'].includes(existing.play.status)) prepareReel(nextKey, false, true, existing);
         return;
       }
     }
@@ -2297,7 +2306,7 @@ export default function App() {
         if (existingSeason) {
           nextReelKeyRef.current.set(reel.key, seasonKey);
           syncCommentCount(existingSeason);
-          if (!existingSeason.play) prepareReel(seasonKey, false, true, existingSeason);
+          if (!existingSeason.play || !['ready', 'processing', 'queued'].includes(existingSeason.play.status)) prepareReel(seasonKey, false, true, existingSeason);
           return;
         }
         const nextSeries = seriesCache.current.get(nextSid) || await loadSeries(nextSid);
@@ -2451,13 +2460,55 @@ export default function App() {
       if (activePlayStatus === 'ready') autoRetriedRef.current.delete(stamp);
       return undefined;
     }
-    if (/官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/.test(String(activePlayError || ''))) return undefined;
+    if (LOCKED_PLAY_ERROR_RE.test(String(activePlayError || ''))) return undefined;
     const attempts = autoRetriedRef.current.get(stamp) || 0;
     if (attempts >= AUTO_RETRY_PLAY_DELAYS.length) return undefined;
     autoRetriedRef.current.set(stamp, attempts + 1);
     const timer = window.setTimeout(() => prepareReel(activeKey, true, true), AUTO_RETRY_PLAY_DELAYS[attempts]);
     return () => window.clearTimeout(timer);
   }, [activeKey, activePlayStatus, activePlayError, activeVid, isSuspended, prepareReel]);
+
+  useEffect(() => {
+    if (!activeKey || isSuspended) return;
+    if (activePlayStatus !== 'ready' && activePlayStatus !== 'processing') return;
+    const current = reelsRef.current.find((item) => item.key === activeKey);
+    if (current) prefetchNextEpisode(current);
+  }, [activeKey, activePlayStatus, isSuspended, prefetchNextEpisode]);
+
+  useEffect(() => {
+    if (!activeKey || isSuspended) return undefined;
+    if (activePlayStatus !== 'ready' && activePlayStatus !== 'processing') return undefined;
+    const current = reelsRef.current.find((item) => item.key === activeKey);
+    if (!current || current.epIndex >= current.total) return undefined;
+    if (activeNextReel) {
+      prefetchRetriesRef.current.delete(`prefetch:${activeKey}`);
+      return undefined;
+    }
+    const series = seriesCache.current.get(String(current.sid));
+    const target = series?.episodes?.[current.epIndex];
+    if (target && target.webAvailable === false) return undefined;
+    const retryKey = `prefetch:${activeKey}`;
+    const attempts = prefetchRetriesRef.current.get(retryKey) || 0;
+    if (attempts >= AUTO_RETRY_PLAY_DELAYS.length) return undefined;
+    prefetchRetriesRef.current.set(retryKey, attempts + 1);
+    const timer = window.setTimeout(() => prefetchNextEpisode(current), AUTO_RETRY_PLAY_DELAYS[attempts]);
+    return () => window.clearTimeout(timer);
+  }, [activeKey, activePlayStatus, activeNextReel, isSuspended, prefetchNextEpisode]);
+
+  useEffect(() => {
+    if (!activeKey || !activeNextKey || isSuspended) return undefined;
+    const stamp = `${activeNextKey}:${activeNextVid || ''}`;
+    if (activeNextPlayStatus !== 'error') {
+      if (activeNextPlayStatus === 'ready') prefetchRetriesRef.current.delete(stamp);
+      return undefined;
+    }
+    if (LOCKED_PLAY_ERROR_RE.test(String(activeNextPlayError || ''))) return undefined;
+    const attempts = prefetchRetriesRef.current.get(stamp) || 0;
+    if (attempts >= AUTO_RETRY_PLAY_DELAYS.length) return undefined;
+    prefetchRetriesRef.current.set(stamp, attempts + 1);
+    const timer = window.setTimeout(() => prepareReel(activeNextKey, true, true), AUTO_RETRY_PLAY_DELAYS[attempts]);
+    return () => window.clearTimeout(timer);
+  }, [activeKey, activeNextKey, activeNextPlayStatus, activeNextPlayError, activeNextVid, isSuspended, prepareReel]);
 
   useEffect(() => {
     const previous = previousActiveReelRef.current;
@@ -2713,6 +2764,10 @@ export default function App() {
     const preparedKey = nextReelKeyRef.current.get(reel.key);
     const preparedIndex = preparedKey ? list.findIndex((item) => item.key === preparedKey) : -1;
     if (preparedIndex >= 0) {
+      const prepared = list[preparedIndex];
+      if (!prepared?.play || prepared.play.status === 'error') {
+        prepareReel(preparedKey, prepared?.play?.status === 'error', true, prepared);
+      }
       primePlayback(preparedKey, reel.key);
       scrollToIndex(preparedIndex);
       setTimeout(() => { releaseEndedCaches(); }, 1500);
@@ -2724,6 +2779,10 @@ export default function App() {
       const nextKey = `${reel.sid}:${reel.epIndex + 1}`;
       const nextIndex = list.findIndex((item) => item.key === nextKey);
       if (nextIndex >= 0) {
+        const nextReel = list[nextIndex];
+        if (!nextReel?.play || nextReel.play.status === 'error') {
+          prepareReel(nextKey, nextReel?.play?.status === 'error', true, nextReel);
+        }
         primePlayback(nextKey, reel.key);
         scrollToIndex(nextIndex);
       } else openEpisode(reel.sid, reel.epIndex + 1, reel);
@@ -2743,7 +2802,7 @@ export default function App() {
       }
     }
     setTimeout(() => { releaseEndedCaches(); }, 1500);
-  }, [familySeasons, openEpisode, primePlayback, releaseEndedCaches, scrollToIndex, showToast]);
+  }, [familySeasons, openEpisode, prepareReel, primePlayback, releaseEndedCaches, scrollToIndex, showToast]);
 
   const handleNextEpisode = useCallback((reel) => {
     if (reel.epIndex >= reel.total) return;
@@ -2754,13 +2813,17 @@ export default function App() {
     const nextKey = nextReelKeyRef.current.get(reel.key) || `${reel.sid}:${reel.epIndex + 1}`;
     const nextIndex = reelsRef.current.findIndex((item) => item.key === nextKey);
     if (nextIndex >= 0) {
+      const nextReel = reelsRef.current[nextIndex];
+      if (!nextReel?.play || nextReel.play.status === 'error') {
+        prepareReel(nextKey, nextReel?.play?.status === 'error', true, nextReel);
+      }
       primePlayback(nextKey, reel.key);
       scrollToIndex(nextIndex);
       return;
     }
     primePlayback(nextKey, reel.key);
     openEpisode(reel.sid, reel.epIndex + 1, reel);
-  }, [openEpisode, primePlayback, scrollToIndex, showToast]);
+  }, [openEpisode, prepareReel, primePlayback, scrollToIndex, showToast]);
 
   const toggleLike = useCallback((reel) => {
     setLikes((prev) => {
