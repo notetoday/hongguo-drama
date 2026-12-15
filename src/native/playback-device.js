@@ -110,20 +110,26 @@ function getPlaybackDevice(requestJson, { signal } = {}) {
     // Share one in-flight registration across callers; only abort the underlying request when every waiter cancels.
     if (!registration) {
         const controller = createAbortController();
-        const state = { controller, waiters: 0, settled: false };
-        registrationState = state;
-        registration = Promise.resolve()
+        const state = { controller, waiters: 0, settled: false, promise: null };
+        let promise;
+        promise = Promise.resolve()
             .then(() => registerPlaybackDevice(requestJson, { signal: controller.signal }))
             .then(value => {
                 state.settled = true;
                 return value;
             }, error => {
                 state.settled = true;
+                const current = registration === promise;
                 if (registrationState === state) registrationState = null;
-                if (error.code === 'ERR_CANCELED') registration = undefined;
-                else retryAfter = Date.now() + 10000;
+                if (current) {
+                    if (error.code === 'ERR_CANCELED') registration = undefined;
+                    else retryAfter = Date.now() + 10000;
+                }
                 throw error;
             });
+        state.promise = promise;
+        registrationState = state;
+        registration = promise;
     }
     const state = registrationState;
     if (!signal) {
@@ -137,7 +143,11 @@ function getPlaybackDevice(requestJson, { signal } = {}) {
         if (released) return;
         released = true;
         state.waiters = Math.max(0, state.waiters - 1);
-        if (aborted && !state.settled && state.waiters === 0) state.controller.abort();
+        if (aborted && !state.settled && state.waiters === 0) {
+            if (registrationState === state) registrationState = null;
+            if (registration === state.promise) registration = undefined;
+            state.controller.abort();
+        }
     };
     const onAbort = () => releaseWaiter(true);
     signal.addEventListener('abort', onAbort, { once: true });

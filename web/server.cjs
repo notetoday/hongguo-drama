@@ -1536,8 +1536,9 @@ async function runJob(job) {
       if (signal.aborted) throw cancelledError();
       if (result) {
         lastResult = result;
-        if (result.sources?.some(item => item.code === 'SOURCE_UNREACHABLE'
+        if (result.code === 'ERR_CANCELED' || result.sources?.some(item => item.code === 'SOURCE_UNREACHABLE'
           || item.code === 'TIMEOUT' || item.code === 'NETWORK_ERROR'
+          || item.code === 'ERR_CANCELED'
           || /^HTTP_(?:408|429|5\d\d)$/.test(String(item.code)))) retryable = true;
       }
       if (result?.url) {
@@ -1620,8 +1621,10 @@ async function runJob(job) {
     job.streaming = false;
     job.streamPath = null;
     job.streamCapable = false;
-    await fsp.rm(files.partial, { force: true }).catch(() => {});
-    await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+    if (jobs.get(key) === job) {
+      await fsp.rm(files.partial, { force: true }).catch(() => {});
+      await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+    }
   } finally {
     running -= 1;
     job.updatedAt = Date.now();
@@ -1659,7 +1662,7 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
   const key = `${sid}_${vid}_${mode}`;
   const existing = jobs.get(key);
   if (existing && existing.remoteUrl && Date.now() - (existing.remoteAt || 0) > 15 * 60 * 1000) jobs.delete(key);
-  else if (existing && existing.status !== 'error') {
+  else if (existing && existing.status !== 'error' && existing.status !== 'cancelled' && !existing.cancelled) {
     if (owner) {
       if (!(existing.clients instanceof Set)) existing.clients = new Set();
       existing.clients.add(owner);
@@ -1673,9 +1676,9 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
     return existing;
   }
   let retrySource = false;
-  if (existing && existing.status === 'error') {
+  if (existing && (existing.status === 'error' || existing.status === 'cancelled' || existing.cancelled)) {
     jobs.delete(key);
-    retrySource = true;
+    retrySource = existing.status === 'error';
   }
   const cached = getCachedMeta(sid, vid, mode);
   if (cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {

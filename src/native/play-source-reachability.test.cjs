@@ -29,6 +29,19 @@ test('parallel providers start together and first usable source wins', async () 
     slow.resolve(null);
 });
 
+test('a provider-local cancellation does not abort other parallel providers', async () => {
+    const native = loadNative({
+        sourceOrder: ['openhongguo', 'app'],
+        openhongguoFetch: async () => {
+            throw Object.assign(new Error('已取消 App 片源请求'), { code: 'ERR_CANCELED' });
+        },
+        appFetch: async () => ({ url: live, source: 'app', vid: '11' }),
+    });
+    const result = await native.fetchPlayUrlSingle('11', '1', { quality: '1080p' });
+    assert.equal(result.url, live);
+    assert.equal(result.source, 'app');
+});
+
 test('unreachable provider result falls through to the next provider in one call', async () => {
     const providers = [];
     const native = loadNative({

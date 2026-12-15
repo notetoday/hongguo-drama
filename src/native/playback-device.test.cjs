@@ -70,6 +70,33 @@ test('lazy registration shares one promise and one exact identity across concurr
     assert.equal(calls, 1);
 });
 
+test('aborting the last waiter releases the shared registration before the next caller joins', async () => {
+    const get = load();
+    let calls = 0, firstSignal;
+    const request = async (_url, _options, _deadline, signal) => {
+        calls++;
+        if (calls === 1) {
+            firstSignal = signal;
+            return new Promise((_resolve, reject) => {
+                signal.addEventListener('abort', () => reject(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' })), { once: true });
+            });
+        }
+        return { device_id: '123', install_id: '456' };
+    };
+    const controller = new AbortController();
+    const first = get(request, { signal: controller.signal });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    controller.abort();
+    assert.equal(firstSignal.aborted, true);
+    const second = get(request, { signal: new AbortController().signal });
+    assert.notEqual(second, first, 'a fresh caller must not join the aborted registration');
+    await assert.rejects(first, { code: 'ERR_CANCELED' });
+    const identity = await second;
+    assert.equal(identity.device_id, '123');
+    assert.equal(calls, 2);
+});
+
 test('binary request decrypts to authenticated gzip JSON with the fixed anonymous phone profile', async () => {
     const get = load();
     const started = Date.now();

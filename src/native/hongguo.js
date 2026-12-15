@@ -1082,8 +1082,10 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   }
 
   const failureGroups = new Map(order.map(provider => [provider, []]));
+  let canceledFailure = false;
   const recordFailure = (provider, failure) => {
     if (!failure) return;
+    if (failure.code === 'ERR_CANCELED') canceledFailure = true;
     const group = failureGroups.get(provider);
     if (group) group.push(failure);
   };
@@ -1114,6 +1116,10 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       chosen = await selectPlay(result, provider, attemptSignal);
     } catch (error) {
       if (raceSignal.aborted) throw abortError(raceSignal);
+      if (attemptSignal.aborted) {
+        record(sourceFailure(provider, abortError(attemptSignal)));
+        return null;
+      }
       chosen = null;
     }
     if (raceSignal.aborted) throw abortError(raceSignal);
@@ -1130,7 +1136,10 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       });
     } catch (error) {
       throwIfAborted(raceSignal);
-      if (error.code === 'ERR_CANCELED') throw error;
+      if (attemptSignal.aborted) {
+        record(sourceFailure('app', abortError(attemptSignal)));
+        return null;
+      }
       record(sourceFailure('app', error));
     }
     if (quality !== 'auto' && !allowLowerQuality) return null;
@@ -1148,7 +1157,10 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       record(sourceFailure('api'));
     } catch (e) {
       throwIfAborted(raceSignal);
-      if (e.code === 'ERR_CANCELED') throw e;
+      if (attemptSignal.aborted) {
+        record(sourceFailure('api', abortError(attemptSignal)));
+        return null;
+      }
       record(sourceFailure('api', e));
     }
     return null;
@@ -1185,7 +1197,6 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
           if (!result?.url) record(sourceFailure('sdk'));
         } catch (error) {
           if (raceSignal.aborted) return null;
-          if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
           record(sourceFailure('sdk', attemptSignal.aborted ? abortError(attemptSignal) : error));
         }
         return null;
@@ -1207,7 +1218,6 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
           if (!result?.url) record(sourceFailure('openhongguo'));
         } catch (error) {
           if (raceSignal.aborted) return null;
-          if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
           record(sourceFailure('openhongguo', attemptSignal.aborted ? abortError(attemptSignal) : error));
         }
         return null;
@@ -1234,18 +1244,14 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
           return;
         }
         if (raceSignal.aborted) return;
-        if (error?.code === 'ERR_CANCELED') {
-          settled = true;
-          raceController.abort();
-          rejectRace(error);
-          return;
-        }
         recordFailure(provider, sourceFailure(provider, error));
       } finally {
         remaining -= 1;
         if (remaining === 0 && !settled) {
           settled = true;
-          rejectRace(unavailableSources(collectFailures(), allowLowerQuality ? 'auto' : quality));
+          rejectRace(canceledFailure
+            ? Object.assign(new Error('已取消 App 片源请求'), { code: 'ERR_CANCELED' })
+            : unavailableSources(collectFailures(), allowLowerQuality ? 'auto' : quality));
         }
       }
     })();
