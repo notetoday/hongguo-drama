@@ -1374,81 +1374,63 @@ async function runJob(job) {
   const controller = new AbortController();
   job.controller = controller;
   const signal = controller.signal;
-  const sourceSignal = () => AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
+  const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
+  const selectReachablePlay = async (result, provider, probeSignal) => {
+    const reachable = await pickReachable(result, { signal: probeSignal });
+    if (!reachable) {
+      console.warn(`[web] 片源节点均不可达 sid=${sid} vid=${vid} source=${provider || result?.source || '未知'}`);
+      return null;
+    }
+    const next = selectPlayCandidate(result, reachable);
+    if (next.url !== result.url) {
+      console.warn(`[web] 片源切换到可达节点 sid=${sid} vid=${vid} source=${provider || result?.source || '未知'} host=${playHostTarget(next.url)?.host || '未知'}`);
+    }
+    return next;
+  };
   try {
     if (signal.aborted) throw cancelledError();
     job.phase = '获取片源';
     job.progress = 3;
     let play = null;
-    try {
-      play = await hongguo.fetchPlayUrlSingle(vid, sid, {
-        quality: '720p', allowLowerQuality: true, signal: sourceSignal(),
-        ...(job.retrySource ? { force: true } : {}),
-      });
-    } catch (error) {
-      if (isCancelled(job, error)) throw cancelledError();
-      console.warn(`[web] 获取片源失败 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
-      play = null;
-    }
-    if (!play?.url) {
-      play = await hongguo.fetchPlayUrlSingle(vid, sid, {
-        quality: 'auto', allowLowerQuality: true, signal: sourceSignal(),
-        ...(job.retrySource ? { force: true } : {}),
-      });
+    let lastResult = null;
+    let retryable = false;
+    const attempts = [
+      { quality: '720p', allowLowerQuality: true, force: job.retrySource === true, forced: false },
+      { quality: 'auto', allowLowerQuality: true, force: job.retrySource === true, forced: false },
+      { quality: '1080p', allowLowerQuality: true, force: true, forced: true },
+      { quality: '720p', allowLowerQuality: true, force: true, forced: true },
+    ];
+    for (const attempt of attempts) {
+      if (signal.aborted) throw cancelledError();
+      if (sourceSignal.aborted) break;
+      if (attempt.forced && !retryable) break;
+      let result = null;
+      try {
+        result = await hongguo.fetchPlayUrlSingle(vid, sid, {
+          quality: attempt.quality,
+          allowLowerQuality: attempt.allowLowerQuality,
+          force: attempt.force,
+          signal: sourceSignal,
+          selectPlay: selectReachablePlay,
+        });
+      } catch (error) {
+        if (isCancelled(job, error)) throw cancelledError();
+        console.warn(`[web] 获取片源失败 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
+      }
+      if (signal.aborted) throw cancelledError();
+      if (result) {
+        lastResult = result;
+        if (result.sources?.some(item => item.code === 'SOURCE_UNREACHABLE'
+          || item.code === 'TIMEOUT' || item.code === 'NETWORK_ERROR'
+          || /^HTTP_(?:408|429|5\d\d)$/.test(String(item.code)))) retryable = true;
+      }
+      if (result?.url) {
+        play = result;
+        break;
+      }
     }
     if (signal.aborted) throw cancelledError();
-    if (!play?.url) throw fail(play?.error || '未取得可播放片源', 502, 'NO_SOURCE');
-    if (!play.publicFallback) {
-      const fallbackSignal = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
-      const nextSignal = timeoutMs => AbortSignal.any([fallbackSignal, AbortSignal.timeout(timeoutMs)]);
-      let reachable = await pickReachable(play, { signal: fallbackSignal });
-      if (reachable && reachable !== play) {
-        const next = selectPlayCandidate(play, reachable);
-        if (next.url !== play.url) {
-          console.warn(`[web] App 片源切换到可达节点 sid=${sid} vid=${vid} host=${playHostTarget(next.url)?.host || '未知'}`);
-        }
-        play = next;
-      }
-      if (!reachable) {
-        for (const quality of ['auto', '1080p']) {
-          let refetched = null;
-          try {
-            refetched = await hongguo.fetchPlayUrlSingle(vid, sid, {
-              quality, allowLowerQuality: true, force: true,
-              signal: nextSignal(12000),
-            });
-          } catch (error) {
-            if (isCancelled(job, error)) throw cancelledError();
-          }
-          if (signal.aborted) throw cancelledError();
-          if (!refetched?.url) continue;
-          const candidate = await pickReachable(refetched, { signal: fallbackSignal });
-          if (!candidate) continue;
-          const next = selectPlayCandidate(refetched, candidate);
-          if (next.url !== play.url) {
-            console.warn(`[web] App 片源切换到可达节点 sid=${sid} vid=${vid} host=${playHostTarget(next.url)?.host || '未知'}`);
-          }
-          play = { ...next, publicFallback: false };
-          reachable = candidate;
-          break;
-        }
-      }
-      if (!reachable) {
-        let webPlay = null;
-        try {
-          webPlay = await hongguo.fetchPlayUrlFromWeb(vid, sid, null, nextSignal(15000));
-        } catch (error) {
-          if (isCancelled(job, error)) throw cancelledError();
-        }
-        if (signal.aborted) throw cancelledError();
-        if (webPlay?.url) {
-          console.warn(`[web] App 片源不可达，改用官网网页片源 sid=${sid} vid=${vid} host=${playHostTarget(webPlay.url)?.host || '未知'}`);
-          play = { ...webPlay, publicFallback: false };
-        } else {
-          throw fail('片源服务器不可达（App CDN 连接超时，官网网页片源不提供本集）', 502, 'SOURCE_UNREACHABLE');
-        }
-      }
-    }
+    if (!play?.url) throw fail(lastResult?.error || '未取得可播放片源', 502, 'NO_SOURCE');
     job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
 
     if (play.publicFallback) {

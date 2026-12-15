@@ -8,7 +8,7 @@ function deferred() {
     return { promise, resolve, reject };
 }
 
-function loadNative({ axios = {}, appFetch, timers, sourceOrder = ['app', 'sdk', 'web', 'openhongguo'] } = {}) {
+function loadNative({ axios = {}, appFetch, openhongguoFetch, timers, sourceOrder = ['app', 'sdk', 'web', 'openhongguo'] } = {}) {
     require('./source-order').setSourceOrder(sourceOrder);
     const modules = new Map();
     let requestSignal;
@@ -25,7 +25,7 @@ function loadNative({ axios = {}, appFetch, timers, sourceOrder = ['app', 'sdk',
                 : appFetch(vid, options),
         };
         if (name === './openhongguo-source') return {
-            fetchPlayUrlSingle: async () => { throw new Error('fixture openhongguo unavailable'); },
+            fetchPlayUrlSingle: openhongguoFetch || (async () => { throw new Error('fixture openhongguo unavailable'); }),
         };
         if (name === './request-signal' && requestSignal) return requestSignal.exports;
         if (!name.startsWith('.')) return require(name);
