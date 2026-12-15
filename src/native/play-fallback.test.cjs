@@ -5,6 +5,7 @@ const {
   playHostTarget,
   probePlayHost,
   playCandidates,
+  playSourceCandidates,
   selectPlayCandidate,
   pickReachable,
 } = require('./play-fallback');
@@ -171,6 +172,29 @@ test('pickReachable deduplicates host probes and supports custom candidates', as
   ]);
   assert.equal(calls[0].options.timeoutMs, 1234);
   assert.equal(calls[0].options.signal, signal);
+});
+
+test('playSourceCandidates tries each host once before same-host alternates', () => {
+  const play = {
+    url: 'https://a.example.com/1.mp4',
+    contentKey: 'k1',
+    variants: [
+      { url: 'https://a.example.com/2.mp4', contentKey: 'k2' },
+      { url: 'https://b.example.com/1.mp4', contentKey: 'k3' },
+      { url: 'https://b.example.com/2.mp4', contentKey: 'k4' },
+      { url: 'https://c.example.com/1.mp4' },
+    ],
+  };
+  const candidates = playSourceCandidates(play);
+  assert.deepEqual(candidates.map(item => item.url), [
+    'https://a.example.com/1.mp4',
+    'https://b.example.com/1.mp4',
+    'https://a.example.com/2.mp4',
+    'https://b.example.com/2.mp4',
+  ]);
+  assert.equal(candidates[0].contentKey, 'k1');
+  assert.equal(candidates[2].contentKey, 'k2');
+  assert.deepEqual(playSourceCandidates({ url: '' }), []);
 });
 
 test('pickReachable handles probe errors and returns null when nothing is reachable', async () => {

@@ -24,7 +24,7 @@ const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
 const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
-const { pickReachable, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
+const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const hongguoAccount = require('./account.cjs');
 const UPSTREAM_VERSION = require('../package.json').version;
 const WEB_VERSION = require('./package.json').version;
@@ -1367,6 +1367,125 @@ async function followPartial(response, request, job, files) {
 }
 
 
+function isRetryablePlaySourceError(error) {
+  if (!error) return false;
+  if (isRetryableDownloadError(error)) return true;
+  const status = Number(error?.response?.status);
+  if (status >= 400 && status <= 599) return true;
+  return ['BAD_SOURCE_RESPONSE', 'EMPTY_SOURCE', 'SOURCE_TOO_LARGE'].includes(String(error?.code || ''));
+}
+
+async function preparePlaySource(job, play, signal) {
+  const { sid, vid, mode = 'transcode' } = job;
+  const files = cacheFiles(sid, vid, mode);
+  let decryptKey = null;
+  if (play.contentKey) {
+    decryptKey = String(play.contentKey).toLowerCase();
+  } else if (play.spadeA) {
+    try {
+      const derived = hongguo.deriveKey(play.spadeA);
+      if (derived) decryptKey = Buffer.from(derived).toString('hex');
+    } catch {
+      decryptKey = null;
+    }
+  }
+  if ((play.contentKey || play.spadeA) && (!decryptKey || !/^[a-f\d]{32}$/i.test(decryptKey))) {
+    throw fail('解密信息无效', 502, 'BAD_KEY');
+  }
+  // 直链（direct）模式多为 HEVC 浏览器/Apple 设备，原生不支持分片 MP4 渐进播放，
+  // 继续走下载解密后封装为 faststart MP4，避免卡在封面。
+  if (decryptKey && mode !== 'direct' && /^https?:\/\//i.test(play.url)) {
+    job.streamCapable = true;
+    try {
+      await runStreamingJob(job, play, decryptKey, signal);
+      return;
+    } catch (error) {
+      if (isCancelled(job, error)) throw cancelledError();
+      job.streaming = false;
+      job.streamPath = null;
+      job.streamCapable = false;
+      if (error?.response?.status || error?.code === 'BAD_SOURCE_RESPONSE') throw error;
+      console.warn(`[web] 流式播放失败，改用本地准备 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
+    }
+  }
+
+  job.phase = '下载视频';
+  job.progress = 8;
+  let response;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await axios.get(play.url, {
+        responseType: 'arraybuffer',
+        timeout: DOWNLOAD_TIMEOUT_MS,
+        maxContentLength: MAX_SOURCE_BYTES,
+        maxBodyLength: MAX_SOURCE_BYTES,
+        signal,
+        headers: {
+          'User-Agent': play.userAgent || hongguo.UA,
+          'Accept-Encoding': 'identity',
+          ...(play.referer ? { Referer: play.referer } : {}),
+        },
+      });
+      break;
+    } catch (error) {
+      if (isCancelled(job, error)) throw cancelledError();
+      if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(error)) throw error;
+      const delay = DOWNLOAD_RETRY_DELAY_MS * (attempt + 1);
+      console.warn(`[web] 下载视频失败，${delay / 1000} 秒后重试（${attempt + 1}/${DOWNLOAD_RETRIES}）sid=${sid} vid=${vid}: ${safeMessage(error)}`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  if (signal.aborted) throw cancelledError();
+  job.progress = 26;
+  let data = Buffer.from(response.data);
+  if (!data.length) throw fail('片源为空响应', 502, 'EMPTY_SOURCE');
+
+  job.phase = '解密视频';
+  job.progress = 30;
+  if (decryptKey) {
+    data = hongguo.decryptMp4Buffer(data, Buffer.from(decryptKey, 'hex'));
+  }
+  await fsp.writeFile(files.decrypted, data, { mode: 0o600 });
+
+  if (signal.aborted) throw cancelledError();
+  const duration = await probeDuration(files.decrypted);
+  const codec = await probeCodec(files.decrypted);
+  if (signal.aborted) throw cancelledError();
+  if (mode === 'direct' || codec === 'h264') {
+    job.phase = '整理片源';
+    job.progress = 55;
+    try {
+      await remux(files.decrypted, files.partial, codec === 'hevc' ? 'hvc1' : '');
+      await fsp.rm(files.decrypted, { force: true });
+    } catch {
+      await fsp.rename(files.decrypted, files.partial);
+    }
+  } else {
+    job.phase = '转码适配';
+    job.progress = 34;
+    await transcode(files.decrypted, files.partial, duration, (ratio) => {
+      job.progress = 34 + Math.floor(ratio * 64);
+    }, signal);
+    await fsp.rm(files.decrypted, { force: true });
+  }
+  if (signal.aborted) throw cancelledError();
+  await fsp.rename(files.partial, files.final);
+  rememberMeta(sid, vid, mode, {
+    sid, vid,
+    mode,
+    title: job.title || play.title || '',
+    codec: play.codec || '',
+    duration,
+    quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
+    createdAt: Date.now(),
+  });
+  job.progress = 100;
+  job.phase = '就绪';
+  job.status = 'ready';
+  job.clients = new Set();
+  metricsStore.increment('jobsCompleted');
+}
+
 async function runJob(job) {
   const { sid, vid, mode = 'transcode' } = job;
   const key = `${sid}_${vid}_${mode}`;
@@ -1444,110 +1563,27 @@ async function runJob(job) {
       return;
     }
 
-    let decryptKey = null;
-    if (play.contentKey) {
-      decryptKey = String(play.contentKey).toLowerCase();
-    } else if (play.spadeA) {
+    const candidates = playSourceCandidates(play);
+    for (let index = 0; index < candidates.length; index += 1) {
+      if (signal.aborted) throw cancelledError();
+      const candidate = candidates[index];
+      job.directUrl = !candidate.contentKey && /^https?:\/\//i.test(candidate.url) ? candidate.url : null;
       try {
-        const derived = hongguo.deriveKey(play.spadeA);
-        if (derived) decryptKey = Buffer.from(derived).toString('hex');
-      } catch {
-        decryptKey = null;
-      }
-    }
-    if ((play.contentKey || play.spadeA) && (!decryptKey || !/^[a-f\d]{32}$/i.test(decryptKey))) {
-      throw fail('解密信息无效', 502, 'BAD_KEY');
-    }
-    // 直链（direct）模式多为 HEVC 浏览器/Apple 设备，原生不支持分片 MP4 渐进播放，
-    // 继续走下载解密后封装为 faststart MP4，避免卡在封面。
-    if (decryptKey && mode !== 'direct' && /^https?:\/\//i.test(play.url)) {
-      job.streamCapable = true;
-      try {
-        await runStreamingJob(job, play, decryptKey, signal);
+        await preparePlaySource(job, candidate, signal);
         return;
       } catch (error) {
         if (isCancelled(job, error)) throw cancelledError();
+        if (!isRetryablePlaySourceError(error) || index === candidates.length - 1) throw error;
         job.streaming = false;
         job.streamPath = null;
-        console.warn(`[web] 流式播放失败，改用本地准备 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
+        job.streamCapable = false;
+        job.phase = '切换片源节点';
+        job.progress = 3;
+        console.warn(`[web] 片源请求失败，自动切换候选地址（${index + 1}/${candidates.length}）sid=${sid} vid=${vid} host=${playHostTarget(candidate.url)?.host || '未知'}: ${safeMessage(error)}`);
+        await fsp.rm(files.partial, { force: true }).catch(() => {});
+        await fsp.rm(files.decrypted, { force: true }).catch(() => {});
       }
     }
-
-    job.phase = '下载视频';
-    job.progress = 8;
-    let response;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        response = await axios.get(play.url, {
-          responseType: 'arraybuffer',
-          timeout: DOWNLOAD_TIMEOUT_MS,
-          maxContentLength: MAX_SOURCE_BYTES,
-          maxBodyLength: MAX_SOURCE_BYTES,
-          signal,
-          headers: {
-            'User-Agent': play.userAgent || hongguo.UA,
-            'Accept-Encoding': 'identity',
-            ...(play.referer ? { Referer: play.referer } : {}),
-          },
-        });
-        break;
-      } catch (error) {
-        if (isCancelled(job, error)) throw cancelledError();
-        if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(error)) throw error;
-        const delay = DOWNLOAD_RETRY_DELAY_MS * (attempt + 1);
-        console.warn(`[web] 下载视频失败，${delay / 1000} 秒后重试（${attempt + 1}/${DOWNLOAD_RETRIES}）sid=${sid} vid=${vid}: ${safeMessage(error)}`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-    if (signal.aborted) throw cancelledError();
-    job.progress = 26;
-    let data = Buffer.from(response.data);
-    if (!data.length) throw fail('片源为空响应', 502, 'EMPTY_SOURCE');
-
-    job.phase = '解密视频';
-    job.progress = 30;
-    if (decryptKey) {
-      data = hongguo.decryptMp4Buffer(data, Buffer.from(decryptKey, 'hex'));
-    }
-    await fsp.writeFile(files.decrypted, data, { mode: 0o600 });
-
-    if (signal.aborted) throw cancelledError();
-    const duration = await probeDuration(files.decrypted);
-    const codec = await probeCodec(files.decrypted);
-    if (signal.aborted) throw cancelledError();
-    if (mode === 'direct' || codec === 'h264') {
-      job.phase = '整理片源';
-      job.progress = 55;
-      try {
-        await remux(files.decrypted, files.partial, codec === 'hevc' ? 'hvc1' : '');
-        await fsp.rm(files.decrypted, { force: true });
-      } catch {
-        await fsp.rename(files.decrypted, files.partial);
-      }
-    } else {
-      job.phase = '转码适配';
-      job.progress = 34;
-      await transcode(files.decrypted, files.partial, duration, (ratio) => {
-        job.progress = 34 + Math.floor(ratio * 64);
-      }, signal);
-      await fsp.rm(files.decrypted, { force: true });
-    }
-    if (signal.aborted) throw cancelledError();
-    await fsp.rename(files.partial, files.final);
-    rememberMeta(sid, vid, mode, {
-      sid, vid,
-      mode,
-      title: job.title || play.title || '',
-      codec: play.codec || '',
-      duration,
-      quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
-      createdAt: Date.now(),
-    });
-    job.progress = 100;
-    job.phase = '就绪';
-    job.status = 'ready';
-    job.clients = new Set();
-    metricsStore.increment('jobsCompleted');
   } catch (error) {
     if (isCancelled(job, error)) {
       job.status = 'cancelled';
@@ -1717,6 +1753,7 @@ function publicJob(job) {
     progress: Math.round(job.progress || 0),
     phase: job.phase,
     error: job.error || null,
+    code: job.code || null,
     directUrl: job.directUrl || null,
     streamUrl: job.streamCapable && (job.streaming || job.status === 'ready')
       ? `/api/stream/${job.sid}/${job.vid}${suffix}`

@@ -93,6 +93,24 @@ function selectPlayCandidate(base, candidate) {
   return next;
 }
 
+function playSourceCandidates(play) {
+  if (!play?.url) return [];
+  const needsKey = Boolean(play.contentKey || play.spadeA);
+  const groups = new Map();
+  for (const candidate of playCandidates(play)) {
+    const next = selectPlayCandidate(play, candidate);
+    if (!next.url) continue;
+    if (needsKey && !next.contentKey && !next.spadeA) continue;
+    const host = playHostTarget(next.url)?.key || next.url;
+    if (!groups.has(host)) groups.set(host, []);
+    groups.get(host).push(next);
+  }
+  const ordered = [];
+  for (const group of groups.values()) ordered.push(group[0]);
+  for (const group of groups.values()) ordered.push(...group.slice(1));
+  return ordered;
+}
+
 async function pickReachable(play, { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, signal, probe = probePlayHost } = {}) {
   const unique = [];
   const seenHosts = new Set();
@@ -119,6 +137,7 @@ module.exports = {
   playHostTarget,
   probePlayHost,
   playCandidates,
+  playSourceCandidates,
   selectPlayCandidate,
   pickReachable,
 };

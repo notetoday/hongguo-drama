@@ -22,6 +22,12 @@ function detectDirectPlayback() {
 }
 
 let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
+const AUTO_RETRY_PLAY_CODES = new Set([
+  'NO_SOURCE', 'PLAY_FAILED', 'BAD_SOURCE_RESPONSE', 'EMPTY_SOURCE', 'SOURCE_TOO_LARGE',
+  'ERR_BAD_RESPONSE', 'ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE',
+  'EAI_AGAIN', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNREFUSED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
 
@@ -1415,6 +1421,7 @@ export default function App() {
   const commentsListRef = useRef(null);
   const loadMoreCommentsRef = useRef(null);
   const pollers = useRef(new Map());
+  const autoRetriedRef = useRef(new Set());
   const toastTimer = useRef(null);
   const historyRef = useRef(history);
   const historyOpenRef = useRef(false);
@@ -1507,6 +1514,10 @@ export default function App() {
 
   const activeReel = reels[activeIndex];
   const activeKey = activeReel?.key;
+  const activePlayStatus = activeReel?.play?.status;
+  const activePlayCode = activeReel?.play?.code;
+  const activePlayError = activeReel?.play?.error;
+  const activeVid = activeReel?.vid;
   const previousActiveReelRef = useRef(null);
 
   const primePlayback = useCallback((targetKey, sourceKey) => {
@@ -2434,6 +2445,17 @@ export default function App() {
   useEffect(() => {
     if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
   }, [activeKey, isSuspended, prepareReel]);
+
+  useEffect(() => {
+    if (!activeKey || isSuspended || activePlayStatus !== 'error') return undefined;
+    if (!AUTO_RETRY_PLAY_CODES.has(String(activePlayCode || ''))) return undefined;
+    if (/官方暂未开放|需在官方 App 观看/.test(String(activePlayError || ''))) return undefined;
+    const stamp = `${activeKey}:${activeVid || ''}`;
+    if (autoRetriedRef.current.has(stamp)) return undefined;
+    autoRetriedRef.current.add(stamp);
+    const timer = window.setTimeout(() => prepareReel(activeKey, true, true), 1500);
+    return () => window.clearTimeout(timer);
+  }, [activeKey, activePlayStatus, activePlayCode, activePlayError, activeVid, isSuspended, prepareReel]);
 
   useEffect(() => {
     const previous = previousActiveReelRef.current;
