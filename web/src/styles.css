@@ -2066,6 +2066,8 @@ img {
 }
 
 .account-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 6px 2px 4px;
 }
@@ -2114,7 +2116,25 @@ img {
   gap: 10px;
   padding: 12px;
   border-radius: 14px;
-  background: var(--panel-2);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.account-profile-edit .account-form input {
+  background: #151515;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.account-profile-edit .account-form input:focus {
+  border-color: rgba(254, 44, 85, 0.75);
+}
+
+.account-profile-edit .account-secondary {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.account-profile-edit .account-tip {
+  margin: 0;
 }
 
 .account-profile-form {
@@ -2123,7 +2143,14 @@ img {
 
 .account-avatar-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.account-avatar-actions .account-secondary,
+.account-avatar-actions .account-danger {
+  flex: 1;
+  min-width: 0;
 }
 
 .account-upload-btn {
