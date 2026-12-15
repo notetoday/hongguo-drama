@@ -1,5 +1,4 @@
 const http = require('node:http');
-const net = require('node:net'); // altare-web-fallback
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -25,6 +24,7 @@ const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
 const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
+const { pickReachable, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const hongguoAccount = require('./account.cjs');
 const UPSTREAM_VERSION = require('../package.json').version;
 const WEB_VERSION = require('./package.json').version;
@@ -1367,20 +1367,6 @@ async function followPartial(response, request, job, files) {
 }
 
 
-// altare-web-fallback: TCP reachability probe for the play URL host.
-function probePlayHost(rawUrl, timeoutMs = 3000) {
-  return new Promise((resolve) => {
-    let target;
-    try { target = new URL(rawUrl); } catch { return resolve(false); }
-    const port = Number(target.port) || (target.protocol === 'http:' ? 80 : 443);
-    const sock = net.connect({ host: target.hostname, port });
-    const done = (ok) => { try { sock.destroy(); } catch {} resolve(ok); };
-    sock.setTimeout(timeoutMs, () => done(false));
-    sock.once('connect', () => done(true));
-    sock.once('error', () => done(false));
-  });
-}
-
 async function runJob(job) {
   const { sid, vid, mode = 'transcode' } = job;
   const key = `${sid}_${vid}_${mode}`;
@@ -1410,48 +1396,51 @@ async function runJob(job) {
     }
     if (signal.aborted) throw cancelledError();
     if (!play?.url) throw fail(play?.error || '未取得可播放片源', 502, 'NO_SOURCE');
-    // altare-web-fallback v2: app CDN host assignment rotates; some hosts are
-    // unreachable from this host. Probe main + backup variants, refetch with
-    // other quality params for a different host, then official web source.
     if (!play.publicFallback) {
-      const pickReachable = async (list) => {
-        const results = await Promise.all(list.map(async (candidate) =>
-          candidate?.url && await probePlayHost(candidate.url) ? candidate : null));
-        return results.find(Boolean) || null;
-      };
-      let chosen = await pickReachable(
-        [play, ...(Array.isArray(play.variants) ? play.variants : [])]);
-      for (const quality of ['auto', '1080p']) {
-        if (chosen) break;
-        let refetched = null;
-        try {
-          refetched = await hongguo.fetchPlayUrlSingle(vid, sid, {
-            quality, allowLowerQuality: true,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
-          });
-        } catch (error) {
-          if (isCancelled(job, error)) throw cancelledError();
+      const fallbackSignal = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
+      const nextSignal = timeoutMs => AbortSignal.any([fallbackSignal, AbortSignal.timeout(timeoutMs)]);
+      let reachable = await pickReachable(play, { signal: fallbackSignal });
+      if (reachable && reachable !== play) {
+        const next = selectPlayCandidate(play, reachable);
+        if (next.url !== play.url) {
+          console.warn(`[web] App 片源切换到可达节点 sid=${sid} vid=${vid} host=${playHostTarget(next.url)?.host || '未知'}`);
         }
-        if (signal.aborted) throw cancelledError();
-        if (!refetched?.url) continue;
-        chosen = await pickReachable(
-          [refetched, ...(Array.isArray(refetched.variants) ? refetched.variants : [])]);
-        if (chosen) chosen = { ...refetched, ...chosen };
+        play = next;
       }
-      if (chosen && chosen !== play) {
-        console.warn(`[web] App 片源切换到可达节点 sid=${sid} vid=${vid} host=${new URL(chosen.url).hostname}`);
-        play = { ...play, ...chosen, publicFallback: false };
-      } else if (!chosen) {
+      if (!reachable) {
+        for (const quality of ['auto', '1080p']) {
+          let refetched = null;
+          try {
+            refetched = await hongguo.fetchPlayUrlSingle(vid, sid, {
+              quality, allowLowerQuality: true, force: true,
+              signal: nextSignal(12000),
+            });
+          } catch (error) {
+            if (isCancelled(job, error)) throw cancelledError();
+          }
+          if (signal.aborted) throw cancelledError();
+          if (!refetched?.url) continue;
+          const candidate = await pickReachable(refetched, { signal: fallbackSignal });
+          if (!candidate) continue;
+          const next = selectPlayCandidate(refetched, candidate);
+          if (next.url !== play.url) {
+            console.warn(`[web] App 片源切换到可达节点 sid=${sid} vid=${vid} host=${playHostTarget(next.url)?.host || '未知'}`);
+          }
+          play = { ...next, publicFallback: false };
+          reachable = candidate;
+          break;
+        }
+      }
+      if (!reachable) {
         let webPlay = null;
         try {
-          webPlay = await hongguo.fetchPlayUrlFromWeb(vid, sid, null,
-            AbortSignal.any([signal, AbortSignal.timeout(20000)]));
+          webPlay = await hongguo.fetchPlayUrlFromWeb(vid, sid, null, nextSignal(15000));
         } catch (error) {
           if (isCancelled(job, error)) throw cancelledError();
         }
         if (signal.aborted) throw cancelledError();
         if (webPlay?.url) {
-          console.warn(`[web] App 片源不可达，改用官网网页片源 sid=${sid} vid=${vid} host=${new URL(webPlay.url).hostname}`);
+          console.warn(`[web] App 片源不可达，改用官网网页片源 sid=${sid} vid=${vid} host=${playHostTarget(webPlay.url)?.host || '未知'}`);
           play = { ...webPlay, publicFallback: false };
         } else {
           throw fail('片源服务器不可达（App CDN 连接超时，官网网页片源不提供本集）', 502, 'SOURCE_UNREACHABLE');
