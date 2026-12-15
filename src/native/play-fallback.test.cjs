@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const {
   playHostTarget,
@@ -7,6 +8,16 @@ const {
   selectPlayCandidate,
   pickReachable,
 } = require('./play-fallback');
+
+function fakeSocket(outcome) {
+  const socket = new EventEmitter();
+  socket.destroy = () => {};
+  setTimeout(() => {
+    if (outcome === 'connect') socket.emit('connect');
+    else if (outcome === 'error') socket.emit('error', new Error('connection refused'));
+  }, 1);
+  return socket;
+}
 
 test('play fallback host target rejects non-public and unsupported URLs', () => {
   assert.equal(playHostTarget('http://10.0.0.1/video.mp4'), null);
@@ -30,6 +41,61 @@ test('probePlayHost rejects unsafe URLs without opening a socket', async () => {
   assert.equal(await probePlayHost('http://127.0.0.1/video.mp4'), false);
   assert.equal(await probePlayHost('ftp://qznovelvod.com/video.mp4'), false);
   assert.equal(await probePlayHost('not a url'), false);
+});
+
+test('probePlayHost starts the connect timeout only after DNS resolves', async () => {
+  const lookup = (hostname, options, callback) => {
+    setTimeout(() => callback(null, '93.184.216.34', 4), 40);
+  };
+  const connect = () => fakeSocket('connect');
+  const result = await probePlayHost('https://qznovelvod.com/video.mp4', {
+    timeoutMs: 20, dnsTimeoutMs: 500, lookup, connect,
+  });
+  assert.equal(result, true);
+});
+
+test('probePlayHost does not cache failed probes', async () => {
+  const lookup = (hostname, options, callback) => callback(null, '93.184.216.34', 4);
+  let attempts = 0;
+  const connect = () => {
+    attempts += 1;
+    return fakeSocket(attempts === 1 ? 'error' : 'connect');
+  };
+  assert.equal(await probePlayHost('https://qznovelvod.com/video.mp4', { lookup, connect, timeoutMs: 200 }), false);
+  assert.equal(await probePlayHost('https://qznovelvod.com/video.mp4', { lookup, connect, timeoutMs: 200 }), true);
+  assert.equal(attempts, 2);
+});
+
+test('probePlayHost times out slow DNS and honors pre-aborted signals', async () => {
+  let connected = 0;
+  const connect = () => {
+    connected += 1;
+    return fakeSocket('connect');
+  };
+  const never = () => {};
+  assert.equal(await probePlayHost('https://qznovelvod.com/video.mp4', {
+    lookup: never, connect, dnsTimeoutMs: 20,
+  }), false);
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal(await probePlayHost('https://qznovelvod.com/video.mp4', {
+    lookup: never, connect, signal: controller.signal,
+  }), false);
+  assert.equal(connected, 0);
+});
+
+test('probePlayHost aborts an in-flight connection and destroys the socket', async () => {
+  const lookup = (hostname, options, callback) => callback(null, '93.184.216.34', 4);
+  const controller = new AbortController();
+  let destroyed = false;
+  const socket = new EventEmitter();
+  socket.destroy = () => { destroyed = true; };
+  const pending = probePlayHost('https://qznovelvod.com/video.mp4', {
+    lookup, connect: () => socket, signal: controller.signal, timeoutMs: 5000,
+  });
+  controller.abort();
+  assert.equal(await pending, false);
+  assert.equal(destroyed, true);
 });
 
 test('playCandidates merges variants and custom candidates without duplicate URLs', () => {

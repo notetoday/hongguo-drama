@@ -2,9 +2,7 @@ const net = require('node:net');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('./web-media-guard');
 
 const DEFAULT_PROBE_TIMEOUT_MS = 3000;
-const PROBE_CACHE_TTL_MS = 15000;
-const PROBE_CACHE_LIMIT = 256;
-const probeCache = new Map();
+const DEFAULT_DNS_TIMEOUT_MS = 6000;
 
 function playHostTarget(rawUrl) {
   if (!isPublicMediaUrl(rawUrl)) return null;
@@ -17,41 +15,59 @@ function playHostTarget(rawUrl) {
   return { host, port, key: `${host}:${port}` };
 }
 
-function probePlayHost(rawUrl, { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, signal } = {}) {
+function probePlayHost(rawUrl, {
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  dnsTimeoutMs = DEFAULT_DNS_TIMEOUT_MS,
+  signal,
+  lookup,
+  connect,
+} = {}) {
   const target = playHostTarget(rawUrl);
   if (!target) return Promise.resolve(false);
-  const cached = probeCache.get(target.key);
-  if (cached && cached.expires > Date.now()) return Promise.resolve(cached.ok);
   if (signal?.aborted) return Promise.resolve(false);
-  let lookup;
-  try { lookup = webMediaRequestOptions(rawUrl).lookup; } catch { return Promise.resolve(false); }
+  let resolveHost = lookup;
+  if (typeof resolveHost !== 'function') {
+    try { resolveHost = webMediaRequestOptions(rawUrl).lookup; } catch { return Promise.resolve(false); }
+  }
+  if (typeof resolveHost !== 'function') return Promise.resolve(false);
+  const open = typeof connect === 'function' ? connect : options => net.connect(options);
+  const connectTimeout = Math.max(1, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS);
+  const resolveTimeout = Math.max(1, Number(dnsTimeoutMs) || DEFAULT_DNS_TIMEOUT_MS);
   return new Promise((resolve) => {
     let settled = false;
     let socket = null;
     let timer = null;
-    const finish = (ok, cacheable = true) => {
+    const finish = (ok) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       if (socket) { try { socket.destroy(); } catch {} }
       signal?.removeEventListener('abort', onAbort);
-      if (cacheable) {
-        probeCache.delete(target.key);
-        probeCache.set(target.key, { ok, expires: Date.now() + PROBE_CACHE_TTL_MS });
-        if (probeCache.size > PROBE_CACHE_LIMIT) probeCache.delete(probeCache.keys().next().value);
-      }
       resolve(ok);
     };
-    const onAbort = () => finish(false, false);
+    const onAbort = () => finish(false);
     signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) return finish(false, false);
-    timer = setTimeout(() => finish(false), Math.max(1, Number(timeoutMs) || DEFAULT_PROBE_TIMEOUT_MS));
+    if (signal?.aborted) return finish(false);
+    timer = setTimeout(() => finish(false), resolveTimeout);
+    const onResolved = (error, address, family) => {
+      if (settled) return;
+      if (timer) { clearTimeout(timer); timer = null; }
+      const first = Array.isArray(address) ? address[0] : null;
+      const host = first ? first.address : address;
+      if (error || !host) return finish(false);
+      timer = setTimeout(() => finish(false), connectTimeout);
+      try {
+        socket = open({ host, port: target.port, family: first?.family ?? family });
+        socket.once('connect', () => finish(true));
+        socket.once('error', () => finish(false));
+      } catch {
+        finish(false);
+      }
+    };
     try {
-      socket = net.connect({ host: target.host, port: target.port, lookup });
-      socket.once('connect', () => finish(true));
-      socket.once('error', () => finish(false));
-    } catch {
-      finish(false);
+      resolveHost(target.host, {}, onResolved);
+    } catch (error) {
+      onResolved(error);
     }
   });
 }

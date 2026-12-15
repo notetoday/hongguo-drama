@@ -277,7 +277,7 @@ const settings = () => settingsStore.get();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
-const SOURCE_TIMEOUT_MS = 15000;
+const SOURCE_TIMEOUT_MS = 30000;
 const DOWNLOAD_TIMEOUT_MS = 120000;
 const DOWNLOAD_RETRIES = 3;
 const DOWNLOAD_RETRY_DELAY_MS = 1000;
@@ -1383,6 +1383,7 @@ async function runJob(job) {
     try {
       play = await hongguo.fetchPlayUrlSingle(vid, sid, {
         quality: '720p', allowLowerQuality: true, signal: sourceSignal(),
+        ...(job.retrySource ? { force: true } : {}),
       });
     } catch (error) {
       if (isCancelled(job, error)) throw cancelledError();
@@ -1392,6 +1393,7 @@ async function runJob(job) {
     if (!play?.url) {
       play = await hongguo.fetchPlayUrlSingle(vid, sid, {
         quality: 'auto', allowLowerQuality: true, signal: sourceSignal(),
+        ...(job.retrySource ? { force: true } : {}),
       });
     }
     if (signal.aborted) throw cancelledError();
@@ -1630,7 +1632,11 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
     }
     return existing;
   }
-  if (existing && existing.status === 'error') jobs.delete(key);
+  let retrySource = false;
+  if (existing && existing.status === 'error') {
+    jobs.delete(key);
+    retrySource = true;
+  }
   const cached = getCachedMeta(sid, vid, mode);
   if (cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
     const ready = {
@@ -1649,7 +1655,7 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
     jobs.set(key, ready);
     return ready;
   }
-  const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
+  const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, retrySource, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
   jobs.set(key, job);
   metricsStore.increment('jobsCreated');
   if (priority) queue.unshift(job);
