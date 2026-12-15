@@ -1,10 +1,33 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { loadNative } = require('./hongguo-cancellation-fixture.cjs');
+const { deferred, loadNative } = require('./hongguo-cancellation-fixture.cjs');
 const { selectPlayCandidate } = require('./play-fallback');
 
 const dead = 'https://dead.example.com/video.mp4';
 const live = 'https://live.example.com/video.mp4';
+
+test('parallel providers start together and first usable source wins', async () => {
+    const slow = deferred();
+    const signals = {};
+    const native = loadNative({
+        sourceOrder: ['openhongguo', 'app'],
+        openhongguoFetch: async (_vid, options) => {
+            signals.openhongguo = options.signal;
+            return slow.promise;
+        },
+        appFetch: async (_vid, options) => {
+            signals.app = options.signal;
+            return { url: live, source: 'app', vid: '11' };
+        },
+    });
+    const result = await native.fetchPlayUrlSingle('11', '1', { quality: '1080p' });
+    assert.equal(result.url, live);
+    assert.equal(result.source, 'app');
+    assert.ok(signals.openhongguo instanceof AbortSignal);
+    assert.equal(signals.openhongguo.aborted, true);
+    assert.equal(signals.app.aborted, false);
+    slow.resolve(null);
+});
 
 test('unreachable provider result falls through to the next provider in one call', async () => {
     const providers = [];

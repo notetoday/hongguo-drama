@@ -1073,7 +1073,6 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   contentType = '1004', sdkPriority = false, sdkBatchVids = undefined, sdkFresh = false, sourceOrderOverride = null,
   selectPlay = null) {
   throwIfAborted(signal);
-  const sources = [];
   const requestedOrder = sourceOrderOverride || playbackSourceOrder.getSourceOrder();
   let order = skipWeb
     ? [...requestedOrder.filter(item => item !== 'web'), 'web']
@@ -1082,31 +1081,57 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
     order = [...order.filter(item => item !== 'web'), 'web'];
   }
 
-  const chooseResult = async (result, provider) => {
+  const failureGroups = new Map(order.map(provider => [provider, []]));
+  const recordFailure = (provider, failure) => {
+    if (!failure) return;
+    const group = failureGroups.get(provider);
+    if (group) group.push(failure);
+  };
+  const collectFailures = () => order.flatMap(provider => failureGroups.get(provider) || []);
+
+  const raceController = new AbortController();
+  const raceSignal = raceController.signal;
+  let settled = false;
+  let resolveRace;
+  let rejectRace;
+  const racePromise = new Promise((resolve, reject) => {
+    resolveRace = resolve;
+    rejectRace = reject;
+  });
+  const abortOuter = () => {
+    raceController.abort(signal?.reason);
+    if (!settled) {
+      settled = true;
+      rejectRace(abortError(signal));
+    }
+  };
+  signal?.addEventListener('abort', abortOuter, { once: true });
+
+  const chooseResult = async (result, provider, attemptSignal, record) => {
     if (!result?.url || result.publicFallback === true || typeof selectPlay !== 'function') return result;
     let chosen = null;
     try {
-      chosen = await selectPlay(result, provider, signal);
+      chosen = await selectPlay(result, provider, attemptSignal);
     } catch (error) {
-      if (signal?.aborted) throw abortError(signal);
+      if (raceSignal.aborted) throw abortError(raceSignal);
       chosen = null;
     }
-    if (signal?.aborted) throw abortError(signal);
+    if (raceSignal.aborted) throw abortError(raceSignal);
     if (chosen?.url) return chosen;
-    sources.push({ source: result.source || provider, code: 'SOURCE_UNREACHABLE', message: '片源节点均不可达' });
+    record({ source: result.source || provider, code: 'SOURCE_UNREACHABLE', message: '片源节点均不可达' });
     return null;
   };
 
-  const fetchApp = async (attemptSignal) => {
+  const fetchApp = async (attemptSignal, record) => {
     try {
       return await require('./app-source').fetchAppPlayUrl(String(vid), {
         quality, allowLowerQuality, allowV8: true, allowSdk: false,
         sdkPriority, contentType, signal: attemptSignal,
       });
     } catch (error) {
-      throwIfAborted(signal);
+      throwIfAborted(raceSignal);
       if (error.code === 'ERR_CANCELED') throw error;
-      sources.push(sourceFailure('app', error));
+      record(sourceFailure('app', error));
     }
     if (quality !== 'auto' && !allowLowerQuality) return null;
     const body = {
@@ -1116,15 +1141,15 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
     };
     try {
       const j = await apiCall('/novel/player/multi_video_model/preload/v1', body, 1, 6000, 0, attemptSignal);
-      throwIfAborted(signal);
+      throwIfAborted(raceSignal);
       const item = j?.data?.[vid] || {};
       const [url, spadeA, codec] = parseModelVideo(item.video_model);
       if (url) return { url, spadeA, codec, source: 'api', vid: String(vid), userAgent: UA };
-      sources.push(sourceFailure('api'));
+      record(sourceFailure('api'));
     } catch (e) {
-      throwIfAborted(signal);
+      throwIfAborted(raceSignal);
       if (e.code === 'ERR_CANCELED') throw e;
-      sources.push(sourceFailure('api', e));
+      record(sourceFailure('api', e));
     }
     return null;
   };
@@ -1133,60 +1158,105 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   // SDK retains 20s to accommodate Windows PyInstaller/Unicorn cold-start on first episode.
   const providerBudgets = { openhongguo: 9000, sdk: 20000, app: 12000, web: 15000 };
 
-  for (const provider of order) {
-    throwIfAborted(signal);
-    const budget = boundedSignal(signal, providerBudgets[provider] || 15000);
+  const runProvider = async (provider) => {
+    if (provider === 'web' && quality !== 'auto' && !allowLowerQuality) {
+      recordFailure('web', { source: 'web', code: 'QUALITY_UNAVAILABLE', message: `未选择允许降级到官网公开片源（${quality}）` });
+      return null;
+    }
+    const budget = boundedSignal(raceSignal, providerBudgets[provider] || 15000);
     const attemptSignal = budget.signal;
+    const record = (failure) => recordFailure(provider, failure);
     try {
       if (provider === 'app') {
-        const result = await fetchApp(attemptSignal);
-        const chosen = await chooseResult(result, 'app');
-        if (chosen?.url) return chosen;
-      } else if (provider === 'sdk') {
+        const result = await fetchApp(attemptSignal, record);
+        const chosen = await chooseResult(result, 'app', attemptSignal, record);
+        return chosen?.url ? chosen : null;
+      }
+      if (provider === 'sdk') {
         try {
           const result = await require('./app-source').fetchAppPlayUrl(String(vid), {
             quality, allowLowerQuality, allowV8: false, allowSdk: true,
             preferSdk: true, parallelSdk: true, sdkPriority: sdkPriority === true,
             contentType, sdkBatchVids, sdkFresh, signal: attemptSignal,
           });
-          throwIfAborted(signal);
-          const chosen = await chooseResult(result, 'sdk');
+          throwIfAborted(raceSignal);
+          const chosen = await chooseResult(result, 'sdk', attemptSignal, record);
           if (chosen?.url) return chosen;
-          if (!result?.url) sources.push(sourceFailure('sdk'));
+          if (!result?.url) record(sourceFailure('sdk'));
         } catch (error) {
-          throwIfAborted(signal);
+          if (raceSignal.aborted) return null;
           if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
-          sources.push(sourceFailure('sdk', attemptSignal.aborted ? abortError(attemptSignal) : error));
+          record(sourceFailure('sdk', attemptSignal.aborted ? abortError(attemptSignal) : error));
         }
-      } else if (provider === 'web') {
-        if (quality !== 'auto' && !allowLowerQuality) {
-          sources.push({ source: 'web', code: 'QUALITY_UNAVAILABLE', message: `未选择允许降级到官网公开片源（${quality}）` });
-          continue;
-        }
-        const web = await fetchPlayUrlFromWeb(vid, sid, error => sources.push(sourceFailure('web', error)), attemptSignal);
-        throwIfAborted(signal);
-        const chosen = await chooseResult(web, 'web');
-        if (chosen?.url) return chosen;
-      } else if (provider === 'openhongguo') {
+        return null;
+      }
+      if (provider === 'web') {
+        const web = await fetchPlayUrlFromWeb(vid, sid, error => record(sourceFailure('web', error)), attemptSignal);
+        throwIfAborted(raceSignal);
+        const chosen = await chooseResult(web, 'web', attemptSignal, record);
+        return chosen?.url ? chosen : null;
+      }
+      if (provider === 'openhongguo') {
         try {
           const result = await require('./openhongguo-source').fetchPlayUrlSingle(String(vid), {
             quality, allowLowerQuality, signal: attemptSignal,
           });
-          throwIfAborted(signal);
-          const chosen = await chooseResult(result, 'openhongguo');
+          throwIfAborted(raceSignal);
+          const chosen = await chooseResult(result, 'openhongguo', attemptSignal, record);
           if (chosen?.url) return chosen;
-          if (!result?.url) sources.push(sourceFailure('openhongguo'));
+          if (!result?.url) record(sourceFailure('openhongguo'));
         } catch (error) {
-          throwIfAborted(signal);
+          if (raceSignal.aborted) return null;
           if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
-          sources.push(sourceFailure('openhongguo', attemptSignal.aborted ? abortError(attemptSignal) : error));
+          record(sourceFailure('openhongguo', attemptSignal.aborted ? abortError(attemptSignal) : error));
         }
+        return null;
       }
+      return null;
     } finally {
       budget.dispose();
     }
+  };
+
+  let remaining = order.length;
+  order.forEach((provider) => {
+    (async () => {
+      try {
+        const result = await runProvider(provider);
+        if (result?.url && !settled) {
+          settled = true;
+          raceController.abort();
+          resolveRace(result);
+        }
+      } catch (error) {
+        if (signal?.aborted) {
+          abortOuter();
+          return;
+        }
+        if (raceSignal.aborted) return;
+        if (error?.code === 'ERR_CANCELED') {
+          settled = true;
+          raceController.abort();
+          rejectRace(error);
+          return;
+        }
+        recordFailure(provider, sourceFailure(provider, error));
+      } finally {
+        remaining -= 1;
+        if (remaining === 0 && !settled) {
+          settled = true;
+          rejectRace(unavailableSources(collectFailures(), allowLowerQuality ? 'auto' : quality));
+        }
+      }
+    })();
+  });
+
+  try {
+    return await racePromise;
+  } finally {
+    signal?.removeEventListener('abort', abortOuter);
+    if (!raceController.signal.aborted) raceController.abort();
   }
-  throw unavailableSources(sources, allowLowerQuality ? 'auto' : quality);
 }
 
 /**

@@ -364,7 +364,7 @@ test('hongguo fixed and automatic lookup both preserve cancellation without anot
         assert.equal(result.url, null);
         assert.equal(result.sources, undefined);
         assert.doesNotMatch(JSON.stringify(result), /PRIVATE_SENTINEL/);
-        assert.equal(appCalls, 1);
+        assert.equal(appCalls, 2);
     }
 });
 
