@@ -13,7 +13,7 @@
 - 上游仓库：`https://github.com/jackotom/hongguo-drama-mac`（`jackotom/hongguo-drama` 指向同一仓库）。
 - 项目使用两个版本号：根目录 `package.json`、`package-lock.json` 的版本号与上游保持同步；`web/package.json`、`web/package-lock.json` 的版本号是 Web 发布/更新版本，仅用于管理后台检查更新与在线升级。
 - 标签版本号与上游保持同步一致；打标签时沿用上游的版本号与标签命名（如 `v9.3`），不得自行改号。
-- 每次发布新的 Web 版本时，更新 `web/package.json` 与 `web/package-lock.json` 的版本号并提交推送；同步上游版本时再更新根目录版本号。
+- 每次提交并推送前，必须将 `web/package.json` 与 `web/package-lock.json` 的版本号加 1（补丁号 +1），并随本次改动一并提交推送；同步上游版本时再更新根目录版本号。
 - 管理后台通过远端 `web/package.json` 检查更新，并读取远端 `web/package-lock.json` 校验名称与版本一致（不一致返回 `UPDATE_SOURCE_INCONSISTENT`）；配置项为 `UPDATE_REPO`（默认 `notetoday/hongguo-drama`）、`UPDATE_BRANCH`（默认 `main`）、`UPDATE_REMOTE`（默认 `origin`）与可选 `UPDATE_TOKEN`（兼容 `GITHUB_UPDATE_TOKEN`、`GITHUB_TOKEN`），Token 仅在服务端使用。
 - 在线升级仅支持 Git 部署：要求位于 `UPDATE_BRANCH` 分支且工作区干净，执行 `git fetch`、校验远端根目录与 `web/` 的 `package.json`／`package-lock.json` 名称与版本一致、快进合并、合并后与构建后校验工作区文件（含文件 mode）与更新一致、根目录与 `web/` 的 `npm ci`、`npm run build:web` 后自动重启（`WEB_UPDATE_AUTO_RESTART=0` 可关闭自动重启）；升级前后写入审计日志，非 Git 部署提示手动升级。
 
