@@ -1366,6 +1366,11 @@ export default function App() {
   const [accountUsername, setAccountUsername] = useState('');
   const [accountPassword, setAccountPassword] = useState('');
   const [accountConfirmPassword, setAccountConfirmPassword] = useState('');
+  const [accountNickname, setAccountNickname] = useState('');
+  const [nicknameBusy, setNicknameBusy] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [siteConfig, setSiteConfig] = useState({ announcement: '', maintenanceMode: false, registrationEnabled: true });
+  const [announcementClosed, setAnnouncementClosed] = useState('');
   const [hongguoAccount, setHongguoAccount] = useState({ loading: true, signedIn: false, account: null, progress: null, error: '' });
   const [hongguoQr, setHongguoQr] = useState(null);
   const [hongguoBusy, setHongguoBusy] = useState(false);
@@ -1445,6 +1450,56 @@ export default function App() {
   useEffect(() => {
     accountRef.current = account;
   }, [account]);
+
+  useEffect(() => {
+    let stopped = false;
+    const ping = () => {
+      if (stopped) return;
+      api('/api/presence', { method: 'POST', keepalive: true }).catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') ping();
+    };
+    ping();
+    const timer = window.setInterval(ping, 30000);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    let stopped = false;
+    const load = () => {
+      api('/api/site-config')
+        .then((data) => {
+          if (stopped) return;
+          setSiteConfig({
+            announcement: typeof data?.announcement === 'string' ? data.announcement : '',
+            maintenanceMode: data?.maintenanceMode === true,
+            registrationEnabled: data?.registrationEnabled !== false,
+          });
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = window.setInterval(load, 60000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!siteConfig.registrationEnabled && accountMode === 'register') setAccountMode('login');
+  }, [siteConfig.registrationEnabled, accountMode]);
+
+  useEffect(() => {
+    if (account) setAccountNickname(account.nickname || '');
+    else setAccountNickname('');
+  }, [account?.id, account?.nickname]);
 
   useEffect(() => {
     hongguoAccountRef.current = hongguoAccount;
@@ -1613,6 +1668,14 @@ export default function App() {
       setAccountError('请输入用户名和密码');
       return;
     }
+    if (accountMode === 'register' && !siteConfig.registrationEnabled) {
+      setAccountError('当前已关闭新账号注册');
+      return;
+    }
+    if (accountMode === 'register' && !/^[A-Za-z0-9_]{3,24}$/.test(username)) {
+      setAccountError('注册用户名需为 3 至 24 位英文字母、数字或下划线，登录后可在账号内设置中文昵称');
+      return;
+    }
     if (accountMode === 'register' && password !== accountConfirmPassword) {
       setAccountError('两次输入的密码不一致');
       return;
@@ -1642,7 +1705,99 @@ export default function App() {
     } finally {
       setAccountBusy(false);
     }
-  }, [accountBusy, accountConfirmPassword, accountMode, accountPassword, accountUsername, applyAccountData, showToast, syncGuestHistory]);
+  }, [accountBusy, accountConfirmPassword, accountMode, accountPassword, accountUsername, applyAccountData, showToast, syncGuestHistory, siteConfig.registrationEnabled]);
+
+  const saveNickname = useCallback(async (event) => {
+    event.preventDefault();
+    if (nicknameBusy) return;
+    const nickname = accountNickname.trim().normalize('NFKC');
+    if (nickname && !/^[A-Za-z0-9_\-\u4e00-\u9fff]{1,24}$/.test(nickname)) {
+      showToast('昵称需为 1 至 24 位中文、英文字母、数字、下划线或短横线');
+      return;
+    }
+    setNicknameBusy(true);
+    try {
+      const data = await api('/api/account/nickname', {
+        method: 'POST',
+        body: JSON.stringify({ nickname }),
+      });
+      accountRef.current = data.account;
+      setAccount(data.account);
+      showToast(nickname ? '昵称已更新' : '已恢复使用用户名');
+    } catch (error) {
+      if (error.status === 401) {
+        accountRef.current = null;
+        setAccount(null);
+        showToast('登录已过期，请重新登录');
+      } else {
+        showToast(error.message || '保存昵称失败');
+      }
+    } finally {
+      setNicknameBusy(false);
+    }
+  }, [accountNickname, nicknameBusy, showToast]);
+
+  const uploadAvatar = useCallback(async (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || avatarBusy) return;
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      showToast('头像仅支持 PNG、JPEG、WebP 或 GIF 图片');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('头像图片不能超过 2MB');
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(file);
+      });
+      const data = await api('/api/account/avatar', {
+        method: 'POST',
+        body: JSON.stringify({ data: dataUrl }),
+      });
+      accountRef.current = data.account;
+      setAccount(data.account);
+      showToast('头像已更新');
+    } catch (error) {
+      if (error.status === 401) {
+        accountRef.current = null;
+        setAccount(null);
+        showToast('登录已过期，请重新登录');
+      } else {
+        showToast(error.message || '头像上传失败');
+      }
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [avatarBusy, showToast]);
+
+  const removeAvatar = useCallback(async () => {
+    if (avatarBusy) return;
+    setAvatarBusy(true);
+    try {
+      const data = await api('/api/account/avatar', { method: 'DELETE' });
+      accountRef.current = data.account;
+      setAccount(data.account);
+      showToast('头像已移除');
+    } catch (error) {
+      if (error.status === 401) {
+        accountRef.current = null;
+        setAccount(null);
+        showToast('登录已过期，请重新登录');
+      } else {
+        showToast(error.message || '移除头像失败');
+      }
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [avatarBusy, showToast]);
 
   const logoutAccount = useCallback(async () => {
     if (accountBusy) return;
@@ -2019,7 +2174,8 @@ export default function App() {
     const key = `${sid}_${vid}_${PLAY_MODE}`;
     if (warmedEpisodes.current.has(key)) return;
     warmedEpisodes.current.add(key);
-    api(`/api/play/${sid}/${vid}?mode=${PLAY_MODE}`, { method: 'POST' }).catch(() => {});
+    const title = series?.title ? `&title=${encodeURIComponent(`${series.title} 第1集`)}` : '';
+    api(`/api/play/${sid}/${vid}?mode=${PLAY_MODE}${title}`, { method: 'POST' }).catch(() => {});
   }, []);
 
   const familySeasons = useCallback(async (reel) => {
@@ -2094,7 +2250,8 @@ export default function App() {
         return;
       }
       const priorityQuery = priority ? '&priority=1' : '';
-      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}`, { method: 'POST' });
+      const titleQuery = `&title=${encodeURIComponent(`${reel.title || '漫潮短剧'} 第${reel.epIndex}集`)}`;
+      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}${titleQuery}`, { method: 'POST' });
       patchReel(key, { play: data.play });
       if (data.play.status !== 'ready' && data.play.status !== 'error') {
         pollPlay(key, reel.sid, vid);
@@ -3059,6 +3216,18 @@ export default function App() {
   const browseGroups = useMemo(() => groupByFamily(browse?.items || []), [browse]);
   const searchGroups = useMemo(() => groupByFamily(searchResults, { collectionsFirst: true }), [searchResults]);
 
+  if (siteConfig.maintenanceMode) {
+    return (
+      <div className="maintenance-screen">
+        <div className="maintenance-card">
+          <div className="desktop-brand maintenance-brand">漫潮<span>短剧</span></div>
+          <h1>系统维护中</h1>
+          <p>我们正在进行维护升级，请稍后再访问。</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`phone${browse || historyOpen ? ' list-open' : ''}${pseudoFullscreen ? ' pseudo-fullscreen' : ''}`} ref={phoneRef}>
       <aside className="desktop-side" aria-label="主导航">
@@ -3088,10 +3257,10 @@ export default function App() {
             className={accountOpen ? 'active' : ''}
             onClick={() => { setAccountError(''); setAccountOpen(true); }}
           >
-            {account ? account.username : '登录账号'}
+            {account ? (account.nickname || account.username) : '登录账号'}
           </button>
         </nav>
-        <p className="desktop-side-tip">漫潮短剧 · 网页版 <a className="desktop-admin-link" href="/admin">管理后台</a></p>
+        <p className="desktop-side-tip">漫潮短剧 · 网页版</p>
       </aside>
       <header className="topbar">
         <div className="topbar-spacer" aria-hidden="true" />
@@ -3121,7 +3290,7 @@ export default function App() {
           <button
             type="button"
             className={`search-entry account-entry${account ? ' signed-in' : ''}`}
-            aria-label={account ? `账号 ${account.username}` : '登录账号'}
+            aria-label={account ? `账号 ${account.nickname || account.username}` : '登录账号'}
             onClick={() => { setAccountError(''); setAccountOpen(true); }}
           >
             <UserIcon />
@@ -3129,6 +3298,13 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {siteConfig.announcement && announcementClosed !== siteConfig.announcement && (
+        <div className="site-announcement" role="status">
+          <span>{siteConfig.announcement}</span>
+          <button type="button" aria-label="关闭公告" onClick={() => setAnnouncementClosed(siteConfig.announcement)}>×</button>
+        </div>
+      )}
 
       {standalonePrompt && (
         <div className="fs-prompt">
@@ -3283,7 +3459,7 @@ export default function App() {
             <div className="history-account-bar">
               {account ? (
                 <>
-                  <span>已登录 {account.username}，观看记录已同步到账号</span>
+                  <span>已登录 {account.nickname || account.username}，观看记录已同步到账号</span>
                   <button type="button" onClick={() => { setAccountError(''); setAccountOpen(true); }}>账号设置</button>
                 </>
               ) : (
@@ -3363,11 +3539,48 @@ export default function App() {
               {account ? (
                 <div className="account-panel">
                   <div className="account-profile">
-                    <div className="account-avatar">{account.username.slice(0, 1)}</div>
+                    {account.avatarUrl ? (
+                      <img className="account-avatar account-avatar-img" src={account.avatarUrl} alt="" />
+                    ) : (
+                      <div className="account-avatar">{(account.nickname || account.username).slice(0, 1)}</div>
+                    )}
                     <div>
-                      <p className="account-name">{account.username}</p>
-                      <p className="account-sub">观看记录与播放进度已保存到账号</p>
+                      <p className="account-name">{account.nickname || account.username}</p>
+                      <p className="account-sub">{account.nickname ? `账号：${account.username}` : '观看记录与播放进度已保存到账号'}</p>
                     </div>
+                  </div>
+                  <div className="account-profile-edit">
+                    <form className="account-form account-profile-form" onSubmit={saveNickname}>
+                      <label>
+                        <span>昵称（支持中文，1-24 位，可留空）</span>
+                        <input
+                          value={accountNickname}
+                          onChange={(event) => setAccountNickname(event.target.value)}
+                          maxLength={24}
+                          placeholder="设置中文昵称"
+                        />
+                      </label>
+                      <button type="submit" className="account-secondary" disabled={nicknameBusy}>
+                        {nicknameBusy ? '保存中…' : '保存昵称'}
+                      </button>
+                    </form>
+                    <div className="account-avatar-actions">
+                      <label className={`account-secondary account-upload-btn${avatarBusy ? ' disabled' : ''}`}>
+                        {avatarBusy ? '上传中…' : account.avatarUrl ? '更换头像' : '上传头像'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          onChange={uploadAvatar}
+                          disabled={avatarBusy}
+                        />
+                      </label>
+                      {account.avatarUrl && (
+                        <button type="button" className="account-danger" disabled={avatarBusy} onClick={removeAvatar}>
+                          移除头像
+                        </button>
+                      )}
+                    </div>
+                    <p className="account-tip">头像存储于 GitHub 图床，支持 PNG/JPEG/WebP/GIF，最大 2MB。</p>
                   </div>
                   <div className="account-actions">
                     <button
@@ -3392,13 +3605,17 @@ export default function App() {
                     >
                       登录
                     </button>
-                    <button
-                      type="button"
-                      className={accountMode === 'register' ? 'active' : ''}
-                      onClick={() => { setAccountMode('register'); setAccountError(''); }}
-                    >
-                      注册
-                    </button>
+                    {siteConfig.registrationEnabled ? (
+                      <button
+                        type="button"
+                        className={accountMode === 'register' ? 'active' : ''}
+                        onClick={() => { setAccountMode('register'); setAccountError(''); }}
+                      >
+                        注册
+                      </button>
+                    ) : (
+                      <span className="account-tab-disabled">注册已关闭</span>
+                    )}
                   </div>
                   <form className="account-form" onSubmit={submitAccount}>
                     <label>
@@ -3408,7 +3625,7 @@ export default function App() {
                         onChange={(event) => setAccountUsername(event.target.value)}
                         autoComplete="username"
                         maxLength={24}
-                        placeholder="3-24 位中文、字母、数字或下划线"
+                        placeholder={accountMode === 'register' ? '3-24 位英文字母、数字或下划线' : '输入账号用户名'}
                       />
                     </label>
                     <label>
@@ -3440,7 +3657,7 @@ export default function App() {
                       {accountBusy ? '处理中…' : accountMode === 'register' ? '注册并登录' : '登录'}
                     </button>
                   </form>
-                  <p className="account-tip">登录后观看记录会保存到服务器，换设备登录同一账号也能继续观看。</p>
+                  <p className="account-tip">注册用户名仅支持英文、数字或下划线，登录后可在账号内设置中文昵称和头像；观看记录会保存到服务器并跨设备同步。</p>
                 </>
               )}
               <div className="hongguo-section">
@@ -3545,7 +3762,6 @@ export default function App() {
                   </div>
                 )}
               </div>
-              <a className="account-admin-link" href="/admin">进入管理后台</a>
             </div>
           </div>
         </div>

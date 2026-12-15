@@ -442,13 +442,57 @@ function checkedWebResponse(response) {
   return payload;
 }
 
-function secureSessionStore({ filePath, safeStorage }) {
+function secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage }) {
   const encryptionAvailable = () => {
     try {
       return safeStorage?.isEncryptionAvailable?.() === true
         && safeStorage?.getSelectedStorageBackend?.() !== 'basic_text';
     } catch { return false; }
   };
+  if (dbPath) {
+    const { openSqliteDatabase } = require('./sqlite-store');
+    const database = openSqliteDatabase(dbPath);
+    const selectStatement = database.prepare('SELECT data FROM hongguo_account_session WHERE id = 1');
+    const upsertStatement = database.prepare(`
+      INSERT INTO hongguo_account_session (id, data, updated_at) VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+    `);
+    const deleteStatement = database.prepare('DELETE FROM hongguo_account_session WHERE id = 1');
+    const decryptSession = (buffer) => {
+      if (!encryptionAvailable()) throw new Error('系统安全存储不可用，无法读取上次登录');
+      const value = JSON.parse(safeStorage.decryptString(buffer));
+      if (!value || typeof value.cookie !== 'string' || !value.cookie.trim()) throw new Error('登录态文件无效，请重新扫码');
+      return value;
+    };
+    const saveToDatabase = (credentials) => {
+      if (!encryptionAvailable()) throw new Error('系统安全存储不可用，本次登录只保留到应用退出');
+      const encrypted = safeStorage.encryptString(JSON.stringify(credentials));
+      upsertStatement.run(encrypted, Date.now());
+    };
+    const removeLegacyFile = () => {
+      if (!legacyFilePath) return;
+      try { fs.unlinkSync(legacyFilePath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    };
+    return {
+      save(credentials) {
+        saveToDatabase(credentials);
+      },
+      load() {
+        const row = selectStatement.get();
+        if (!row) {
+          if (!legacyFilePath || !fs.existsSync(legacyFilePath)) return null;
+          const value = decryptSession(fs.readFileSync(legacyFilePath));
+          saveToDatabase(value);
+          return value;
+        }
+        return decryptSession(Buffer.from(row.data));
+      },
+      clear() {
+        deleteStatement.run();
+        removeLegacyFile();
+      },
+    };
+  }
   return {
     save(credentials) {
       if (!encryptionAvailable()) throw new Error('系统安全存储不可用，本次登录只保留到应用退出');
@@ -481,10 +525,10 @@ function secureSessionStore({ filePath, safeStorage }) {
 }
 
 function createAccountService({
-  filePath, safeStorage, webRequest = defaultWebRequest, identityRequest = getPlaybackDevice,
+  filePath, dbPath, legacyFilePath, safeStorage, webRequest = defaultWebRequest, identityRequest = getPlaybackDevice,
   accountRequest = requestJson, now = Date.now, onAccountExpired = () => {}, onProgress = () => {},
 }) {
-  const sessionStore = secureSessionStore({ filePath, safeStorage });
+  const sessionStore = secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage });
   let credentials = null;
   let profile = null;
   let history = [];

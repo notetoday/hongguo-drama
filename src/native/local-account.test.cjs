@@ -12,27 +12,27 @@ const {
 
 function tempStore(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-local-account-'));
-  const filePath = path.join(dir, 'accounts.json');
-  const store = createLocalAccountStore({ filePath, ...options });
-  return { dir, filePath, store };
+  const dbPath = path.join(dir, 'app.db');
+  const store = createLocalAccountStore({ dbPath, ...options });
+  return { dir, dbPath, store };
 }
 
 test('local account registers, logs in, restores session and logs out', () => {
   let clock = 1700000000000;
-  const { filePath, store } = tempStore({ now: () => clock });
-  const registered = store.register({ username: '测试用户', password: 'secret123' });
-  assert.equal(registered.account.username, '测试用户');
+  const { dbPath, store } = tempStore({ now: () => clock });
+  const registered = store.register({ username: 'tester_01', password: 'secret123' });
+  assert.equal(registered.account.username, 'tester_01');
   assert.ok(registered.token.length > 20);
   assert.deepEqual(store.authenticate(registered.token), registered.account);
-  const text = fs.readFileSync(filePath, 'utf8');
+  const text = fs.readFileSync(dbPath, 'utf8');
   assert.equal(text.includes(registered.token), false);
 
-  const loggedIn = store.login({ username: '测试用户', password: 'secret123' });
+  const loggedIn = store.login({ username: 'tester_01', password: 'secret123' });
   assert.deepEqual(store.authenticate(loggedIn.token), registered.account);
   assert.equal(store.logout(loggedIn.token), true);
   assert.equal(store.authenticate(loggedIn.token), null);
 
-  const reloaded = createLocalAccountStore({ filePath, now: () => clock });
+  const reloaded = createLocalAccountStore({ dbPath, now: () => clock });
   assert.deepEqual(reloaded.authenticate(registered.token), registered.account);
 
   clock += SESSION_TTL_MS + 1;
@@ -47,6 +47,54 @@ test('local account validates input and rejects duplicate or wrong credentials',
   assert.throws(() => store.register({ username: 'alice_01', password: 'secret456' }), { code: 'USERNAME_TAKEN' });
   assert.throws(() => store.login({ username: 'alice_01', password: 'wrong-pass' }), { code: 'INVALID_CREDENTIALS' });
   assert.throws(() => store.login({ username: 'missing', password: 'secret123' }), { code: 'INVALID_CREDENTIALS' });
+});
+
+test('local account rejects admin-related usernames and variants', () => {
+  const { store } = tempStore();
+  for (const username of ['admin', 'Admin_01', 'a_d_m_i_n', 'superadmin', 'root_user', 'official01']) {
+    assert.throws(
+      () => store.register({ username, password: 'secret123' }),
+      { code: 'USERNAME_RESERVED' },
+      username,
+    );
+  }
+  assert.ok(store.register({ username: 'drama_fan', password: 'secret123' }).token);
+});
+
+test('local account rejects Chinese registration usernames but supports Chinese nicknames and avatars', () => {
+  const { store, dbPath } = tempStore();
+  assert.throws(
+    () => store.register({ username: '追剧小明', password: 'secret123' }),
+    { code: 'USERNAME_INVALID' },
+  );
+  const { account, token } = store.register({ username: 'drama_fan', password: 'secret123' });
+  assert.equal(account.nickname, '');
+  assert.equal(account.avatarUrl, '');
+  const nicknamed = store.setNickname(account.id, '追剧小明');
+  assert.equal(nicknamed.nickname, '追剧小明');
+  assert.throws(() => store.setNickname(account.id, 'bad nickname!'), { code: 'NICKNAME_INVALID' });
+  const avatarUrl = 'https://raw.githubusercontent.com/owner/images/main/avatars/acct/hash.png';
+  const withAvatar = store.setAvatar(account.id, avatarUrl);
+  assert.equal(withAvatar.avatarUrl, avatarUrl);
+  assert.throws(() => store.setAvatar(account.id, 'javascript:alert(1)'), { code: 'AVATAR_INVALID' });
+  const reloaded = createLocalAccountStore({ dbPath });
+  const restored = reloaded.authenticate(token);
+  assert.equal(restored.nickname, '追剧小明');
+  assert.equal(restored.avatarUrl, avatarUrl);
+  assert.equal(store.setAvatar(account.id, '').avatarUrl, '');
+  assert.equal(store.setNickname(account.id, '').nickname, '');
+});
+
+test('local account reserves custom admin username and separators', () => {
+  const { store } = tempStore({ getAdminUsername: () => 'Boss_01' });
+  for (const username of ['boss01', 'Boss__01', 'the_boss01_fan']) {
+    assert.throws(
+      () => store.register({ username, password: 'secret123' }),
+      { code: 'USERNAME_RESERVED' },
+      username,
+    );
+  }
+  assert.ok(store.register({ username: 'boss02', password: 'secret123' }).token);
 });
 
 test('local account syncs history and progress by latest timestamp', () => {
@@ -96,7 +144,7 @@ test('local account syncs history and progress by latest timestamp', () => {
 
 test('local account admin lists accounts, revokes sessions and deletes accounts', () => {
   const { store } = tempStore();
-  const first = store.register({ username: 'admin_alice', password: 'secret123' });
+  const first = store.register({ username: 'alice_user', password: 'secret123' });
   const second = store.register({ username: 'viewer_bob', password: 'secret456' });
 
   const all = store.listAccounts({ pageSize: 20 });
@@ -107,7 +155,7 @@ test('local account admin lists accounts, revokes sessions and deletes accounts'
 
   const filtered = store.listAccounts({ query: 'alice' });
   assert.equal(filtered.total, 1);
-  assert.equal(filtered.accounts[0].username, 'admin_alice');
+  assert.equal(filtered.accounts[0].username, 'alice_user');
 
   const revoked = store.revokeSessions(first.account.id);
   assert.equal(revoked.removed, 1);
@@ -121,6 +169,108 @@ test('local account admin lists accounts, revokes sessions and deletes accounts'
   assert.equal(store.authenticate(second.token), null);
   assert.throws(() => store.deleteAccount(second.account.id), { code: 'ACCOUNT_NOT_FOUND' });
   assert.equal(store.countAccounts(), 1);
+});
+
+test('local account ban blocks login and revokes sessions until unbanned', () => {
+  const { store } = tempStore();
+  const created = store.register({ username: 'ban_user', password: 'secret123' });
+  const second = store.login({ username: 'ban_user', password: 'secret123' });
+
+  const banned = store.setBanned(created.account.id, true);
+  assert.equal(banned.banned, true);
+  assert.equal(banned.removedSessions, 2);
+  assert.equal(store.authenticate(created.token), null);
+  assert.equal(store.authenticate(second.token), null);
+  assert.equal(store.countBannedAccounts(), 1);
+  assert.throws(
+    () => store.login({ username: 'ban_user', password: 'secret123' }),
+    { code: 'ACCOUNT_BANNED', status: 403 },
+  );
+
+  const listed = store.listAccounts({ query: 'ban_user' });
+  assert.equal(listed.accounts[0].banned, true);
+  assert.ok(listed.accounts[0].bannedAt > 0);
+  assert.equal(listed.accounts[0].sessions, 0);
+
+  const unbanned = store.setBanned(created.account.id, false);
+  assert.equal(unbanned.banned, false);
+  assert.equal(unbanned.removedSessions, 0);
+  assert.equal(store.countBannedAccounts(), 0);
+  const relogin = store.login({ username: 'ban_user', password: 'secret123' });
+  assert.ok(store.authenticate(relogin.token));
+});
+
+test('local account temporary ban records reason and expires automatically', () => {
+  let clock = 1700000000000;
+  const { store } = tempStore({ now: () => clock });
+  const created = store.register({ username: 'temp_ban_user', password: 'secret123' });
+  const banned = store.setBanned(created.account.id, true, {
+    reason: '  刷屏\n广告  ',
+    expiresAt: clock + 60 * 1000,
+  });
+  assert.equal(banned.banned, true);
+  assert.equal(banned.banReason, '刷屏 广告');
+  assert.equal(banned.banExpiresAt, clock + 60 * 1000);
+  assert.equal(store.countBannedAccounts(), 1);
+  const listed = store.listAccounts({ status: 'banned' });
+  assert.equal(listed.total, 1);
+  assert.equal(listed.accounts[0].banReason, '刷屏 广告');
+  assert.equal(listed.accounts[0].banExpiresAt, clock + 60 * 1000);
+  assert.equal(store.listAccounts({ status: 'active' }).total, 0);
+  assert.throws(
+    () => store.login({ username: 'temp_ban_user', password: 'secret123' }),
+    { code: 'ACCOUNT_BANNED', status: 403 },
+  );
+
+  clock += 60 * 1001;
+  assert.equal(store.countBannedAccounts(), 0);
+  assert.equal(store.listAccounts({ status: 'banned' }).total, 0);
+  const relogin = store.login({ username: 'temp_ban_user', password: 'secret123' });
+  assert.ok(store.authenticate(relogin.token));
+  const after = store.listAccounts({ query: 'temp_ban_user' });
+  assert.equal(after.accounts[0].banned, false);
+  assert.equal(after.accounts[0].banReason, '');
+  assert.equal(after.accounts[0].banExpiresAt, 0);
+});
+
+test('local account admin detail, password reset, filtering, sorting and export', () => {
+  let clock = 1700000000000;
+  const { store } = tempStore({ now: () => clock });
+  const alpha = store.register({ username: 'alpha_user', password: 'secret123' });
+  clock += 1000;
+  const beta = store.register({ username: 'beta_user', password: 'secret456' });
+  clock += 1000;
+  store.syncHistory(alpha.account.id, {
+    history: [{ sid: '1001', epIndex: 2, title: '测试剧', updatedAt: clock }],
+    progress: { '1001:2': { time: 30, duration: 100, updatedAt: clock } },
+  });
+  store.setBanned(beta.account.id, true, { reason: '违规' });
+
+  const detail = store.accountDetail(alpha.account.id);
+  assert.equal(detail.account.username, 'alpha_user');
+  assert.equal(detail.history.length, 1);
+  assert.equal(detail.progress['1001:2'].time, 30);
+  assert.equal(detail.sessions.length, 1);
+  assert.ok(detail.sessions[0].expiresAt > detail.sessions[0].createdAt);
+
+  const sorted = store.listAccounts({ sort: 'username', order: 'asc' });
+  assert.deepEqual(sorted.accounts.map(account => account.username), ['alpha_user', 'beta_user']);
+  assert.equal(sorted.allTotal, 2);
+  assert.equal(sorted.bannedTotal, 1);
+  assert.equal(store.listAccounts({ status: 'active' }).total, 1);
+  const exported = store.exportAccounts({ status: 'banned' });
+  assert.equal(exported.length, 1);
+  assert.equal(exported[0].username, 'beta_user');
+  assert.equal(exported[0].banReason, '违规');
+
+  const reset = store.resetPassword(alpha.account.id, 'newpass123');
+  assert.equal(reset.removedSessions, 1);
+  assert.equal(store.authenticate(alpha.token), null);
+  assert.throws(
+    () => store.login({ username: 'alpha_user', password: 'secret123' }),
+    { code: 'INVALID_CREDENTIALS' },
+  );
+  assert.ok(store.login({ username: 'alpha_user', password: 'newpass123' }).token);
 });
 
 test('history sanitizer bounds fields and merge keeps newest per series', () => {
@@ -145,4 +295,31 @@ test('history sanitizer bounds fields and merge keeps newest per series', () => 
   );
   assert.deepEqual(merged.map(item => item.sid), ['1', '2']);
   assert.equal(merged[0].epIndex, 2);
+});
+
+test('local account store imports legacy accounts JSON into SQLite', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-local-account-migrate-'));
+  const legacyFilePath = path.join(dir, 'accounts.json');
+  const dbPath = path.join(dir, 'app.db');
+  const legacy = {
+    version: 1,
+    accounts: [
+      {
+        id: 'legacy-id',
+        username: 'legacy_user',
+        usernameKey: 'legacy_user',
+        salt: '00',
+        hash: '00',
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000,
+        history: [],
+        progress: {},
+      },
+    ],
+    sessions: {},
+  };
+  fs.writeFileSync(legacyFilePath, JSON.stringify(legacy));
+  const migrated = createLocalAccountStore({ dbPath, legacyFilePath, now: () => 1700000000000 });
+  assert.equal(migrated.countAccounts(), 1);
+  assert.equal(migrated.listAccounts().accounts[0].username, 'legacy_user');
 });

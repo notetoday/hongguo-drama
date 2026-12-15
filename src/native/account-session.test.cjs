@@ -311,6 +311,26 @@ test('encrypted session store never writes the raw cookie', () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('encrypted session store persists in SQLite and migrates legacy file once', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-account-sqlite-'));
+  const dbPath = path.join(root, 'app.db');
+  const legacyFile = path.join(root, 'account-session.bin');
+  const encryption = fakeEncryption();
+  const session = { cookie: 'sessionid=private-fixture', deviceId: '1', installId: '2' };
+  try {
+    secureSessionStore({ filePath: legacyFile, safeStorage: encryption }).save(session);
+    const store = secureSessionStore({ dbPath, legacyFilePath: legacyFile, safeStorage: encryption });
+    assert.deepEqual(store.load(), session);
+    assert.equal(fs.existsSync(legacyFile), true);
+    assert.equal(fs.readFileSync(dbPath, 'utf8').includes('private-fixture'), false);
+
+    const reloaded = secureSessionStore({ dbPath, legacyFilePath: legacyFile, safeStorage: encryption });
+    assert.deepEqual(reloaded.load(), session);
+    reloaded.clear();
+    assert.equal(secureSessionStore({ dbPath, legacyFilePath: legacyFile, safeStorage: encryption }).load(), null);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('session store refuses basic_text backend, stays compatible without the API', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-account-backend-'));
   const file = path.join(root, 'account-session.bin');

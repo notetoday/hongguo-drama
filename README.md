@@ -13,7 +13,7 @@
 
 ## 环境要求
 
-- Node.js 20 或更高版本
+- Node.js 22.5 或更高版本（使用内置 `node:sqlite`）
 - 可选：系统 `ffmpeg` / `ffprobe`，用于非标准 MP4 直链的缓存与转码
 
 ## 安装与运行
@@ -40,13 +40,43 @@ PORT=8080 HOST=0.0.0.0 npm run web
 
 ## 管理员后台
 
-访问 `http://localhost:5173/admin`。首次启动会自动生成管理员密码并写入 `web/.data/admin-password`（权限 600），也可以显式指定：
+访问 `http://localhost:5173/admin`。首次部署时可直接在管理后台页面设置管理员账号名（3 至 24 位中文、字母、数字或下划线）和密码（8 至 128 位），分别保存到 `web/.data/admin-username` 与 `web/.data/admin-password`（权限 600）并自动登录。也可以启动前显式指定环境变量跳过初始化（管理员账号名默认 `admin`）：
 
 ```bash
-ADMIN_PASSWORD='至少8位密码' npm run web
+ADMIN_USERNAME='admin' ADMIN_PASSWORD='至少8位密码' npm run web
 ```
 
-管理员后台支持查看服务器与任务状态、管理本地账号、清理缓存、取消转码任务，以及管理服务器共享的红果账号。管理员登录态默认有效 12 小时，可通过 `ADMIN_SESSION_TTL_MS` 调整。
+普通用户注册用户名仅支持 3 至 24 位英文字母、数字或下划线，不支持中文，并禁止使用管理员账号名及管理员相关保留词（如 admin、administrator、root、system、official、support、管理员、官方、客服、系统、站长、版主、后台、超管等）及其忽略大小写、空格和符号的变体。登录后可在账号面板设置 1 至 24 位中文昵称（可留空恢复用户名）并上传头像。
+
+管理员后台包含以下功能：
+
+- 概览：在线人数、账号与封禁统计、缓存与任务状态、服务器内存/负载、告警提示
+- 账号：搜索、状态筛选、排序、分页、批量封禁/解封/踢下线/删除、CSV 导出、账号详情、重置密码、临时或永久封禁（带原因与到期时间）
+- 缓存：搜索、模式筛选、排序、分页、命中与最近访问统计、批量删除、按模式/过期时间/全部清理
+- 任务：状态筛选、搜索、分页、取消失败/排队任务、重试失败任务、清理已结束记录、错误码与日志
+- 红果账号：共享账号状态、扫码登录/重新扫码、进度同步开关、最近同步结果
+- 审计日志：记录管理员登录、改密、账号操作、缓存/任务/红果操作、系统设置变更并支持搜索筛选
+- 监控：在线人数、CPU、内存、磁盘、缓存趋势图与接口错误、任务计数、告警
+- 系统设置：运行时调整缓存上限、最大并发任务、在线状态有效期、前台公告、注册开关与维护模式；支持在线修改管理员密码与退出全部后台会话
+
+管理员登录态默认有效 12 小时，可通过 `ADMIN_SESSION_TTL_MS` 调整；在线人数按前台心跳统计，离线超时可通过 `WEB_PRESENCE_TTL_MS` 调整。缓存上限、并发任务数、在线有效期、公告、注册开关与维护模式可在后台“系统设置”中修改，`WEB_CACHE_MAX_BYTES`、`WEB_MAX_JOBS`、`WEB_PRESENCE_TTL_MS` 仅作为首次默认值。
+
+账号、登录会话、系统设置、审计日志、运行指标与红果加密登录态统一持久化到 SQLite 数据库 `web/.data/hongguo.db`（可用 `WEB_DB_PATH` 覆盖，WAL 模式）。首次启动会自动导入旧的 `accounts.json`、`settings.json`、`admin-audit.json`、`admin-metrics.json` 与 `account-session.bin`，旧文件保留作备份；管理员账号文件 `web/.data/admin-username`、管理员密码文件 `web/.data/admin-password` 与红果会话加密密钥 `web/.data/account-session.key` 仍单独保存。
+
+## GitHub 头像图床
+
+头像上传使用 GitHub 仓库作为图床存储，服务端通过 GitHub Contents API 写入独立文件，支持 PNG、JPEG、WebP、GIF，单张最大 2MB。启动前配置：
+
+```bash
+GITHUB_AVATAR_TOKEN='具有仓库 contents 写入权限的 GitHub Token'
+GITHUB_AVATAR_REPO='owner/repo'
+GITHUB_AVATAR_BRANCH='main'
+GITHUB_AVATAR_PATH='avatars'
+GITHUB_AVATAR_CDN='https://cdn.example.com/images'
+npm run web
+```
+
+`GITHUB_AVATAR_TOKEN` 与 `GITHUB_AVATAR_REPO` 为必填项，Token 也兼容 `GITHUB_TOKEN`；`GITHUB_AVATAR_BRANCH` 默认 `main`，`GITHUB_AVATAR_PATH` 默认 `avatars`，`GITHUB_AVATAR_CDN` 可选（用于替换默认的 `https://raw.githubusercontent.com/...` 访问前缀）。默认直链要求仓库为公开仓库；若使用私有仓库，请配置可访问的 CDN 前缀。未配置时头像上传接口返回 `AVATAR_STORAGE_NOT_CONFIGURED`，不影响注册、登录与昵称功能。
 
 如果服务暴露到公网，请务必使用强密码，并在反向代理层增加额外的访问控制。
 

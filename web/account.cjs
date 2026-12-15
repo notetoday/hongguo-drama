@@ -7,6 +7,7 @@ const { createAccountService, safeMessage } = require('../src/native/account-ses
 const hongguo = require('../src/native/hongguo');
 
 const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
+const DB_FILE = process.env.WEB_DB_PATH || path.join(DATA_DIR, 'hongguo.db');
 const SESSION_FILE = path.join(DATA_DIR, 'account-session.bin');
 const KEY_FILE = path.join(DATA_DIR, 'account-session.key');
 
@@ -68,7 +69,8 @@ async function webRequest(url, options = {}) {
 let latestProgress = null;
 
 const service = createAccountService({
-  filePath: SESSION_FILE,
+  dbPath: DB_FILE,
+  legacyFilePath: SESSION_FILE,
   safeStorage,
   webRequest,
   onProgress: (progress) => { latestProgress = progress; },

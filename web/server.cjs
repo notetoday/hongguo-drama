@@ -17,59 +17,120 @@ const { fetchPublicDetails } = require('../src/native/public-details');
 const { seasonTitle } = require('../src/native/watch-history');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('../src/native/web-media-guard');
 const { SESSION_COOKIE, SESSION_TTL_MS, createLocalAccountStore } = require('../src/native/local-account');
+const { createSiteSettingsStore } = require('../src/native/site-settings');
+const { createAdminAuditStore } = require('../src/native/admin-audit');
+const { createAdminMetricsStore } = require('../src/native/admin-metrics');
+const { openSqliteDatabase } = require('../src/native/sqlite-store');
+const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
 const hongguoAccount = require('./account.cjs');
 const APP_VERSION = require('../package.json').version;
+const STARTED_AT = Date.now();
 
 const PORT = Number(process.env.PORT || 5173);
 const HOST = process.env.HOST || '0.0.0.0';
 const DIST = path.join(__dirname, 'dist');
 const CACHE = process.env.WEB_CACHE_DIR || path.join(__dirname, '.cache');
 const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
-const accountStore = createLocalAccountStore({ filePath: path.join(DATA_DIR, 'accounts.json') });
+const DATABASE_FILE = process.env.WEB_DB_PATH || path.join(DATA_DIR, 'hongguo.db');
+const db = openSqliteDatabase(DATABASE_FILE);
 const ADMIN_COOKIE = 'mc_admin';
 const ADMIN_SESSION_TTL_MS = Math.max(60 * 1000, Number(process.env.ADMIN_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
 const ADMIN_PASSWORD_FILE = process.env.ADMIN_PASSWORD_FILE || path.join(DATA_DIR, 'admin-password');
+const ADMIN_USERNAME_FILE = process.env.ADMIN_USERNAME_FILE || path.join(DATA_DIR, 'admin-username');
+const ADMIN_USERNAME_PATTERN = /^[A-Za-z0-9_\u4e00-\u9fff]{3,24}$/;
+
+function normalizeAdminUsername(value) {
+  return String(value ?? '').trim().normalize('NFKC');
+}
+
+function validateAdminUsername(username) {
+  if (!ADMIN_USERNAME_PATTERN.test(username)) {
+    throw fail('管理员账号名需为 3 至 24 位中文、字母、数字或下划线', 400, 'ADMIN_USERNAME_INVALID');
+  }
+}
 
 function loadAdminPassword() {
-  const configured = String(process.env.ADMIN_PASSWORD || '');
-  if (configured) {
-    if (configured.length >= 8) return configured;
-    console.warn('[admin] ADMIN_PASSWORD 少于 8 位，管理员后台未启用');
-    return '';
-  }
   try {
     const saved = fs.readFileSync(ADMIN_PASSWORD_FILE, 'utf8').trim();
     if (saved.length >= 8) return saved;
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn(`[admin] 管理员密码读取失败：${safeMessage(error)}`);
   }
-  const generated = crypto.randomBytes(18).toString('base64url');
-  try {
-    fs.mkdirSync(path.dirname(ADMIN_PASSWORD_FILE), { recursive: true });
-    fs.writeFileSync(ADMIN_PASSWORD_FILE, `${generated}\n`, { mode: 0o600 });
-    fs.chmodSync(ADMIN_PASSWORD_FILE, 0o600);
-    console.log(`[admin] 已生成管理员密码文件：${ADMIN_PASSWORD_FILE}`);
-  } catch (error) {
-    console.warn(`[admin] 管理员密码文件写入失败：${safeMessage(error)}`);
-    return '';
-  }
-  return generated;
+  const configured = String(process.env.ADMIN_PASSWORD || '');
+  if (configured.length >= 8) return configured;
+  if (configured) console.warn('[admin] ADMIN_PASSWORD 少于 8 位，请通过 /admin 完成首次初始化或修正环境变量');
+  else console.log('[admin] 尚未设置管理员密码，请访问 /admin 完成首次初始化');
+  return '';
 }
 
-const ADMIN_PASSWORD = loadAdminPassword();
+function loadAdminUsername() {
+  try {
+    const saved = normalizeAdminUsername(fs.readFileSync(ADMIN_USERNAME_FILE, 'utf8'));
+    if (ADMIN_USERNAME_PATTERN.test(saved)) return saved;
+    if (saved) console.warn('[admin] 管理员账号名文件格式无效，已使用默认账号 admin');
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn(`[admin] 管理员账号名读取失败：${safeMessage(error)}`);
+  }
+  const configured = normalizeAdminUsername(process.env.ADMIN_USERNAME || '');
+  if (ADMIN_USERNAME_PATTERN.test(configured)) return configured;
+  if (configured) console.warn('[admin] ADMIN_USERNAME 格式无效，已使用默认账号 admin');
+  return 'admin';
+}
+
+function saveAdminPassword(next) {
+  fs.mkdirSync(path.dirname(ADMIN_PASSWORD_FILE), { recursive: true });
+  fs.writeFileSync(ADMIN_PASSWORD_FILE, `${next}\n`, { mode: 0o600 });
+  try { fs.chmodSync(ADMIN_PASSWORD_FILE, 0o600); } catch {}
+}
+
+function saveAdminUsername(next) {
+  fs.mkdirSync(path.dirname(ADMIN_USERNAME_FILE), { recursive: true });
+  fs.writeFileSync(ADMIN_USERNAME_FILE, `${next}\n`, { mode: 0o600 });
+  try { fs.chmodSync(ADMIN_USERNAME_FILE, 0o600); } catch {}
+}
+
+let adminPassword = loadAdminPassword();
+let adminUsername = loadAdminUsername();
+const accountStore = createLocalAccountStore({
+  db,
+  legacyFilePath: path.join(DATA_DIR, 'accounts.json'),
+  getAdminUsername: () => adminUsername,
+});
+const settingsStore = createSiteSettingsStore({
+  db,
+  legacyFilePath: path.join(DATA_DIR, 'settings.json'),
+  defaults: {
+    cacheMaxBytes: Number(process.env.WEB_CACHE_MAX_BYTES || 20 * 1024 * 1024 * 1024),
+    maxJobs: Number(process.env.WEB_MAX_JOBS || 2),
+    presenceTtlMs: Number(process.env.WEB_PRESENCE_TTL_MS || 90 * 1000),
+    registrationEnabled: true,
+    maintenanceMode: false,
+    announcement: '',
+  },
+});
+const auditStore = createAdminAuditStore({
+  db,
+  legacyFilePath: path.join(DATA_DIR, 'admin-audit.json'),
+});
+const metricsStore = createAdminMetricsStore({
+  db,
+  legacyFilePath: path.join(DATA_DIR, 'admin-metrics.json'),
+});
+let hongguoLastSync = null;
+const cacheTitleLookups = new Map();
+const settings = () => settingsStore.get();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
-const MAX_JOBS = 2;
 const SOURCE_TIMEOUT_MS = 15000;
 const DOWNLOAD_TIMEOUT_MS = 120000;
 const DOWNLOAD_RETRIES = 3;
 const DOWNLOAD_RETRY_DELAY_MS = 1000;
 const TRANSCODE_VERSION = 'hq1080u20';
 const DIRECT_VERSION = 'direct';
-const MAX_CACHE_BYTES = Number(process.env.WEB_CACHE_MAX_BYTES || 20 * 1024 * 1024 * 1024);
 const CACHE_SWEEP_MS = Number(process.env.WEB_CACHE_SWEEP_MS || 10 * 60 * 1000);
 const JOB_TTL_MS = Number(process.env.WEB_JOB_TTL_MS || 60 * 60 * 1000);
+const MAX_PRESENCE_CLIENTS = 5000;
 const IMAGE_HOSTS = [
   'byteimg.com',
   'douyinpic.com',
@@ -88,6 +149,8 @@ const jobs = new Map();
 const queue = [];
 const activeStreams = new Map();
 const adminSessions = new Map();
+let adminSetupBusy = false;
+const onlineClients = new Map();
 let running = 0;
 let sweeping = false;
 
@@ -115,6 +178,14 @@ function requestClientId(request) {
 }
 
 const MAX_JSON_BYTES = 64 * 1024;
+const MAX_AVATAR_JSON_BYTES = 3 * 1024 * 1024;
+const avatarStorage = createGitHubAvatarStorage({
+  token: process.env.GITHUB_AVATAR_TOKEN || process.env.GITHUB_TOKEN || '',
+  repo: process.env.GITHUB_AVATAR_REPO || '',
+  branch: process.env.GITHUB_AVATAR_BRANCH || 'main',
+  rootPath: process.env.GITHUB_AVATAR_PATH || 'avatars',
+  cdn: process.env.GITHUB_AVATAR_CDN || '',
+});
 const authFailures = new Map();
 
 function parseCookies(header) {
@@ -154,7 +225,7 @@ function requireAccount(request) {
 }
 
 function adminConfigured() {
-  return ADMIN_PASSWORD.length >= 8;
+  return adminPassword.length >= 8;
 }
 
 function adminCookie(request, token, maxAge) {
@@ -185,11 +256,23 @@ function pruneAdminSessions() {
   }
 }
 
+function adminUsernameKey(value) {
+  return normalizeAdminUsername(value).toLowerCase();
+}
+
 function adminPasswordMatches(value) {
   if (!adminConfigured()) return false;
-  const expected = crypto.createHash('sha256').update(ADMIN_PASSWORD).digest();
+  const expected = crypto.createHash('sha256').update(adminPassword).digest();
   const actual = crypto.createHash('sha256').update(String(value || '')).digest();
   return crypto.timingSafeEqual(expected, actual);
+}
+
+function adminCredentialsMatch(username, password) {
+  const expectedUsername = crypto.createHash('sha256').update(adminUsernameKey(adminUsername)).digest();
+  const actualUsername = crypto.createHash('sha256').update(adminUsernameKey(username)).digest();
+  const usernameMatches = crypto.timingSafeEqual(expectedUsername, actualUsername);
+  const passwordMatches = adminPasswordMatches(password);
+  return usernameMatches && passwordMatches;
 }
 
 function isAdminRequest(request) {
@@ -208,12 +291,202 @@ function requireAdmin(request) {
   if (!isAdminRequest(request)) throw fail('请先登录管理员后台', 401, 'ADMIN_UNAUTHORIZED');
 }
 
+function clientIp(request) {
+  const forwarded = String(request.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return (forwarded || request.socket?.remoteAddress || '').replace(/^::ffff:/, '').slice(0, 80);
+}
+
+function recordAudit(request, action, { target = '', result = 'success', detail = '' } = {}) {
+  const ip = clientIp(request);
+  try {
+    auditStore.append({
+      action,
+      target,
+      result,
+      detail: ip ? `${detail || ''}${detail ? ' · ' : ''}ip=${ip}` : detail,
+    });
+  } catch (error) {
+    console.warn(`[audit] 写入审计日志失败：${safeMessage(error)}`);
+  }
+}
+
+async function readOptionalJson(request) {
+  const type = String(request.headers['content-type'] || '');
+  if (!/^application\/json\b/i.test(type)) return {};
+  return readJsonBody(request);
+}
+
+function prunePresence() {
+  const current = Date.now();
+  for (const [clientId, entry] of onlineClients) {
+    if (!entry || !Number.isFinite(entry.lastSeen) || current - entry.lastSeen > settings().presenceTtlMs) {
+      onlineClients.delete(clientId);
+    }
+  }
+}
+
+function touchPresence(clientId, accountId) {
+  if (!clientId) return;
+  prunePresence();
+  onlineClients.delete(clientId);
+  onlineClients.set(clientId, {
+    lastSeen: Date.now(),
+    accountId: accountId || null,
+  });
+  while (onlineClients.size > MAX_PRESENCE_CLIENTS) {
+    const oldest = onlineClients.keys().next().value;
+    if (!oldest) break;
+    onlineClients.delete(oldest);
+  }
+}
+
+function presenceStats() {
+  prunePresence();
+  let signedIn = 0;
+  for (const entry of onlineClients.values()) {
+    if (entry?.accountId) signedIn += 1;
+  }
+  const total = onlineClients.size;
+  return {
+    total,
+    signedIn,
+    guests: Math.max(0, total - signedIn),
+  };
+}
+
+function clearPresenceAccount(accountId) {
+  if (!accountId) return;
+  for (const entry of onlineClients.values()) {
+    if (entry?.accountId === accountId) entry.accountId = null;
+  }
+}
+
+let lastCpuUsage = process.cpuUsage();
+let lastCpuAt = Date.now();
+
+function systemSample() {
+  const current = Date.now();
+  const usage = process.cpuUsage();
+  const elapsedMs = Math.max(1, current - lastCpuAt);
+  const usedMicros = (usage.user - lastCpuUsage.user) + (usage.system - lastCpuUsage.system);
+  const cpuPercent = Math.min(100, Math.max(0, usedMicros / 1000 / elapsedMs * 100));
+  lastCpuUsage = usage;
+  lastCpuAt = current;
+  let diskFree = 0;
+  let diskTotal = 0;
+  try {
+    const stat = fs.statfsSync(CACHE);
+    diskFree = Number(stat.bavail) * Number(stat.bsize);
+    diskTotal = Number(stat.blocks) * Number(stat.bsize);
+  } catch {}
+  const online = presenceStats();
+  return {
+    ...online,
+    memoryRss: process.memoryUsage().rss,
+    cpuPercent: Math.round(cpuPercent * 10) / 10,
+    diskFree,
+    diskTotal,
+  };
+}
+
+function recordSystemSample() {
+  metricsStore.sample(systemSample());
+}
+
+function adminAlerts({ cacheBytes = 0, cacheMaxBytes = 0, jobError = 0, hongguo = null, recentErrors = [], memoryRss = 0 } = {}) {
+  const alerts = [];
+  if (jobError > 0) alerts.push({ level: 'warning', code: 'JOBS_FAILED', message: `有 ${jobError} 个任务失败，请到任务页查看详情` });
+  if (!hongguo?.signedIn) {
+    alerts.push({
+      level: 'warning',
+      code: 'HONGGUO_SIGNED_OUT',
+      message: hongguo?.error ? `红果账号状态异常：${hongguo.error}` : '红果账号未登录，部分内容与进度同步不可用',
+    });
+  }
+  if (cacheMaxBytes > 0 && cacheBytes / cacheMaxBytes >= 0.9) {
+    alerts.push({ level: 'warning', code: 'CACHE_HIGH', message: `缓存占用已达到上限的 ${Math.round(cacheBytes / cacheMaxBytes * 100)}%` });
+  }
+  const now = Date.now();
+  const recentErrorCount = recentErrors.filter(item => Number(item.status || 0) >= 500 && now - Number(item.at || 0) <= 5 * 60 * 1000).length;
+  if (recentErrorCount >= 5) {
+    alerts.push({ level: 'warning', code: 'API_ERRORS', message: `最近 5 分钟出现 ${recentErrorCount} 次接口错误` });
+  }
+  const totalMemory = os.totalmem();
+  if (totalMemory > 0 && memoryRss / totalMemory >= 0.85) {
+    alerts.push({ level: 'warning', code: 'MEMORY_HIGH', message: `内存占用已达到系统内存的 ${Math.round(memoryRss / totalMemory * 100)}%` });
+  }
+  return alerts;
+}
+
+function parseBanOptions(body = {}) {
+  const reason = String(body.reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  let expiresAt = 0;
+  if (body.expiresAt !== undefined && body.expiresAt !== null && body.expiresAt !== '') {
+    const value = Number(body.expiresAt);
+    if (!Number.isFinite(value) || value <= Date.now()) {
+      throw fail('解封时间必须晚于当前时间', 400, 'BAD_BAN_EXPIRY');
+    }
+    expiresAt = Math.trunc(value);
+  }
+  return { reason, expiresAt };
+}
+
+function banAuditDetail(options) {
+  const parts = [];
+  if (options.reason) parts.push(`原因：${options.reason}`);
+  parts.push(options.expiresAt > 0 ? `到期：${new Date(options.expiresAt).toISOString()}` : '永久封禁');
+  return parts.join(' · ');
+}
+
+function adminCacheView(entries, url) {
+  const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 80);
+  const mode = ['direct', 'transcode'].includes(url.searchParams.get('mode')) ? url.searchParams.get('mode') : 'all';
+  const sort = ['updatedAt', 'size', 'title', 'sid'].includes(url.searchParams.get('sort')) ? url.searchParams.get('sort') : 'updatedAt';
+  const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc';
+  const pageSize = Math.max(1, Math.min(100, Math.trunc(Number(url.searchParams.get('pageSize')) || 20)));
+  const page = Math.max(1, Math.trunc(Number(url.searchParams.get('page')) || 1));
+  const totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
+  const filtered = entries.filter((entry) => {
+    if (mode !== 'all' && entry.mode !== mode) return false;
+    if (!q) return true;
+    return `${entry.title} ${entry.sid} ${entry.vid} ${entry.mode}`.toLowerCase().includes(q);
+  });
+  const direction = order === 'asc' ? 1 : -1;
+  filtered.sort((left, right) => {
+    const primary = sort === 'title'
+      ? String(left.title || '').localeCompare(String(right.title || ''), 'zh')
+      : sort === 'sid'
+        ? String(left.sid || '').localeCompare(String(right.sid || ''), 'zh')
+        : Number(left[sort] || 0) - Number(right[sort] || 0);
+    return primary * direction || right.updatedAt - left.updatedAt;
+  });
+  const start = (page - 1) * pageSize;
+  const rows = filtered.slice(start, start + pageSize).map((entry) => {
+    const access = metricsStore.cacheAccess(`${entry.sid}_${entry.vid}_${entry.mode}`);
+    return {
+      ...entry,
+      lastAccessAt: access?.at || 0,
+      hits: access?.hits || 0,
+    };
+  });
+  return {
+    total: filtered.length,
+    allTotal: entries.length,
+    filteredBytes: filtered.reduce((total, entry) => total + entry.size, 0),
+    bytes: totalBytes,
+    maxBytes: settings().cacheMaxBytes,
+    page,
+    pageSize,
+    entries: rows,
+  };
+}
+
 function requireJson(request) {
   const type = String(request.headers['content-type'] || '');
   if (!/^application\/json\b/i.test(type)) throw fail('请求格式不支持', 415, 'UNSUPPORTED_MEDIA_TYPE');
 }
 
-function readJsonBody(request) {
+function readJsonBody(request, maxBytes = MAX_JSON_BYTES) {
   return new Promise((resolve, reject) => {
     let size = 0;
     let settled = false;
@@ -227,7 +500,7 @@ function readJsonBody(request) {
     request.on('data', (chunk) => {
       if (settled) return;
       size += chunk.length;
-      if (size > MAX_JSON_BYTES) {
+      if (size > maxBytes) {
         finish(fail('请求内容过大', 413, 'BODY_TOO_LARGE'));
         request.resume();
         return;
@@ -337,7 +610,8 @@ function cacheBaseOf(name) {
 }
 
 async function sweepCache() {
-  if (sweeping || !(MAX_CACHE_BYTES > 0)) return;
+  const maxCacheBytes = settings().cacheMaxBytes;
+  if (sweeping || !(maxCacheBytes > 0)) return;
   sweeping = true;
   try {
     const names = await fsp.readdir(CACHE);
@@ -369,7 +643,7 @@ async function sweepCache() {
 
     let total = 0;
     for (const group of groups.values()) total += group.size;
-    if (total <= MAX_CACHE_BYTES) return;
+    if (total <= maxCacheBytes) return;
 
     const now = Date.now();
     const candidates = [...groups.values()]
@@ -378,7 +652,7 @@ async function sweepCache() {
 
     let removed = 0;
     for (const group of candidates) {
-      if (total <= MAX_CACHE_BYTES) break;
+      if (total <= maxCacheBytes) break;
       for (const file of group.files) {
         await fsp.rm(file, { force: true }).catch(() => {});
       }
@@ -465,16 +739,46 @@ async function scanCache() {
   return [...groups.values()].sort((left, right) => right.updatedAt - left.updatedAt);
 }
 
+function refreshMissingCacheTitles(entries) {
+  const now = Date.now();
+  const missing = [...new Set(entries
+    .filter(entry => !entry.title && /^\d{1,30}$/.test(String(entry.sid || '')))
+    .map(entry => String(entry.sid)))];
+  for (const sid of missing.slice(0, 10)) {
+    const last = cacheTitleLookups.get(sid);
+    if (last && now - last < 5 * 60 * 1000) continue;
+    cacheTitleLookups.set(sid, now);
+    cached(`series:${sid}`, 600000, () => getSeries(sid)).then((series) => {
+      const title = String(series?.title || '').trim();
+      if (!title || title === '未命名短剧') return;
+      for (const entry of entries.filter(item => String(item.sid) === sid)) {
+        const meta = getCachedMeta(entry.sid, entry.vid, entry.mode) || {
+          sid: entry.sid,
+          vid: entry.vid,
+          mode: entry.mode,
+          createdAt: entry.createdAt || Date.now(),
+        };
+        if (!meta.title) {
+          meta.title = title;
+          rememberMeta(entry.sid, entry.vid, entry.mode, meta);
+        }
+      }
+    }).catch(() => {});
+  }
+}
+
 function adminJobList() {
   return [...jobs.values()]
     .map(job => ({
       sid: job.sid,
       vid: job.vid,
+      title: job.title || '',
       mode: job.mode || 'transcode',
       status: job.status,
       progress: Math.round(job.progress || 0),
       phase: job.phase || '',
       error: job.error || null,
+      code: job.code || null,
       priority: job.priority === true,
       streaming: job.streaming === true,
       clients: job.clients instanceof Set ? job.clients.size : 0,
@@ -706,7 +1010,7 @@ async function runStreamingJob(job, play, key, signal) {
     rememberMeta(sid, vid, mode, {
       sid, vid,
       mode,
-      title: play.title || '',
+      title: job.title || play.title || '',
       codec: play.codec || '',
       duration,
       quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
@@ -952,7 +1256,7 @@ async function runJob(job) {
     rememberMeta(sid, vid, mode, {
       sid, vid,
       mode,
-      title: play.title || '',
+      title: job.title || play.title || '',
       codec: play.codec || '',
       duration,
       quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
@@ -962,16 +1266,19 @@ async function runJob(job) {
     job.phase = '就绪';
     job.status = 'ready';
     job.clients = new Set();
+    metricsStore.increment('jobsCompleted');
   } catch (error) {
     if (isCancelled(job, error)) {
       job.status = 'cancelled';
       job.error = '已取消';
       job.code = 'CANCELLED';
+      metricsStore.increment('jobsCancelled');
       console.log(`[web] 任务已取消 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase}`);
     } else {
       job.status = 'error';
       job.error = userErrorMessage(error);
       job.code = error.code || 'PLAY_FAILED';
+      metricsStore.increment('jobsFailed');
       console.error(`[web] 任务失败 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase} code=${job.code}: ${safeMessage(error)}`);
     }
     await fsp.rm(files.partial, { force: true }).catch(() => {});
@@ -999,7 +1306,7 @@ function pruneState() {
 }
 
 function pump() {
-  while (running < MAX_JOBS && queue.length) {
+  while (running < settings().maxJobs && queue.length) {
     const job = queue.shift();
     if (job.status !== 'queued') continue;
     running += 1;
@@ -1035,6 +1342,7 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
   }
   const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
   jobs.set(key, job);
+  metricsStore.increment('jobsCreated');
   if (priority) queue.unshift(job);
   else queue.push(job);
   pump();
@@ -1067,6 +1375,17 @@ function cancelJobForClient(sid, vid, mode, owner) {
     return { released: true, reason: 'processing' };
   }
   return { released: false, reason: job.status };
+}
+
+function retryJobForAdmin(sid, vid, mode = 'transcode') {
+  const key = `${sid}_${vid}_${mode}`;
+  const existing = jobs.get(key);
+  if (existing && (existing.status === 'processing' || existing.status === 'queued')) {
+    return { retried: false, reason: 'busy' };
+  }
+  if (existing) jobs.delete(key);
+  const job = ensureJob(sid, vid, mode, false);
+  return { retried: true, status: job.status };
 }
 
 function cancelJobForAdmin(sid, vid, mode = 'transcode') {
@@ -1522,9 +1841,14 @@ process.on('unhandledRejection', (error) => {
 });
 
 const server = http.createServer(async (request, response) => {
+  let metricPath = '';
   try {
     const url = new URL(request.url, 'http://localhost');
     const pathname = decodeURIComponent(url.pathname);
+    if (pathname.startsWith('/api/')) {
+      metricPath = pathname;
+      metricsStore.increment('apiRequests');
+    }
     if (pathname === '/admin/') {
       response.writeHead(308, { Location: '/admin' });
       return response.end();
@@ -1548,46 +1872,161 @@ const server = http.createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     if (pathname === '/api/health') return sendJson(response, 200, { success: true, status: 'ok' });
 
+    if (request.method === 'GET' && pathname === '/api/site-config') {
+      return sendJson(response, 200, { success: true, ...settingsStore.publicConfig() });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/presence') {
+      const account = accountStore.authenticate(sessionToken(request));
+      touchPresence(requestClientId(request), account?.id || null);
+      return sendJson(response, 200, { success: true });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/admin/setup') {
+      if (adminConfigured()) throw fail('管理员账号已设置，请直接登录', 409, 'ADMIN_ALREADY_CONFIGURED');
+      if (adminSetupBusy) throw fail('管理员账号正在初始化，请稍后再试', 409, 'ADMIN_SETUP_IN_PROGRESS');
+      adminSetupBusy = true;
+      try {
+        checkAuthRate(request, 'admin-setup');
+        requireJson(request);
+        const body = await readJsonBody(request);
+        if (adminConfigured()) throw fail('管理员账号已设置，请直接登录', 409, 'ADMIN_ALREADY_CONFIGURED');
+        const nextUsername = normalizeAdminUsername(body.username);
+        validateAdminUsername(nextUsername);
+        const nextPassword = String(body.newPassword || '');
+        if (nextPassword.length < 8 || nextPassword.length > 128) {
+          throw fail('管理员密码需为 8 至 128 位字符', 400, 'ADMIN_PASSWORD_INVALID');
+        }
+        try {
+          saveAdminUsername(nextUsername);
+        } catch (error) {
+          console.warn(`[admin] 管理员账号名文件写入失败：${safeMessage(error)}`);
+          throw fail('管理员账号名保存失败，请检查数据目录写入权限', 500, 'ADMIN_USERNAME_SAVE_FAILED');
+        }
+        try {
+          saveAdminPassword(nextPassword);
+        } catch (error) {
+          console.warn(`[admin] 管理员密码文件写入失败：${safeMessage(error)}`);
+          throw fail('管理员密码保存失败，请检查数据目录写入权限', 500, 'ADMIN_PASSWORD_SAVE_FAILED');
+        }
+        adminUsername = nextUsername;
+        adminPassword = nextPassword;
+        pruneAdminSessions();
+        const token = crypto.randomBytes(32).toString('base64url');
+        adminSessions.set(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
+        response.setHeader('Set-Cookie', adminCookie(request, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)));
+        recordAudit(request, 'admin.setup', { target: adminUsername, detail: '完成首次初始化并设置管理员账号' });
+        return sendJson(response, 200, { success: true, configured: true, authenticated: true, username: adminUsername });
+      } finally {
+        adminSetupBusy = false;
+      }
+    }
+
     if (request.method === 'POST' && pathname === '/api/admin/login') {
-      if (!adminConfigured()) throw fail('管理员后台未启用，请设置至少 8 位的 ADMIN_PASSWORD', 503, 'ADMIN_DISABLED');
+      if (!adminConfigured()) throw fail('管理员后台尚未初始化，请先设置管理员账号', 503, 'ADMIN_DISABLED');
       checkAuthRate(request, 'admin-login');
       requireJson(request);
       const body = await readJsonBody(request);
-      if (!adminPasswordMatches(body.password)) {
+      if (!adminCredentialsMatch(body.username, body.password)) {
         recordAuthFailure(authRateKey(request, 'admin-login'));
-        throw fail('管理员密码错误', 401, 'INVALID_ADMIN_PASSWORD');
+        recordAudit(request, 'admin.login', { result: 'failure', detail: '管理员账号名或密码错误' });
+        throw fail('管理员账号名或密码错误', 401, 'INVALID_ADMIN_CREDENTIALS');
       }
       authFailures.delete(authRateKey(request, 'admin-login'));
       pruneAdminSessions();
       const token = crypto.randomBytes(32).toString('base64url');
       adminSessions.set(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
       response.setHeader('Set-Cookie', adminCookie(request, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)));
-      return sendJson(response, 200, { success: true, configured: true, authenticated: true });
+      recordAudit(request, 'admin.login', { target: adminUsername, detail: '登录成功' });
+      return sendJson(response, 200, { success: true, configured: true, authenticated: true, username: adminUsername });
     }
 
     if (request.method === 'POST' && pathname === '/api/admin/logout') {
       const token = adminToken(request);
-      if (token) adminSessions.delete(adminSessionHash(token));
+      if (token) {
+        adminSessions.delete(adminSessionHash(token));
+        recordAudit(request, 'admin.logout', { target: '管理员' });
+      }
       response.setHeader('Set-Cookie', adminCookie(request, '', 0));
       return sendJson(response, 200, { success: true });
     }
 
     if (request.method === 'GET' && pathname === '/api/admin/session') {
+      const authenticated = isAdminRequest(request);
       return sendJson(response, 200, {
         success: true,
         configured: adminConfigured(),
-        authenticated: isAdminRequest(request),
+        authenticated,
+        username: authenticated ? adminUsername : '',
+        suggestedUsername: !adminConfigured() ? adminUsername : '',
       });
     }
 
     if (pathname.startsWith('/api/admin/')) {
       requireAdmin(request);
 
+      if (request.method === 'POST' && pathname === '/api/admin/password') {
+        checkAuthRate(request, 'admin-password');
+        requireJson(request);
+        const body = await readJsonBody(request);
+        if (!adminPasswordMatches(body.currentPassword)) {
+          recordAuthFailure(authRateKey(request, 'admin-password'));
+          recordAudit(request, 'admin.password_change', { target: '管理员', result: 'failure', detail: '当前密码错误' });
+          throw fail('当前管理员密码错误', 401, 'INVALID_ADMIN_PASSWORD');
+        }
+        const nextPassword = String(body.newPassword || '');
+        if (nextPassword.length < 8 || nextPassword.length > 128) {
+          throw fail('新密码需为 8 至 128 位字符', 400, 'ADMIN_PASSWORD_INVALID');
+        }
+        saveAdminPassword(nextPassword);
+        adminPassword = nextPassword;
+        adminSessions.clear();
+        authFailures.delete(authRateKey(request, 'admin-password'));
+        response.setHeader('Set-Cookie', adminCookie(request, '', 0));
+        recordAudit(request, 'admin.password_change', { target: adminUsername, detail: '修改管理员密码并退出全部后台会话' });
+        return sendJson(response, 200, { success: true });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/username') {
+        checkAuthRate(request, 'admin-username');
+        requireJson(request);
+        const body = await readJsonBody(request);
+        if (!adminPasswordMatches(body.currentPassword)) {
+          recordAuthFailure(authRateKey(request, 'admin-username'));
+          recordAudit(request, 'admin.username_change', { target: adminUsername, result: 'failure', detail: '当前密码错误' });
+          throw fail('当前管理员密码错误', 401, 'INVALID_ADMIN_PASSWORD');
+        }
+        const nextUsername = normalizeAdminUsername(body.newUsername);
+        validateAdminUsername(nextUsername);
+        try {
+          saveAdminUsername(nextUsername);
+        } catch (error) {
+          console.warn(`[admin] 管理员账号名文件写入失败：${safeMessage(error)}`);
+          throw fail('管理员账号名保存失败，请检查数据目录写入权限', 500, 'ADMIN_USERNAME_SAVE_FAILED');
+        }
+        adminUsername = nextUsername;
+        adminSessions.clear();
+        authFailures.delete(authRateKey(request, 'admin-username'));
+        response.setHeader('Set-Cookie', adminCookie(request, '', 0));
+        recordAudit(request, 'admin.username_change', { target: adminUsername, detail: '修改管理员账号名并退出全部后台会话' });
+        return sendJson(response, 200, { success: true, username: adminUsername });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/logout-all') {
+        const count = adminSessions.size;
+        adminSessions.clear();
+        response.setHeader('Set-Cookie', adminCookie(request, '', 0));
+        recordAudit(request, 'admin.logout_all', { target: '管理员', detail: `退出 ${count} 个后台会话` });
+        return sendJson(response, 200, { success: true, removed: count });
+      }
+
       if (request.method === 'GET' && pathname === '/api/admin/overview') {
         const cacheEntries = await scanCache();
+        const cacheBytes = cacheEntries.reduce((total, entry) => total + entry.size, 0);
+        metricsStore.setCacheBytes(cacheBytes);
         const jobRows = adminJobList();
         const jobCount = (status) => jobRows.filter(job => job.status === status).length;
-        let hongguoState = { signedIn: false, account: null, progress: null, error: '' };
+        let hongguoState = { signedIn: false, account: null, progress: null, error: '', checkedAt: Date.now() };
         try {
           const data = await hongguoAccount.status();
           hongguoState = {
@@ -1595,10 +2034,25 @@ const server = http.createServer(async (request, response) => {
             account: data?.account || null,
             progress: data?.progress || null,
             error: data?.error || '',
+            checkedAt: Date.now(),
           };
         } catch (error) {
           hongguoState.error = safeMessage(error);
+          hongguoState.checkedAt = Date.now();
         }
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+        const weekStart = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const memoryRss = process.memoryUsage().rss;
+        const recentErrors = metricsStore.snapshot({ sampleLimit: 1 }).recentErrors;
+        const alerts = adminAlerts({
+          cacheBytes,
+          cacheMaxBytes: settings().cacheMaxBytes,
+          jobError: jobCount('error'),
+          hongguo: hongguoState,
+          recentErrors,
+          memoryRss,
+        });
         return sendJson(response, 200, {
           success: true,
           now: Date.now(),
@@ -1607,16 +2061,24 @@ const server = http.createServer(async (request, response) => {
             node: process.version,
             platform: process.platform,
             uptime: Math.floor(process.uptime()),
-            memoryRss: process.memoryUsage().rss,
+            memoryRss,
+            totalMemory: os.totalmem(),
+            loadAverage: os.loadavg(),
             host: HOST,
             port: PORT,
           },
-          accounts: { total: accountStore.countAccounts() },
+          accounts: {
+            total: accountStore.countAccounts(),
+            banned: accountStore.countBannedAccounts(),
+            newToday: accountStore.countAccountsCreatedSince(todayStart.getTime()),
+            new7d: accountStore.countAccountsCreatedSince(weekStart),
+          },
+          online: presenceStats(),
           cache: {
             entries: cacheEntries.length,
             files: cacheEntries.reduce((total, entry) => total + entry.files, 0),
-            bytes: cacheEntries.reduce((total, entry) => total + entry.size, 0),
-            maxBytes: MAX_CACHE_BYTES,
+            bytes: cacheBytes,
+            maxBytes: settings().cacheMaxBytes,
           },
           jobs: {
             total: jobRows.length,
@@ -1625,9 +2087,10 @@ const server = http.createServer(async (request, response) => {
             ready: jobCount('ready'),
             error: jobCount('error'),
             running,
-            limit: MAX_JOBS,
+            limit: settings().maxJobs,
           },
           hongguo: hongguoState,
+          alerts,
         });
       }
 
@@ -1636,73 +2099,355 @@ const server = http.createServer(async (request, response) => {
           success: true,
           ...accountStore.listAccounts({
             query: String(url.searchParams.get('q') || '').trim().slice(0, 80),
+            status: String(url.searchParams.get('status') || 'all'),
+            sort: String(url.searchParams.get('sort') || 'createdAt'),
+            order: String(url.searchParams.get('order') || 'desc'),
             page: Number(url.searchParams.get('page')) || 1,
             pageSize: Number(url.searchParams.get('pageSize')) || 20,
           }),
         });
       }
 
+      if (request.method === 'GET' && pathname === '/api/admin/accounts/export') {
+        const format = url.searchParams.get('format') === 'csv' ? 'csv' : 'json';
+        const rows = accountStore.exportAccounts({
+          query: String(url.searchParams.get('q') || '').trim().slice(0, 80),
+          status: String(url.searchParams.get('status') || 'all'),
+          sort: String(url.searchParams.get('sort') || 'createdAt'),
+          order: String(url.searchParams.get('order') || 'desc'),
+        });
+        recordAudit(request, 'account.export', { target: format.toUpperCase(), detail: `导出 ${rows.length} 个账号` });
+        if (format === 'json') {
+          return sendJson(response, 200, {
+            success: true,
+            exportedAt: Date.now(),
+            total: rows.length,
+            accounts: rows,
+          });
+        }
+        const columns = [
+          ['id', 'id'],
+          ['username', 'username'],
+          ['createdAt', 'created_at'],
+          ['updatedAt', 'updated_at'],
+          ['banned', 'banned'],
+          ['bannedAt', 'banned_at'],
+          ['banReason', 'ban_reason'],
+          ['banExpiresAt', 'ban_expires_at'],
+          ['historyCount', 'history_count'],
+          ['progressCount', 'progress_count'],
+          ['sessions', 'sessions'],
+          ['lastSessionAt', 'last_session_at'],
+        ];
+        const dateKeys = new Set(['createdAt', 'updatedAt', 'bannedAt', 'banExpiresAt', 'lastSessionAt']);
+        const csvCell = (value) => {
+          const text = value === null || value === undefined ? '' : String(value);
+          return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+        };
+        const lines = [columns.map(([, label]) => label).join(',')];
+        for (const row of rows) {
+          lines.push(columns.map(([key]) => {
+            if (dateKeys.has(key)) return row[key] > 0 ? new Date(row[key]).toISOString() : '';
+            return csvCell(row[key]);
+          }).join(','));
+        }
+        const body = `\uFEFF${lines.join('\r\n')}\r\n`;
+        response.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="accounts-${new Date().toISOString().slice(0, 10)}.csv"`,
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(body),
+        });
+        return response.end(body);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/accounts/batch') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        const action = String(body.action || '');
+        if (!['ban', 'unban', 'logout', 'delete'].includes(action)) {
+          throw fail('批量操作无效', 400, 'BAD_BATCH_ACTION');
+        }
+        const ids = [...new Set((Array.isArray(body.ids) ? body.ids : [])
+          .map(value => String(value || ''))
+          .filter(value => /^[A-Za-z0-9-]{1,64}$/.test(value)))].slice(0, 100);
+        if (!ids.length) throw fail('请选择要操作的账号', 400, 'BAD_BATCH_IDS');
+        let banOptions = { reason: '', expiresAt: 0 };
+        if (action === 'ban') {
+          banOptions = parseBanOptions(body);
+        }
+        const results = [];
+        for (const id of ids) {
+          try {
+            let result;
+            let target = id;
+            if (action === 'ban') {
+              clearPresenceAccount(id);
+              result = accountStore.setBanned(id, true, banOptions);
+              target = result.account.username;
+              recordAudit(request, 'account.ban', { target, detail: banAuditDetail(banOptions) });
+            } else if (action === 'unban') {
+              result = accountStore.setBanned(id, false);
+              target = result.account.username;
+              recordAudit(request, 'account.unban', { target });
+            } else if (action === 'logout') {
+              clearPresenceAccount(id);
+              result = accountStore.revokeSessions(id);
+              target = result.account.username;
+              recordAudit(request, 'account.logout', { target, detail: `移除 ${result.removed} 个会话` });
+            } else {
+              clearPresenceAccount(id);
+              result = accountStore.deleteAccount(id);
+              target = result.account.username;
+              recordAudit(request, 'account.delete', { target, detail: `移除 ${result.removedSessions} 个会话` });
+            }
+            results.push({ id, success: true, ...result });
+          } catch (error) {
+            results.push({ id, success: false, error: safeMessage(error), code: error.code || 'ERROR' });
+          }
+        }
+        return sendJson(response, 200, {
+          success: true,
+          action,
+          total: ids.length,
+          succeeded: results.filter(item => item.success).length,
+          results,
+        });
+      }
+
       const adminAccountLogout = /^\/api\/admin\/accounts\/([A-Za-z0-9-]{1,64})\/logout$/.exec(pathname);
       if (request.method === 'POST' && adminAccountLogout) {
-        return sendJson(response, 200, { success: true, ...accountStore.revokeSessions(adminAccountLogout[1]) });
+        clearPresenceAccount(adminAccountLogout[1]);
+        const result = accountStore.revokeSessions(adminAccountLogout[1]);
+        recordAudit(request, 'account.logout', { target: result.account.username, detail: `移除 ${result.removed} 个会话` });
+        return sendJson(response, 200, { success: true, ...result });
+      }
+
+      const adminAccountPassword = /^\/api\/admin\/accounts\/([A-Za-z0-9-]{1,64})\/password$/.exec(pathname);
+      if (request.method === 'POST' && adminAccountPassword) {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        clearPresenceAccount(adminAccountPassword[1]);
+        const result = accountStore.resetPassword(adminAccountPassword[1], body.password);
+        recordAudit(request, 'account.password_reset', {
+          target: result.account.username,
+          detail: `重置密码并移除 ${result.removedSessions} 个会话`,
+        });
+        return sendJson(response, 200, { success: true, ...result });
+      }
+
+      const adminAccountBan = /^\/api\/admin\/accounts\/([A-Za-z0-9-]{1,64})\/(ban|unban)$/.exec(pathname);
+      if (request.method === 'POST' && adminAccountBan) {
+        const banned = adminAccountBan[2] === 'ban';
+        const body = banned ? await readOptionalJson(request) : {};
+        const banOptions = banned ? parseBanOptions(body) : { reason: '', expiresAt: 0 };
+        if (banned) clearPresenceAccount(adminAccountBan[1]);
+        const result = accountStore.setBanned(adminAccountBan[1], banned, banOptions);
+        if (banned) {
+          recordAudit(request, 'account.ban', { target: result.account.username, detail: banAuditDetail(banOptions) });
+        } else {
+          recordAudit(request, 'account.unban', { target: result.account.username });
+        }
+        return sendJson(response, 200, { success: true, ...result });
       }
 
       const adminAccountMatch = /^\/api\/admin\/accounts\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
+      if (request.method === 'GET' && adminAccountMatch) {
+        return sendJson(response, 200, { success: true, ...accountStore.accountDetail(adminAccountMatch[1]) });
+      }
       if (request.method === 'DELETE' && adminAccountMatch) {
-        return sendJson(response, 200, { success: true, ...accountStore.deleteAccount(adminAccountMatch[1]) });
+        clearPresenceAccount(adminAccountMatch[1]);
+        const result = accountStore.deleteAccount(adminAccountMatch[1]);
+        recordAudit(request, 'account.delete', { target: result.account.username, detail: `移除 ${result.removedSessions} 个会话` });
+        return sendJson(response, 200, { success: true, ...result });
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/cache') {
         const entries = await scanCache();
-        const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get('limit')) || 300));
-        return sendJson(response, 200, {
-          success: true,
-          total: entries.length,
-          bytes: entries.reduce((total, entry) => total + entry.size, 0),
-          maxBytes: MAX_CACHE_BYTES,
-          entries: entries.slice(0, limit),
-        });
+        const bytes = entries.reduce((total, entry) => total + entry.size, 0);
+        metricsStore.setCacheBytes(bytes);
+        refreshMissingCacheTitles(entries);
+        return sendJson(response, 200, { success: true, ...adminCacheView(entries, url) });
       }
 
       if (request.method === 'POST' && pathname === '/api/admin/cache/sweep') {
         await sweepCache();
         const entries = await scanCache();
+        const bytes = entries.reduce((total, entry) => total + entry.size, 0);
+        metricsStore.setCacheBytes(bytes);
+        recordAudit(request, 'cache.sweep', { target: '缓存清理', detail: `清理后剩余 ${entries.length} 项 / ${bytes} 字节` });
         return sendJson(response, 200, {
           success: true,
           total: entries.length,
-          bytes: entries.reduce((total, entry) => total + entry.size, 0),
-          maxBytes: MAX_CACHE_BYTES,
+          bytes,
+          maxBytes: settings().cacheMaxBytes,
+        });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/cache/batch-delete') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500);
+        let released = 0;
+        let skipped = 0;
+        let freedBytes = 0;
+        for (const item of items) {
+          const sid = String(item?.sid || '');
+          const vid = String(item?.vid || '');
+          const mode = item?.mode === 'direct' ? 'direct' : 'transcode';
+          if (!/^\d{1,30}$/.test(sid) || !/^[A-Za-z0-9_-]{1,80}$/.test(vid)) {
+            skipped += 1;
+            continue;
+          }
+          const result = await releaseCachedFiles(sid, vid, mode);
+          if (result.released) {
+            released += 1;
+            freedBytes += Number(item?.size) || 0;
+          } else {
+            skipped += 1;
+          }
+        }
+        const entries = await scanCache();
+        const bytes = entries.reduce((total, entry) => total + entry.size, 0);
+        metricsStore.setCacheBytes(bytes);
+        recordAudit(request, 'cache.delete', { target: `${items.length} 项缓存`, detail: `已清理 ${released} 项，跳过 ${skipped} 项` });
+        return sendJson(response, 200, { success: true, matched: items.length, released, skipped, freedBytes, total: entries.length, bytes });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/cache/clear') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        const scope = ['all', 'expired', 'mode'].includes(body.scope) ? body.scope : 'all';
+        let targets = await scanCache();
+        let scopeLabel = '全部缓存';
+        if (scope === 'mode') {
+          const mode = body.mode;
+          if (!['direct', 'transcode'].includes(mode)) throw fail('清理模式无效', 400, 'BAD_CACHE_MODE');
+          targets = targets.filter(entry => entry.mode === mode);
+          scopeLabel = `${mode === 'direct' ? '直链' : '转码'}缓存`;
+        } else if (scope === 'expired') {
+          const hours = Number(body.hours);
+          const ageHours = Number.isFinite(hours) && hours > 0 ? Math.max(1, Math.min(24 * 365, hours)) : 7 * 24;
+          const cutoff = Date.now() - ageHours * 3600 * 1000;
+          targets = targets.filter(entry => (entry.updatedAt || 0) <= cutoff);
+          scopeLabel = `${ageHours} 小时前缓存`;
+        }
+        let released = 0;
+        let skipped = 0;
+        let freedBytes = 0;
+        for (const entry of targets) {
+          const result = await releaseCachedFiles(entry.sid, entry.vid, entry.mode);
+          if (result.released) {
+            released += 1;
+            freedBytes += entry.size;
+          } else {
+            skipped += 1;
+          }
+        }
+        await sweepCache();
+        const entries = await scanCache();
+        const bytes = entries.reduce((total, entry) => total + entry.size, 0);
+        metricsStore.setCacheBytes(bytes);
+        recordAudit(request, 'cache.delete', { target: scopeLabel, detail: `匹配 ${targets.length} 项，已清理 ${released} 项，跳过 ${skipped} 项` });
+        return sendJson(response, 200, {
+          success: true,
+          scope,
+          matched: targets.length,
+          released,
+          skipped,
+          freedBytes,
+          total: entries.length,
+          bytes,
+          maxBytes: settings().cacheMaxBytes,
         });
       }
 
       const adminCacheMatch = /^\/api\/admin\/cache\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(direct|transcode)$/.exec(pathname);
       if (request.method === 'DELETE' && adminCacheMatch) {
         const result = await releaseCachedFiles(adminCacheMatch[1], adminCacheMatch[2], adminCacheMatch[3]);
+        if (result.released) {
+          recordAudit(request, 'cache.delete', { target: `${adminCacheMatch[1]}/${adminCacheMatch[2]}`, detail: adminCacheMatch[3] });
+        }
         return sendJson(response, 200, { success: true, ...result });
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/jobs') {
+        const allRows = adminJobList();
+        const statusFilter = ['queued', 'processing', 'ready', 'error', 'cancelled'].includes(url.searchParams.get('status'))
+          ? url.searchParams.get('status')
+          : 'all';
+        const query = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 80);
+        const filtered = allRows.filter((job) => {
+          if (statusFilter !== 'all' && job.status !== statusFilter) return false;
+          if (!query) return true;
+          return `${job.sid}/${job.vid}`.toLowerCase().includes(query) || String(job.error || '').toLowerCase().includes(query);
+        });
+        const pageSize = Math.max(1, Math.min(200, Number(url.searchParams.get('pageSize')) || 50));
+        const total = filtered.length;
+        const pages = Math.max(1, Math.ceil(total / pageSize));
+        const page = Math.max(1, Math.min(pages, Number(url.searchParams.get('page')) || 1));
+        const offset = (page - 1) * pageSize;
         return sendJson(response, 200, {
           success: true,
           running,
-          limit: MAX_JOBS,
+          limit: settings().maxJobs,
           queued: queue.length,
-          jobs: adminJobList(),
+          total,
+          allTotal: allRows.length,
+          page,
+          pageSize,
+          pages,
+          jobs: filtered.slice(offset, offset + pageSize),
         });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/jobs/cancel-queued') {
+        let cancelled = 0;
+        for (const job of [...queue]) {
+          const result = cancelJobForAdmin(job.sid, job.vid, job.mode || 'transcode');
+          if (result.cancelled) cancelled += 1;
+        }
+        recordAudit(request, 'job.cancel_queued', { target: '排队任务', detail: `取消 ${cancelled} 个排队任务` });
+        return sendJson(response, 200, { success: true, cancelled });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/jobs/clear') {
+        let removed = 0;
+        for (const [key, job] of [...jobs]) {
+          if (job.status === 'ready' || job.status === 'error' || job.status === 'cancelled') {
+            jobs.delete(key);
+            removed += 1;
+          }
+        }
+        recordAudit(request, 'job.clear', { target: '任务记录', detail: `清理 ${removed} 条已结束任务` });
+        return sendJson(response, 200, { success: true, removed });
+      }
+
+      const adminJobRetry = /^\/api\/admin\/jobs\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(direct|transcode)\/retry$/.exec(pathname);
+      if (request.method === 'POST' && adminJobRetry) {
+        const result = retryJobForAdmin(adminJobRetry[1], adminJobRetry[2], adminJobRetry[3]);
+        if (result.retried) {
+          recordAudit(request, 'job.retry', { target: `${adminJobRetry[1]}/${adminJobRetry[2]}`, detail: adminJobRetry[3] });
+        }
+        return sendJson(response, 200, { success: true, ...result });
       }
 
       const adminJobMatch = /^\/api\/admin\/jobs\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(direct|transcode)\/cancel$/.exec(pathname);
       if (request.method === 'POST' && adminJobMatch) {
         const result = cancelJobForAdmin(adminJobMatch[1], adminJobMatch[2], adminJobMatch[3]);
+        if (result.cancelled) {
+          recordAudit(request, 'job.cancel', { target: `${adminJobMatch[1]}/${adminJobMatch[2]}`, detail: `${adminJobMatch[3]} · ${result.reason}` });
+        }
         return sendJson(response, 200, { success: true, ...result });
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/hongguo') {
         try {
           const data = await hongguoAccount.status();
-          return sendJson(response, 200, { success: true, ...data });
+          return sendJson(response, 200, { success: true, ...data, checkedAt: Date.now(), lastSync: hongguoLastSync });
         } catch (error) {
-          return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error) });
+          metricsStore.increment('hongguoStatusErrors');
+          return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error), checkedAt: Date.now(), lastSync: hongguoLastSync });
         }
       }
 
@@ -1710,6 +2455,7 @@ const server = http.createServer(async (request, response) => {
         try {
           const data = await hongguoAccount.logout();
           if (data?.success === false) throw fail(data.error || '退出红果账号失败', 500, 'HONGGUO_LOGOUT_FAILED');
+          recordAudit(request, 'hongguo.logout', { target: '红果账号' });
           return sendJson(response, 200, { success: true, ...data });
         } catch (error) {
           throw fail(safeMessage(error, '退出红果账号失败'), 502, 'HONGGUO_LOGOUT_FAILED');
@@ -1730,6 +2476,7 @@ const server = http.createServer(async (request, response) => {
         const body = await readJsonBody(request);
         try {
           const data = await hongguoAccount.pollLogin(body.loginId);
+          if (data?.signedIn) recordAudit(request, 'hongguo.login', { target: data?.account?.nickname || data?.account?.userId || '红果账号' });
           return sendJson(response, 200, { success: true, ...data });
         } catch (error) {
           throw fail(safeMessage(error, '查询红果登录状态失败'), 502, 'HONGGUO_LOGIN_FAILED');
@@ -1748,16 +2495,126 @@ const server = http.createServer(async (request, response) => {
         const body = await readJsonBody(request);
         try {
           const data = hongguoAccount.setProgressSync(body.accountId, body.enabled === true);
+          hongguoLastSync = { at: Date.now(), ok: true, error: '', accountId: body.accountId ? String(body.accountId) : '' };
+          recordAudit(request, 'hongguo.progress_sync', {
+            target: body.accountId ? String(body.accountId) : '红果账号',
+            detail: body.enabled === true ? '开启进度同步' : '关闭进度同步',
+          });
           return sendJson(response, 200, { success: true, ...data });
         } catch (error) {
+          hongguoLastSync = {
+            at: Date.now(),
+            ok: false,
+            error: safeMessage(error, '设置红果进度同步失败'),
+            accountId: body.accountId ? String(body.accountId) : '',
+          };
+          recordAudit(request, 'hongguo.progress_sync', {
+            target: body.accountId ? String(body.accountId) : '红果账号',
+            result: 'failure',
+            detail: safeMessage(error, '设置红果进度同步失败'),
+          });
           throw fail(safeMessage(error, '设置红果进度同步失败'), 502, 'HONGGUO_SYNC_FAILED');
         }
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/audit') {
+        const result = auditStore.list({
+          page: Number(url.searchParams.get('page')) || 1,
+          pageSize: Math.max(1, Math.min(200, Number(url.searchParams.get('pageSize')) || 50)),
+          action: String(url.searchParams.get('action') || '').trim().slice(0, 80),
+          q: String(url.searchParams.get('q') || '').trim().slice(0, 80),
+        });
+        return sendJson(response, 200, { success: true, ...result });
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/settings') {
+        return sendJson(response, 200, {
+          success: true,
+          settings: settingsStore.get(),
+          limits: settingsStore.limits,
+          env: {
+            host: HOST,
+            port: PORT,
+            cacheDir: CACHE,
+            dataDir: DATA_DIR,
+            dbFile: DATABASE_FILE,
+            ffmpeg: FFMPEG,
+            ffprobe: FFPROBE,
+            hongguoSource: process.env.HONGGUO_SOURCE || '',
+            avatarStorage: avatarStorage.configured
+              ? { repo: avatarStorage.repo, branch: avatarStorage.branch, path: avatarStorage.path }
+              : null,
+          },
+          runtime: {
+            version: APP_VERSION,
+            node: process.version,
+            platform: process.platform,
+            arch: process.arch,
+            pid: process.pid,
+            startedAt: STARTED_AT,
+            adminUsername,
+            adminUsernameSource: fs.existsSync(ADMIN_USERNAME_FILE) ? 'file' : (process.env.ADMIN_USERNAME ? 'env' : 'default'),
+            adminUsernameFile: ADMIN_USERNAME_FILE,
+            adminPasswordSource: fs.existsSync(ADMIN_PASSWORD_FILE) ? 'file' : (process.env.ADMIN_PASSWORD ? 'env' : 'unset'),
+            adminPasswordFile: ADMIN_PASSWORD_FILE,
+          },
+        });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/settings') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        const changed = Object.keys(body || {}).filter(key => ['cacheMaxBytes', 'maxJobs', 'presenceTtlMs', 'registrationEnabled', 'maintenanceMode', 'announcement'].includes(key));
+        const next = settingsStore.update(body);
+        pump();
+        recordAudit(request, 'settings.update', { target: '系统设置', detail: `更新字段：${changed.join(', ') || '无'}` });
+        return sendJson(response, 200, { success: true, settings: next, limits: settingsStore.limits });
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/monitoring') {
+        const sample = systemSample();
+        metricsStore.sample(sample);
+        const snap = metricsStore.snapshot({
+          sampleLimit: Math.max(1, Math.min(720, Number(url.searchParams.get('samples')) || 180)),
+        });
+        let hongguoState = null;
+        try {
+          hongguoState = await hongguoAccount.status();
+        } catch (error) {
+          hongguoState = { signedIn: false, error: safeMessage(error) };
+        }
+        const alerts = adminAlerts({
+          cacheBytes: snap.cacheBytes,
+          cacheMaxBytes: settings().cacheMaxBytes,
+          jobError: adminJobList().filter(job => job.status === 'error').length,
+          hongguo: hongguoState,
+        });
+        return sendJson(response, 200, {
+          success: true,
+          now: Date.now(),
+          server: sample,
+          counters: snap.counters,
+          cacheBytes: snap.cacheBytes,
+          today: snap.today,
+          daily: snap.daily,
+          samples: snap.samples,
+          recentErrors: snap.recentErrors,
+          alerts,
+          hongguo: {
+            checkedAt: Date.now(),
+            signedIn: hongguoState?.signedIn === true,
+            error: hongguoState?.error || null,
+            progressStatus: hongguoState?.progressStatus || null,
+            lastSync: hongguoLastSync,
+          },
+        });
       }
 
       throw fail('接口不存在', 404);
     }
 
     if (request.method === 'POST' && pathname === '/api/account/register') {
+      if (!settings().registrationEnabled) throw fail('当前已关闭新账号注册', 403, 'REGISTRATION_DISABLED');
       checkAuthRate(request, 'register');
       requireJson(request);
       const body = await readJsonBody(request);
@@ -1789,6 +2646,31 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'GET' && pathname === '/api/account/me') {
       const account = accountStore.authenticate(sessionToken(request));
       return sendJson(response, 200, { success: true, signedIn: !!account, account: account || null });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/account/nickname') {
+      const account = requireAccount(request);
+      requireJson(request);
+      const body = await readJsonBody(request);
+      const updated = accountStore.setNickname(account.id, body.nickname);
+      return sendJson(response, 200, { success: true, account: updated });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/account/avatar') {
+      const account = requireAccount(request);
+      if (!avatarStorage.configured) throw fail('未配置 GitHub 头像图床，请设置 GITHUB_AVATAR_TOKEN 与 GITHUB_AVATAR_REPO', 503, 'AVATAR_STORAGE_NOT_CONFIGURED');
+      requireJson(request);
+      const body = await readJsonBody(request, MAX_AVATAR_JSON_BYTES);
+      const parsed = parseAvatarDataUrl(body.data);
+      const uploaded = await avatarStorage.upload({ accountId: account.id, ...parsed });
+      const updated = accountStore.setAvatar(account.id, uploaded.url);
+      return sendJson(response, 200, { success: true, account: updated, avatarUrl: uploaded.url });
+    }
+
+    if (request.method === 'DELETE' && pathname === '/api/account/avatar') {
+      const account = requireAccount(request);
+      const updated = accountStore.setAvatar(account.id, '');
+      return sendJson(response, 200, { success: true, account: updated });
     }
 
     if (request.method === 'GET' && pathname === '/api/account/history') {
@@ -2021,7 +2903,30 @@ const server = http.createServer(async (request, response) => {
 
     const playMatch = /^\/api\/play\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
     if ((request.method === 'GET' || request.method === 'POST') && playMatch) {
+      const titleParam = String(url.searchParams.get('title') || '')
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
       const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam, requestClientId(request));
+      if (titleParam) {
+        job.title = titleParam;
+        if (job.status === 'ready') {
+          const meta = getCachedMeta(playMatch[1], playMatch[2], modeParam);
+          if (meta && !meta.title) {
+            meta.title = titleParam;
+            rememberMeta(playMatch[1], playMatch[2], modeParam, meta);
+          } else if (!meta && fs.existsSync(cacheFiles(playMatch[1], playMatch[2], modeParam).final)) {
+            rememberMeta(playMatch[1], playMatch[2], modeParam, {
+              sid: playMatch[1],
+              vid: playMatch[2],
+              mode: modeParam,
+              title: titleParam,
+              createdAt: Date.now(),
+            });
+          }
+        }
+      }
       return sendJson(response, job.status === 'ready' ? 200 : 202, { success: true, play: publicJob(job) });
     }
 
@@ -2056,6 +2961,7 @@ const server = http.createServer(async (request, response) => {
     if ((request.method === 'GET' || request.method === 'HEAD') && streamMatch) {
       const cache = cacheFiles(streamMatch[1], streamMatch[2], modeParam);
       if (fs.existsSync(cache.final)) {
+        metricsStore.touchCacheAccess(`${streamMatch[1]}_${streamMatch[2]}_${modeParam}`, { hit: true });
         activeStreams.set(cache.base, (activeStreams.get(cache.base) || 0) + 1);
         response.on('close', () => {
           const count = (activeStreams.get(cache.base) || 1) - 1;
@@ -2073,7 +2979,11 @@ const server = http.createServer(async (request, response) => {
 
     throw fail('接口不存在', 404);
   } catch (error) {
-    sendJson(response, error.status || 500, { success: false, error: safeMessage(error), code: error.code || 'ERROR' });
+    const status = error.status || 500;
+    if (metricPath && (status >= 500 || (status >= 400 && status !== 401 && status !== 403))) {
+      metricsStore.recordError({ path: metricPath, status, code: error.code || 'ERROR', message: safeMessage(error) });
+    }
+    sendJson(response, status, { success: false, error: safeMessage(error), code: error.code || 'ERROR' });
   }
 });
 
@@ -2087,13 +2997,19 @@ server.listen(PORT, HOST, () => {
 const maintenance = setInterval(() => {
   pruneState();
   sweepCache();
+  recordSystemSample();
 }, CACHE_SWEEP_MS);
 maintenance.unref();
 setTimeout(() => sweepCache(), 5000).unref();
 
 function shutdown() {
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 4000).unref();
+  try { metricsStore.flush(); } catch {}
+  const finish = () => {
+    try { db.close(); } catch {}
+    process.exit(0);
+  };
+  server.close(finish);
+  setTimeout(finish, 4000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
