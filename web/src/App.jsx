@@ -22,12 +22,7 @@ function detectDirectPlayback() {
 }
 
 let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
-const AUTO_RETRY_PLAY_CODES = new Set([
-  'NO_SOURCE', 'PLAY_FAILED', 'BAD_SOURCE_RESPONSE', 'EMPTY_SOURCE', 'SOURCE_TOO_LARGE',
-  'ERR_BAD_RESPONSE', 'ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE',
-  'EAI_AGAIN', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNREFUSED',
-  'ERR_STREAM_PREMATURE_CLOSE',
-]);
+const AUTO_RETRY_PLAY_DELAYS = [1200, 2500, 4500, 7000, 10000, 14000];
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
 
@@ -1421,7 +1416,7 @@ export default function App() {
   const commentsListRef = useRef(null);
   const loadMoreCommentsRef = useRef(null);
   const pollers = useRef(new Map());
-  const autoRetriedRef = useRef(new Set());
+  const autoRetriedRef = useRef(new Map());
   const toastTimer = useRef(null);
   const historyRef = useRef(history);
   const historyOpenRef = useRef(false);
@@ -1515,7 +1510,6 @@ export default function App() {
   const activeReel = reels[activeIndex];
   const activeKey = activeReel?.key;
   const activePlayStatus = activeReel?.play?.status;
-  const activePlayCode = activeReel?.play?.code;
   const activePlayError = activeReel?.play?.error;
   const activeVid = activeReel?.vid;
   const previousActiveReelRef = useRef(null);
@@ -2205,15 +2199,19 @@ export default function App() {
 
   const pollPlay = useCallback((key, sid, vid) => {
     if (pollers.current.has(key)) return;
+    let failures = 0;
     const timer = setInterval(async () => {
       try {
         const data = await api(`/api/play-status/${sid}/${vid}?mode=${PLAY_MODE}`);
+        failures = 0;
         patchReel(key, { play: data.play });
         if (data.play.status === 'ready' || data.play.status === 'error') {
           clearInterval(timer);
           pollers.current.delete(key);
         }
       } catch (error) {
+        failures += 1;
+        if (failures < 3) return;
         clearInterval(timer);
         pollers.current.delete(key);
         patchReel(key, { play: { status: 'error', error: error.message } });
@@ -2230,7 +2228,7 @@ export default function App() {
     syncCommentCount(reel);
     if (!force && reel.play && ['ready', 'processing', 'queued'].includes(reel.play.status)) return;
     preparing.current.add(key);
-    if (force) {
+    if (force || reel.play?.status === 'error') {
       patchReel(key, { play: null });
       const poller = pollers.current.get(key);
       if (poller) {
@@ -2447,15 +2445,19 @@ export default function App() {
   }, [activeKey, isSuspended, prepareReel]);
 
   useEffect(() => {
-    if (!activeKey || isSuspended || activePlayStatus !== 'error') return undefined;
-    if (!AUTO_RETRY_PLAY_CODES.has(String(activePlayCode || ''))) return undefined;
-    if (/官方暂未开放|需在官方 App 观看/.test(String(activePlayError || ''))) return undefined;
+    if (!activeKey || isSuspended) return undefined;
     const stamp = `${activeKey}:${activeVid || ''}`;
-    if (autoRetriedRef.current.has(stamp)) return undefined;
-    autoRetriedRef.current.add(stamp);
-    const timer = window.setTimeout(() => prepareReel(activeKey, true, true), 1500);
+    if (activePlayStatus !== 'error') {
+      if (activePlayStatus === 'ready') autoRetriedRef.current.delete(stamp);
+      return undefined;
+    }
+    if (/官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/.test(String(activePlayError || ''))) return undefined;
+    const attempts = autoRetriedRef.current.get(stamp) || 0;
+    if (attempts >= AUTO_RETRY_PLAY_DELAYS.length) return undefined;
+    autoRetriedRef.current.set(stamp, attempts + 1);
+    const timer = window.setTimeout(() => prepareReel(activeKey, true, true), AUTO_RETRY_PLAY_DELAYS[attempts]);
     return () => window.clearTimeout(timer);
-  }, [activeKey, activePlayStatus, activePlayCode, activePlayError, activeVid, isSuspended, prepareReel]);
+  }, [activeKey, activePlayStatus, activePlayError, activeVid, isSuspended, prepareReel]);
 
   useEffect(() => {
     const previous = previousActiveReelRef.current;

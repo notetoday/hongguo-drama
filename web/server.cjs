@@ -1493,7 +1493,6 @@ async function runJob(job) {
   const controller = new AbortController();
   job.controller = controller;
   const signal = controller.signal;
-  const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
   const selectReachablePlay = async (result, provider, probeSignal) => {
     const reachable = await pickReachable(result, { signal: probeSignal });
     if (!reachable) {
@@ -1506,16 +1505,14 @@ async function runJob(job) {
     }
     return next;
   };
-  try {
-    if (signal.aborted) throw cancelledError();
-    job.phase = '获取片源';
-    job.progress = 3;
+  const fetchPlaySource = async (forceFresh) => {
+    const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
     let play = null;
     let lastResult = null;
     let retryable = false;
     const attempts = [
-      { quality: '720p', allowLowerQuality: true, force: job.retrySource === true, forced: false },
-      { quality: 'auto', allowLowerQuality: true, force: job.retrySource === true, forced: false },
+      { quality: '720p', allowLowerQuality: true, force: forceFresh || job.retrySource === true, forced: false },
+      { quality: 'auto', allowLowerQuality: true, force: forceFresh || job.retrySource === true, forced: false },
       { quality: '1080p', allowLowerQuality: true, force: true, forced: true },
       { quality: '720p', allowLowerQuality: true, force: true, forced: true },
     ];
@@ -1548,41 +1545,62 @@ async function runJob(job) {
         break;
       }
     }
+    return { play, lastResult };
+  };
+  try {
     if (signal.aborted) throw cancelledError();
-    if (!play?.url) throw fail(lastResult?.error || '未取得可播放片源', 502, 'NO_SOURCE');
-    job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
-
-    if (play.publicFallback) {
-      job.status = 'ready';
-      job.progress = 100;
-      job.phase = '就绪（官方公开片源）';
-      job.remoteUrl = play.url;
-      job.remoteAt = Date.now();
-      job.updatedAt = Date.now();
-      job.clients = new Set();
-      return;
-    }
-
-    const candidates = playSourceCandidates(play);
-    for (let index = 0; index < candidates.length; index += 1) {
+    job.phase = '获取片源';
+    job.progress = 3;
+    for (let round = 0; round < 2; round += 1) {
       if (signal.aborted) throw cancelledError();
-      const candidate = candidates[index];
-      job.directUrl = !candidate.contentKey && /^https?:\/\//i.test(candidate.url) ? candidate.url : null;
-      try {
-        await preparePlaySource(job, candidate, signal);
-        return;
-      } catch (error) {
-        if (isCancelled(job, error)) throw cancelledError();
-        if (!isRetryablePlaySourceError(error) || index === candidates.length - 1) throw error;
-        job.streaming = false;
-        job.streamPath = null;
-        job.streamCapable = false;
-        job.phase = '切换片源节点';
+      if (round > 0) {
+        job.phase = '重新获取片源';
         job.progress = 3;
-        console.warn(`[web] 片源请求失败，自动切换候选地址（${index + 1}/${candidates.length}）sid=${sid} vid=${vid} host=${playHostTarget(candidate.url)?.host || '未知'}: ${safeMessage(error)}`);
-        await fsp.rm(files.partial, { force: true }).catch(() => {});
-        await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+        console.warn(`[web] 候选地址均失败，重新获取片源 sid=${sid} vid=${vid} mode=${mode}`);
       }
+      const { play, lastResult } = await fetchPlaySource(round > 0);
+      if (signal.aborted) throw cancelledError();
+      if (!play?.url) throw fail(lastResult?.error || '未取得可播放片源', 502, 'NO_SOURCE');
+      job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
+
+      if (play.publicFallback) {
+        job.status = 'ready';
+        job.progress = 100;
+        job.phase = '就绪（官方公开片源）';
+        job.remoteUrl = play.url;
+        job.remoteAt = Date.now();
+        job.updatedAt = Date.now();
+        job.clients = new Set();
+        return;
+      }
+
+      const candidates = playSourceCandidates(play);
+      if (!candidates.length) throw fail('未取得可播放片源', 502, 'NO_SOURCE');
+      let retryableError = null;
+      for (let index = 0; index < candidates.length; index += 1) {
+        if (signal.aborted) throw cancelledError();
+        const candidate = candidates[index];
+        job.directUrl = !candidate.contentKey && /^https?:\/\//i.test(candidate.url) ? candidate.url : null;
+        try {
+          await preparePlaySource(job, candidate, signal);
+          return;
+        } catch (error) {
+          if (isCancelled(job, error)) throw cancelledError();
+          if (!isRetryablePlaySourceError(error)) throw error;
+          retryableError = error;
+          job.streaming = false;
+          job.streamPath = null;
+          job.streamCapable = false;
+          await fsp.rm(files.partial, { force: true }).catch(() => {});
+          await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+          if (index === candidates.length - 1) break;
+          job.phase = '切换片源节点';
+          job.progress = 3;
+          console.warn(`[web] 片源请求失败，自动切换候选地址（${index + 1}/${candidates.length}）sid=${sid} vid=${vid} host=${playHostTarget(candidate.url)?.host || '未知'}: ${safeMessage(error)}`);
+        }
+      }
+      if (round === 0 && retryableError) continue;
+      if (retryableError) throw retryableError;
     }
   } catch (error) {
     if (isCancelled(job, error)) {
@@ -1598,6 +1616,10 @@ async function runJob(job) {
       metricsStore.increment('jobsFailed');
       console.error(`[web] 任务失败 sid=${sid} vid=${vid} mode=${mode} phase=${job.phase} code=${job.code}: ${safeMessage(error)}`);
     }
+    job.directUrl = null;
+    job.streaming = false;
+    job.streamPath = null;
+    job.streamCapable = false;
     await fsp.rm(files.partial, { force: true }).catch(() => {});
     await fsp.rm(files.decrypted, { force: true }).catch(() => {});
   } finally {
