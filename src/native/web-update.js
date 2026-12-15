@@ -93,7 +93,7 @@ async function fetchRemotePackage({ repo, branch, token = '', file = 'package.js
 async function checkForUpdate({ currentVersion, repo, branch, token = '', get, now = Date.now } = {}) {
   const current = normalizeVersion(currentVersion);
   if (!current) throw updateError('当前版本号无效', 'UPDATE_VERSION_INVALID', 500);
-  const pkg = await fetchRemotePackage({ repo, branch, token, file: 'package.json', get });
+  const pkg = await fetchRemotePackage({ repo, branch, token, file: 'web/package.json', get });
   const latest = normalizeVersion(pkg?.version);
   if (!latest) throw updateError('远端版本号无效', 'UPDATE_SOURCE_INVALID', 502);
   return {
@@ -134,6 +134,7 @@ function defaultRun(command, args, { cwd, timeout = 120000 } = {}) {
 function createWebUpdater({
   rootDir,
   currentVersion,
+  upstreamVersion = '',
   repo = DEFAULT_UPDATE_REPO,
   branch = DEFAULT_UPDATE_BRANCH,
   remote = 'origin',
@@ -168,6 +169,7 @@ function createWebUpdater({
   function snapshot() {
     return {
       currentVersion: current,
+      upstreamVersion: normalizeVersion(upstreamVersion) || String(upstreamVersion || ''),
       repo,
       branch,
       remote,
@@ -228,27 +230,18 @@ function createWebUpdater({
     });
 
     job.step = '校验远端版本';
-    const rootPackageRaw = await runStep('git', ['show', 'FETCH_HEAD:package.json'], {
-      code: 'UPDATE_SOURCE_INVALID',
-      message: '无法读取远端版本文件',
-    });
     const webPackageRaw = await runStep('git', ['show', 'FETCH_HEAD:web/package.json'], {
       code: 'UPDATE_SOURCE_INVALID',
       message: '无法读取远端 Web 版本文件',
     });
-    let rootPackage;
     let webPackage;
     try {
-      rootPackage = JSON.parse(rootPackageRaw);
       webPackage = JSON.parse(webPackageRaw);
     } catch {
       throw updateError('远端版本文件格式无效', 'UPDATE_SOURCE_INVALID', 502);
     }
-    const latest = normalizeVersion(rootPackage?.version);
+    const latest = normalizeVersion(webPackage?.version);
     if (!latest) throw updateError('远端版本号无效', 'UPDATE_SOURCE_INVALID', 502);
-    if (normalizeVersion(webPackage?.version) !== latest) {
-      throw updateError('远端前后端版本号不一致，已取消升级', 'UPDATE_VERSION_MISMATCH', 502);
-    }
     if (compareVersions(latest, current) <= 0) {
       lastCheck = {
         currentVersion: current,

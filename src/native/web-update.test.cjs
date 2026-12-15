@@ -47,7 +47,7 @@ test('update version helpers and config sanitize values', () => {
   assert.equal(fallback.remote, 'origin');
 });
 
-test('checkForUpdate fetches remote package.json and compares versions', async () => {
+test('checkForUpdate fetches remote web/package.json and compares versions', async () => {
   const calls = [];
   const get = async (url, config) => {
     calls.push({ url, config });
@@ -70,7 +70,7 @@ test('checkForUpdate fetches remote package.json and compares versions', async (
     branch: 'main',
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://api.github.com/repos/owner/repo/contents/package.json?ref=main');
+  assert.equal(calls[0].url, 'https://api.github.com/repos/owner/repo/contents/web/package.json?ref=main');
   assert.equal(calls[0].config.headers.Authorization, 'Bearer secret-token');
   assert.equal(calls[0].config.headers.Accept, 'application/vnd.github.raw+json');
 
@@ -109,7 +109,6 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
     if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
     if (key === 'git status --porcelain') return '';
     if (key === 'git fetch --no-tags origin main') return '';
-    if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0');
     if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
     if (key === 'git merge --ff-only FETCH_HEAD') return '';
     if (key === 'npm ci --no-audit --no-fund') return '';
@@ -119,6 +118,7 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
   const updater = createWebUpdater({
     rootDir: root,
     currentVersion: '9.4.0',
+    upstreamVersion: '9.5.0',
     repo: 'owner/repo',
     branch: 'main',
     remote: 'origin',
@@ -136,6 +136,8 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
   assert.equal(state.job.latestVersion, '9.5.0');
   assert.equal(state.check.latestVersion, '9.5.0');
   assert.equal(state.check.updateAvailable, true);
+  assert.equal(state.upstreamVersion, '9.5.0');
+  assert.equal(state.currentVersion, '9.4.0');
   assert.equal(restarted, 1);
   assert.equal(completions.length, 1);
   assert.equal(completions[0].ok, true);
@@ -154,7 +156,6 @@ test('web updater can finish without automatic restart', async () => {
     if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
     if (key === 'git status --porcelain') return '';
     if (key === 'git fetch --no-tags origin main') return '';
-    if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0');
     if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
     return '';
   };
@@ -204,7 +205,6 @@ test('web updater guards repository state and unavailable versions', async () =>
       const key = args.join(' ');
       if (key === 'rev-parse --abbrev-ref HEAD') return 'main';
       if (key === 'status --porcelain') return '';
-      if (key === 'show FETCH_HEAD:package.json') return packageJson('9.5.0');
       if (key === 'show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
       return '';
     },
@@ -215,7 +215,7 @@ test('web updater guards repository state and unavailable versions', async () =>
   assert.equal(sameState.job.code, 'UPDATE_NOT_AVAILABLE');
 });
 
-test('web updater rejects concurrent upgrades and mismatched web version', async () => {
+test('web updater rejects concurrent upgrades and only compares web version', async () => {
   const root = tempRepo();
   let release;
   const blocker = new Promise((resolve) => { release = resolve; });
@@ -233,19 +233,20 @@ test('web updater rejects concurrent upgrades and mismatched web version', async
   release();
   await updater.waitForCompletion();
 
-  const mismatch = createWebUpdater({
+  const sameWeb = createWebUpdater({
     rootDir: tempRepo(),
-    currentVersion: '9.4.0',
+    currentVersion: '9.5.0',
+    upstreamVersion: '9.4.0',
     run: async (command, args) => {
       const key = args.join(' ');
       if (key === 'rev-parse --abbrev-ref HEAD') return 'main';
       if (key === 'status --porcelain') return '';
-      if (key === 'show FETCH_HEAD:package.json') return packageJson('9.5.0');
-      if (key === 'show FETCH_HEAD:web/package.json') return packageJson('9.4.0');
+      if (key === 'show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
       return '';
     },
   });
-  mismatch.startUpgrade();
-  const state = await mismatch.waitForCompletion();
-  assert.equal(state.job.code, 'UPDATE_VERSION_MISMATCH');
+  sameWeb.startUpgrade();
+  const state = await sameWeb.waitForCompletion();
+  assert.equal(state.job.status, 'error');
+  assert.equal(state.job.code, 'UPDATE_NOT_AVAILABLE');
 });

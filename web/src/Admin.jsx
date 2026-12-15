@@ -1115,7 +1115,8 @@ export default function AdminApp() {
                   <article className="admin-panel">
                     <h2>服务器</h2>
                     <dl className="admin-facts">
-                      <div><dt>版本</dt><dd>{overview.server?.version || '-'}</dd></div>
+                      <div><dt>Web 版本</dt><dd>{overview.server?.version || '-'}</dd></div>
+                      <div><dt>上游版本</dt><dd>{overview.server?.upstreamVersion || '-'}</dd></div>
                       <div><dt>运行时间</dt><dd>{formatUptime(overview.server?.uptime)}</dd></div>
                       <div><dt>监听</dt><dd>{overview.server?.host}:{overview.server?.port}</dd></div>
                       <div><dt>Node</dt><dd>{overview.server?.node || '-'}</dd></div>
@@ -1750,10 +1751,11 @@ export default function AdminApp() {
                 <article className="admin-panel">
                   <h2>版本更新</h2>
                   <p className="admin-muted">
-                    当前版本 v{updateData?.currentVersion || settingsData.runtime?.version || '-'}
+                    当前 Web 版本 v{updateData?.currentVersion || settingsData.runtime?.version || '-'}
                     {updateData ? ` · 更新源 ${updateData.repo}（${updateData.branch}）` : ''}
                   </p>
                   <dl className="admin-facts">
+                    <div><dt>上游同步版本</dt><dd>v{updateData?.upstreamVersion || settingsData.runtime?.upstreamVersion || '-'}</dd></div>
                     <div><dt>远端最新版本</dt><dd>{updateData?.check ? `v${updateData.check.latestVersion}` : '尚未检查'}</dd></div>
                     <div><dt>最近检查</dt><dd>{updateData?.check?.checkedAt ? formatDate(updateData.check.checkedAt) : '-'}</dd></div>
                     <div><dt>部署方式</dt><dd>{updateData?.gitSupported === false ? '非 Git 仓库，需手动升级' : 'Git 仓库，支持在线升级'}</dd></div>
@@ -1860,7 +1862,8 @@ export default function AdminApp() {
                     <h2 className="admin-subtitle">运行环境</h2>
                     <dl className="admin-facts">
                       <div><dt>监听</dt><dd>{settingsData.env?.host}:{settingsData.env?.port}</dd></div>
-                      <div><dt>版本</dt><dd>{settingsData.runtime?.version || '-'}</dd></div>
+                      <div><dt>Web 版本</dt><dd>{settingsData.runtime?.version || '-'}</dd></div>
+                      <div><dt>上游版本</dt><dd>{settingsData.runtime?.upstreamVersion || '-'}</dd></div>
                       <div><dt>Node</dt><dd>{settingsData.runtime?.node || '-'}</dd></div>
                       <div><dt>平台</dt><dd>{settingsData.runtime?.platform} / {settingsData.runtime?.arch}</dd></div>
                       <div><dt>PID</dt><dd>{settingsData.runtime?.pid}</dd></div>

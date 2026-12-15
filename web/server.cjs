@@ -24,7 +24,8 @@ const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const hongguoAccount = require('./account.cjs');
-const APP_VERSION = require('../package.json').version;
+const UPSTREAM_VERSION = require('../package.json').version;
+const WEB_VERSION = require('./package.json').version;
 const ROOT_DIR = path.resolve(__dirname, '..');
 const UPDATE_CONFIG = resolveUpdateConfig(process.env);
 const STARTED_AT = Date.now();
@@ -121,7 +122,8 @@ const metricsStore = createAdminMetricsStore({
 });
 const webUpdater = createWebUpdater({
   rootDir: ROOT_DIR,
-  currentVersion: APP_VERSION,
+  currentVersion: WEB_VERSION,
+  upstreamVersion: UPSTREAM_VERSION,
   ...UPDATE_CONFIG,
   restart: () => restartForUpdate(),
   onComplete: ({ ok, job, latestVersion, error }) => {
@@ -2064,7 +2066,7 @@ const server = http.createServer(async (request, response) => {
         const state = webUpdater.startUpgrade();
         recordAudit(request, 'system.upgrade_start', {
           target: state.job.latestVersion ? `v${state.job.latestVersion}` : '系统更新',
-          detail: `开始在线升级（当前 v${APP_VERSION}）`,
+          detail: `开始在线升级（当前 v${WEB_VERSION}）`,
         });
         return sendJson(response, 202, { success: true, ...webUpdater.getState() });
       }
@@ -2106,7 +2108,8 @@ const server = http.createServer(async (request, response) => {
           success: true,
           now: Date.now(),
           server: {
-            version: APP_VERSION,
+            version: WEB_VERSION,
+            upstreamVersion: UPSTREAM_VERSION,
             node: process.version,
             platform: process.platform,
             uptime: Math.floor(process.uptime()),
@@ -2595,7 +2598,8 @@ const server = http.createServer(async (request, response) => {
               : null,
           },
           runtime: {
-            version: APP_VERSION,
+            version: WEB_VERSION,
+            upstreamVersion: UPSTREAM_VERSION,
             node: process.version,
             platform: process.platform,
             arch: process.arch,
