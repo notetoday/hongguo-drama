@@ -62,9 +62,10 @@
 
 - 前台不展示进入管理后台的入口，`/admin` 仅通过直接访问进入。
 - 未配置管理员密码时，首次访问 `/admin` 在页面设置管理员账号名（3–24 位）和密码（8–128 位），分别写入 `web/.data/admin-username` 与 `web/.data/admin-password`（权限 600）并自动登录；也支持 `ADMIN_USERNAME`／`ADMIN_PASSWORD`（及对应 `*_FILE`）环境变量，文件优先于环境变量。
-- 后台登录必须同时校验管理员账号名与密码，失败统一提示不泄露具体项；修改账号名或密码后清除全部后台会话并记录审计日志。
-- 头像通过 GitHub Contents API 存储，配置项为 `GITHUB_AVATAR_TOKEN`（兼容 `GITHUB_TOKEN`）、`GITHUB_AVATAR_REPO`、可选 `GITHUB_AVATAR_BRANCH`／`GITHUB_AVATAR_PATH`／`GITHUB_AVATAR_CDN`；Token 仅在服务端使用，不得暴露给前端或日志。
+- 后台登录必须同时校验管理员账号名与密码，失败统一提示不泄露具体项；管理员账号密码在前台通用，首次前台登录自动创建并关联本地用户资料，管理员账号名不得与既有本地用户名冲突；修改账号名或密码后清除全部后台会话及对应管理员前台会话并记录审计日志。
+- 头像通过 GitHub Contents API 存储，可在管理后台“系统设置 → 头像图床（GitHub）”配置仓库、分支、路径、CDN 与 Token，也支持环境变量 `GITHUB_AVATAR_TOKEN`（兼容 `GITHUB_TOKEN`）、`GITHUB_AVATAR_REPO`、可选 `GITHUB_AVATAR_BRANCH`／`GITHUB_AVATAR_PATH`／`GITHUB_AVATAR_CDN`；后台配置优先于环境变量，Token 加密保存于服务端（`web/.data/avatar-storage.key`）且不得暴露给前端或日志。
 - 头像仅允许 PNG／JPEG／WebP／GIF，单张不超过 2MB，禁止 SVG；文件路径按账号与内容哈希生成不可变路径；未配置图床返回 `AVATAR_STORAGE_NOT_CONFIGURED`，默认直链要求仓库公开或配置 CDN。
+- 后台缓存与任务列表在标题缺失时通过剧集接口回填「剧名 + 第N集」并写回缓存元数据，任务搜索支持剧名、sid / vid 与错误信息。
 
 ## 对外回复方式
 

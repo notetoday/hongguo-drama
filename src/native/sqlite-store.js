@@ -49,6 +49,11 @@ function ensureSchema(db) {
       registration_enabled INTEGER NOT NULL,
       maintenance_mode INTEGER NOT NULL,
       announcement TEXT NOT NULL DEFAULT '',
+      avatar_repo TEXT NOT NULL DEFAULT '',
+      avatar_branch TEXT NOT NULL DEFAULT 'main',
+      avatar_path TEXT NOT NULL DEFAULT 'avatars',
+      avatar_cdn TEXT NOT NULL DEFAULT '',
+      avatar_token TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS admin_audit (
@@ -76,6 +81,18 @@ function ensureSchema(db) {
   }
   if (!accountColumns.has('avatar_url')) {
     db.exec("ALTER TABLE local_accounts ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+  }
+  const settingsColumns = new Set(db.prepare('PRAGMA table_info(site_settings)').all().map(row => row.name));
+  for (const [column, definition] of [
+    ['avatar_repo', "TEXT NOT NULL DEFAULT ''"],
+    ['avatar_branch', "TEXT NOT NULL DEFAULT 'main'"],
+    ['avatar_path', "TEXT NOT NULL DEFAULT 'avatars'"],
+    ['avatar_cdn', "TEXT NOT NULL DEFAULT ''"],
+    ['avatar_token', "TEXT NOT NULL DEFAULT ''"],
+  ]) {
+    if (!settingsColumns.has(column)) {
+      db.exec(`ALTER TABLE site_settings ADD COLUMN ${column} ${definition}`);
+    }
   }
 }
 

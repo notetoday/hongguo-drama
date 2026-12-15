@@ -423,6 +423,13 @@ function createLocalAccountStore({
     });
   }
 
+  function assertNotBanned(record, current) {
+    if (!banActive(record, current)) return;
+    const expiresAt = Number(record.banExpiresAt) || 0;
+    const suffix = expiresAt > 0 ? `，解封时间：${new Date(expiresAt).toISOString()}` : '';
+    throw accountError(`账号已被封禁${suffix}`, 'ACCOUNT_BANNED', 403);
+  }
+
   function login({ username: rawUsername, password } = {}) {
     const username = normalizeUsername(rawUsername);
     const key = usernameKey(username);
@@ -431,17 +438,91 @@ function createLocalAccountStore({
       throw accountError('用户名或密码错误', 'INVALID_CREDENTIALS', 401);
     }
     const current = now();
-    if (banActive(record, current)) {
-      const expiresAt = Number(record.banExpiresAt) || 0;
-      const suffix = expiresAt > 0 ? `，解封时间：${new Date(expiresAt).toISOString()}` : '';
-      throw accountError(`账号已被封禁${suffix}`, 'ACCOUNT_BANNED', 403);
-    }
+    assertNotBanned(record, current);
     return mutate(() => {
       if (record.banned === true) clearBanFields(record);
       pruneSessions();
       const token = issueSession(record.id);
       return { account: publicAccount(record), token };
     });
+  }
+
+  function loginAdminProfile({ username: rawUsername } = {}) {
+    const username = normalizeUsername(rawUsername);
+    const key = usernameKey(username);
+    if (!key) throw accountError('用户名无效', 'USERNAME_INVALID');
+    const current = now();
+    let record = document.accounts.find(item => item.usernameKey === key);
+    if (record) {
+      assertNotBanned(record, current);
+      return mutate(() => {
+        if (record.banned === true) clearBanFields(record);
+        pruneSessions();
+        const token = issueSession(record.id);
+        return { account: publicAccount(record), token };
+      });
+    }
+    if (document.accounts.length >= maxAccounts) {
+      throw accountError('账号数量已达上限', 'ACCOUNT_LIMIT', 503);
+    }
+    const { salt, hash } = hashPassword(crypto.randomBytes(32).toString('base64url'));
+    record = {
+      id: crypto.randomUUID(),
+      username,
+      usernameKey: key,
+      nickname: '',
+      avatarUrl: '',
+      salt,
+      hash,
+      createdAt: current,
+      updatedAt: current,
+      history: [],
+      progress: {},
+    };
+    return mutate(() => {
+      pruneSessions();
+      document.accounts.push(record);
+      const token = issueSession(record.id);
+      return { account: publicAccount(record), token };
+    });
+  }
+
+  function hasAccountUsername(username, exceptUsername = '') {
+    const key = usernameKey(username);
+    if (!key) return false;
+    const exceptKey = exceptUsername ? usernameKey(exceptUsername) : '';
+    return document.accounts.some(item => item.usernameKey === key && item.usernameKey !== exceptKey);
+  }
+
+  function renameAdminProfile(previousUsername, nextUsername) {
+    const previousKey = usernameKey(previousUsername);
+    const username = normalizeUsername(nextUsername);
+    const nextKey = usernameKey(username);
+    if (!previousKey || !nextKey) return { account: null, removedSessions: 0 };
+    const record = document.accounts.find(item => item.usernameKey === previousKey);
+    if (!record) return { account: null, removedSessions: 0 };
+    if (nextKey !== previousKey && document.accounts.some(item => item.usernameKey === nextKey)) {
+      throw accountError('该用户名已被使用', 'USERNAME_TAKEN', 409);
+    }
+    let removedSessions = 0;
+    mutate(() => {
+      record.username = username;
+      record.usernameKey = nextKey;
+      record.updatedAt = now();
+      for (const [hash, session] of Object.entries(document.sessions)) {
+        if (session?.accountId !== record.id) continue;
+        delete document.sessions[hash];
+        removedSessions += 1;
+      }
+    });
+    return { account: publicAccount(record), removedSessions };
+  }
+
+  function revokeAdminProfileSessions(username) {
+    const key = usernameKey(username);
+    const record = key ? document.accounts.find(item => item.usernameKey === key) : null;
+    if (!record) return { account: null, removed: 0 };
+    return revokeSessions(record.id);
   }
 
   function logout(token) {
@@ -746,6 +827,10 @@ function createLocalAccountStore({
     dbPath,
     register,
     login,
+    loginAdminProfile,
+    hasAccountUsername,
+    renameAdminProfile,
+    revokeAdminProfileSessions,
     logout,
     setNickname,
     setAvatar,

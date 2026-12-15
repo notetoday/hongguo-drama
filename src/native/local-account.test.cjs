@@ -97,6 +97,47 @@ test('local account reserves custom admin username and separators', () => {
   assert.ok(store.register({ username: 'boss02', password: 'secret123' }).token);
 });
 
+test('local account supports shared admin profile and keeps it synchronized on rename', () => {
+  const { store, dbPath } = tempStore({ getAdminUsername: () => 'Boss_01' });
+  const opened = store.loginAdminProfile({ username: 'Boss_01' });
+  assert.equal(opened.account.username, 'Boss_01');
+  assert.ok(store.authenticate(opened.token));
+  assert.throws(
+    () => store.login({ username: 'boss_01', password: 'not-the-admin-password' }),
+    { code: 'INVALID_CREDENTIALS' },
+  );
+  const second = store.loginAdminProfile({ username: 'boss_01' });
+  assert.equal(second.account.id, opened.account.id);
+  assert.ok(store.authenticate(second.token));
+
+  assert.equal(store.hasAccountUsername('BOSS_01'), true);
+  assert.equal(store.hasAccountUsername('BOSS_01', 'Boss_01'), false);
+
+  const regular = store.register({ username: 'other_user', password: 'secret123' });
+  assert.throws(() => store.renameAdminProfile('Boss_01', 'other_user'), { code: 'USERNAME_TAKEN', status: 409 });
+  assert.equal(store.authenticate(opened.token).username, 'Boss_01');
+
+  const renamed = store.renameAdminProfile('Boss_01', 'Boss_02');
+  assert.equal(renamed.account.username, 'Boss_02');
+  assert.equal(renamed.removedSessions, 2);
+  assert.equal(store.authenticate(opened.token), null);
+  assert.equal(store.authenticate(second.token), null);
+  assert.equal(store.authenticate(regular.token).username, 'other_user');
+  assert.equal(store.hasAccountUsername('Boss_02'), true);
+  assert.equal(store.hasAccountUsername('Boss_01'), false);
+
+  const renamedLogin = store.loginAdminProfile({ username: 'Boss_02' });
+  assert.equal(renamedLogin.account.id, opened.account.id);
+  const revoked = store.revokeAdminProfileSessions('boss_02');
+  assert.equal(revoked.removed, 1);
+  assert.equal(store.authenticate(renamedLogin.token), null);
+
+  const chinese = store.loginAdminProfile({ username: '管理员甲' });
+  assert.equal(chinese.account.username, '管理员甲');
+  const reloaded = createLocalAccountStore({ dbPath });
+  assert.ok(reloaded.listAccounts().accounts.some(item => item.username === '管理员甲'));
+});
+
 test('local account syncs history and progress by latest timestamp', () => {
   const { store } = tempStore();
   const { account, token } = store.register({ username: 'sync_user', password: 'secret123' });

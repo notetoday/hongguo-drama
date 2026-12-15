@@ -269,6 +269,12 @@ export default function AdminApp() {
     registrationEnabled: true,
     maintenanceMode: false,
     announcement: '',
+    avatarRepo: '',
+    avatarBranch: 'main',
+    avatarPath: 'avatars',
+    avatarCdn: '',
+    avatarToken: '',
+    avatarClearToken: false,
   });
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [usernameForm, setUsernameForm] = useState({ currentPassword: '', newUsername: '' });
@@ -370,6 +376,12 @@ export default function AdminApp() {
               registrationEnabled: data.settings?.registrationEnabled !== false,
               maintenanceMode: data.settings?.maintenanceMode === true,
               announcement: data.settings?.announcement || '',
+              avatarRepo: data.avatarStorage?.repo || '',
+              avatarBranch: data.avatarStorage?.branch || 'main',
+              avatarPath: data.avatarStorage?.path || 'avatars',
+              avatarCdn: data.avatarStorage?.cdn || '',
+              avatarToken: '',
+              avatarClearToken: false,
             });
           }
         }
@@ -839,6 +851,24 @@ export default function AdminApp() {
       body: JSON.stringify(payload),
     }), () => {
       setNotice('系统设置已保存');
+    });
+  };
+
+  const saveAvatarStorage = (event) => {
+    event.preventDefault();
+    const avatarStorage = {
+      repo: settingsForm.avatarRepo.trim(),
+      branch: settingsForm.avatarBranch.trim() || 'main',
+      path: settingsForm.avatarPath.trim() || 'avatars',
+      cdn: settingsForm.avatarCdn.trim(),
+    };
+    if (settingsForm.avatarClearToken) avatarStorage.clearToken = true;
+    else if (settingsForm.avatarToken.trim()) avatarStorage.token = settingsForm.avatarToken.trim();
+    runAction('avatar-storage', () => adminApi('/api/admin/settings', {
+      method: 'POST',
+      body: JSON.stringify({ avatarStorage }),
+    }), () => {
+      setNotice('头像图床设置已保存');
     });
   };
 
@@ -1365,7 +1395,7 @@ export default function AdminApp() {
         {tab === 'jobs' && (
           <section className="admin-section">
             <form className="admin-toolbar" onSubmit={(event) => { event.preventDefault(); setJobPage(1); setJobQuery(jobQueryDraft.trim()); }}>
-              <input value={jobQueryDraft} onChange={(event) => setJobQueryDraft(event.target.value)} placeholder="搜索 sid / vid 或错误信息" maxLength={80} />
+              <input value={jobQueryDraft} onChange={(event) => setJobQueryDraft(event.target.value)} placeholder="搜索剧名、sid / vid 或错误信息" maxLength={80} />
               <select value={jobStatus} onChange={(event) => { setJobPage(1); setJobStatus(event.target.value); }}>
                 <option value="all">全部状态</option>
                 {Object.entries(JOB_STATUS_LABELS).map(([value, label]) => (
@@ -1399,7 +1429,8 @@ export default function AdminApp() {
                   {jobs.jobs.map((job) => (
                     <tr key={`${job.sid}-${job.vid}-${job.mode}`}>
                       <td>
-                        <strong>{job.sid} / {job.vid}</strong>
+                        <strong>{job.title || `${job.sid} / ${job.vid}`}</strong>
+                        {job.title && <small>{job.sid} / {job.vid}</small>}
                         {job.error && <small>{job.code ? `[${job.code}] ` : ''}{job.error}</small>}
                       </td>
                       <td><span className="admin-badge">{job.mode === 'direct' ? '直链' : '转码'}</span></td>
@@ -1749,6 +1780,87 @@ export default function AdminApp() {
                   </form>
                 </article>
                 <article className="admin-panel">
+                  <h2>头像图床（GitHub）</h2>
+                  <p className="admin-muted">
+                    用于前台用户头像上传，文件通过 GitHub Contents API 写入独立仓库路径；Token 仅保存在服务端且不会回显。
+                    {' '}当前状态：{settingsData.avatarStorage?.configured ? '已配置' : '未配置'}
+                    {' '}· Token 来源：{settingsData.avatarStorage?.tokenSource === 'settings' ? '后台设置' : settingsData.avatarStorage?.tokenSource === 'env' ? '环境变量' : '未配置'}
+                  </p>
+                  <form className="admin-form" onSubmit={saveAvatarStorage}>
+                    <div className="admin-form-grid">
+                      <label className="admin-field">
+                        <span>仓库（owner/repo）</span>
+                        <input
+                          type="text"
+                          value={settingsForm.avatarRepo}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, avatarRepo: event.target.value }))}
+                          placeholder="owner/repo"
+                          maxLength={200}
+                        />
+                      </label>
+                      <label className="admin-field">
+                        <span>分支</span>
+                        <input
+                          type="text"
+                          value={settingsForm.avatarBranch}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, avatarBranch: event.target.value }))}
+                          placeholder="main"
+                          maxLength={100}
+                        />
+                      </label>
+                      <label className="admin-field">
+                        <span>存放路径</span>
+                        <input
+                          type="text"
+                          value={settingsForm.avatarPath}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, avatarPath: event.target.value }))}
+                          placeholder="avatars"
+                          maxLength={255}
+                        />
+                      </label>
+                      <label className="admin-field">
+                        <span>CDN 前缀（可选）</span>
+                        <input
+                          type="text"
+                          value={settingsForm.avatarCdn}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, avatarCdn: event.target.value }))}
+                          placeholder="https://cdn.example.com/images"
+                          maxLength={500}
+                        />
+                      </label>
+                    </div>
+                    <label className="admin-field">
+                      <span>GitHub Token</span>
+                      <input
+                        type="password"
+                        value={settingsForm.avatarToken}
+                        onChange={(event) => setSettingsForm(form => ({ ...form, avatarToken: event.target.value, avatarClearToken: false }))}
+                        placeholder={settingsData.avatarStorage?.tokenConfigured ? '已配置，留空保持不变' : '具有仓库 contents 写入权限的 Token'}
+                        autoComplete="off"
+                        maxLength={512}
+                      />
+                      <small>Token 保存后加密存储；留空不会覆盖已保存的 Token。默认直链要求仓库公开，私有仓库请配置 CDN 前缀。</small>
+                    </label>
+                    <div className="admin-checks">
+                      <label className="admin-check">
+                        <input
+                          type="checkbox"
+                          checked={settingsForm.avatarClearToken}
+                          onChange={(event) => setSettingsForm(form => ({
+                            ...form,
+                            avatarClearToken: event.target.checked,
+                            avatarToken: event.target.checked ? '' : form.avatarToken,
+                          }))}
+                        />
+                        <span>清除后台保存的 Token（环境变量配置不受影响）</span>
+                      </label>
+                    </div>
+                    <button type="submit" className="admin-primary" disabled={actionBusy === 'avatar-storage'}>
+                      {actionBusy === 'avatar-storage' ? '保存中…' : '保存头像图床'}
+                    </button>
+                  </form>
+                </article>
+                <article className="admin-panel">
                   <h2>版本更新</h2>
                   <p className="admin-muted">
                     当前 Web 版本 v{updateData?.currentVersion || settingsData.runtime?.version || '-'}
@@ -1871,7 +1983,7 @@ export default function AdminApp() {
                       <div><dt>缓存目录</dt><dd>{settingsData.env?.cacheDir}</dd></div>
                       <div><dt>数据目录</dt><dd>{settingsData.env?.dataDir}</dd></div>
                       <div><dt>数据库</dt><dd>{settingsData.env?.dbFile}</dd></div>
-                      <div><dt>头像图床</dt><dd>{settingsData.env?.avatarStorage ? `GitHub · ${settingsData.env.avatarStorage.repo} (${settingsData.env.avatarStorage.branch}/${settingsData.env.avatarStorage.path})` : '未配置'}</dd></div>
+                      <div><dt>头像图床</dt><dd>{settingsData.avatarStorage?.configured ? `GitHub · ${settingsData.avatarStorage.repo} (${settingsData.avatarStorage.branch}/${settingsData.avatarStorage.path}) · Token 来源：${settingsData.avatarStorage.tokenSource === 'settings' ? '后台设置' : '环境变量'}` : '未配置'}</dd></div>
                       <div><dt>管理员账号</dt><dd>{settingsData.runtime?.adminUsername || '-'}</dd></div>
                       <div><dt>账号来源</dt><dd>{settingsData.runtime?.adminUsernameSource === 'file' ? '账号文件' : settingsData.runtime?.adminUsernameSource === 'env' ? '环境变量' : '默认 admin'}</dd></div>
                       <div><dt>账号文件</dt><dd>{settingsData.runtime?.adminUsernameFile || '-'}</dd></div>

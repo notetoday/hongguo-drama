@@ -22,6 +22,7 @@ const { createAdminAuditStore } = require('../src/native/admin-audit');
 const { createAdminMetricsStore } = require('../src/native/admin-metrics');
 const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
+const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const hongguoAccount = require('./account.cjs');
 const UPSTREAM_VERSION = require('../package.json').version;
@@ -41,6 +42,7 @@ const ADMIN_COOKIE = 'mc_admin';
 const ADMIN_SESSION_TTL_MS = Math.max(60 * 1000, Number(process.env.ADMIN_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
 const ADMIN_PASSWORD_FILE = process.env.ADMIN_PASSWORD_FILE || path.join(DATA_DIR, 'admin-password');
 const ADMIN_USERNAME_FILE = process.env.ADMIN_USERNAME_FILE || path.join(DATA_DIR, 'admin-username');
+const AVATAR_SECRET_KEY_FILE = path.join(DATA_DIR, 'avatar-storage.key');
 const ADMIN_USERNAME_PATTERN = /^[A-Za-z0-9_\u4e00-\u9fff]{3,24}$/;
 
 function normalizeAdminUsername(value) {
@@ -112,6 +114,140 @@ const settingsStore = createSiteSettingsStore({
     announcement: '',
   },
 });
+let avatarSecretBox = null;
+let avatarStorageCache = null;
+
+function getAvatarSecretBox() {
+  if (avatarSecretBox) return avatarSecretBox;
+  let key = null;
+  try {
+    const existing = fs.readFileSync(AVATAR_SECRET_KEY_FILE);
+    if (existing.length === 32) key = existing;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!key) {
+    key = crypto.randomBytes(32);
+    fs.mkdirSync(path.dirname(AVATAR_SECRET_KEY_FILE), { recursive: true });
+    fs.writeFileSync(AVATAR_SECRET_KEY_FILE, key, { mode: 0o600 });
+    try { fs.chmodSync(AVATAR_SECRET_KEY_FILE, 0o600); } catch {}
+  }
+  avatarSecretBox = createSecretBox(key);
+  return avatarSecretBox;
+}
+
+function decryptAvatarToken(value) {
+  if (!value) return '';
+  try {
+    return getAvatarSecretBox().decrypt(value);
+  } catch (error) {
+    console.warn(`[avatar] 图床 Token 解密失败：${safeMessage(error)}`);
+    return '';
+  }
+}
+
+function encryptAvatarToken(token) {
+  try {
+    return getAvatarSecretBox().encrypt(token);
+  } catch (error) {
+    console.warn(`[avatar] 图床 Token 加密失败：${safeMessage(error)}`);
+    throw fail('无法保存 GitHub 图床 Token，请检查数据目录权限', 500, 'AVATAR_CONFIG_SAVE_FAILED');
+  }
+}
+
+function resolveAvatarStorageState() {
+  const stored = settingsStore.get().avatarStorage || {};
+  const envToken = String(process.env.GITHUB_AVATAR_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+  const storedToken = stored.token ? decryptAvatarToken(stored.token) : '';
+  const token = storedToken || envToken;
+  const repo = String(stored.repo || process.env.GITHUB_AVATAR_REPO || '').trim();
+  const branch = String(stored.branch || process.env.GITHUB_AVATAR_BRANCH || 'main').trim() || 'main';
+  const rootPath = String(stored.path || process.env.GITHUB_AVATAR_PATH || 'avatars').trim() || 'avatars';
+  const cdn = String(stored.cdn || process.env.GITHUB_AVATAR_CDN || '').trim();
+  const storage = createGitHubAvatarStorage({ token, repo, branch, rootPath, cdn });
+  return {
+    storage,
+    state: {
+      repo: storage.repo,
+      branch: storage.branch,
+      path: storage.path,
+      cdn,
+      configured: storage.configured,
+      tokenConfigured: Boolean(token),
+      tokenSource: storedToken ? 'settings' : (envToken ? 'env' : 'none'),
+      storedToken: Boolean(stored.token),
+    },
+  };
+}
+
+function avatarStorageRuntime() {
+  if (!avatarStorageCache) avatarStorageCache = resolveAvatarStorageState();
+  return avatarStorageCache;
+}
+
+function validateAvatarStoragePatch(input) {
+  if (input === undefined) return null;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw fail('头像图床配置格式无效', 400, 'AVATAR_CONFIG_INVALID');
+  }
+  const has = key => Object.prototype.hasOwnProperty.call(input, key);
+  const patch = {};
+  if (has('repo')) {
+    const repo = String(input.repo ?? '').trim();
+    if (repo && (repo.length > 200 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))) {
+      throw fail('GitHub 图床仓库格式应为 owner/repo', 400, 'AVATAR_CONFIG_INVALID');
+    }
+    patch.repo = repo;
+  }
+  if (has('branch')) {
+    const branch = String(input.branch ?? '').trim();
+    if (branch.length > 100 || /[\u0000-\u001f\u007f\s]/.test(branch) || branch.includes('..') || branch.startsWith('/') || branch.endsWith('/')) {
+      throw fail('GitHub 图床分支格式无效', 400, 'AVATAR_CONFIG_INVALID');
+    }
+    patch.branch = branch || 'main';
+  }
+  if (has('path')) {
+    const rootPath = String(input.path ?? '').trim().replace(/^\/+|\/+$/g, '');
+    if (rootPath.length > 255 || rootPath.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
+      throw fail('GitHub 图床路径格式无效', 400, 'AVATAR_CONFIG_INVALID');
+    }
+    patch.path = rootPath || 'avatars';
+  }
+  if (has('cdn')) {
+    const cdn = String(input.cdn ?? '').trim().replace(/\/+$/g, '');
+    if (cdn && (cdn.length > 500 || !/^https?:\/\//i.test(cdn) || !isPublicMediaUrl(cdn))) {
+      throw fail('CDN 地址需为有效的公开 HTTP(S) 地址', 400, 'AVATAR_CONFIG_INVALID');
+    }
+    patch.cdn = cdn;
+  }
+  if (has('clearToken') && input.clearToken === true) {
+    patch.token = '';
+  } else if (has('token')) {
+    const token = String(input.token ?? '').trim();
+    if (token) {
+      if (token.length > 512 || /[\u0000-\u001f\u007f\s]/.test(token)) {
+        throw fail('GitHub Token 格式无效', 400, 'AVATAR_CONFIG_INVALID');
+      }
+      patch.token = encryptAvatarToken(token);
+    }
+  }
+  return patch;
+}
+
+function publicSettingsView(value) {
+  const { avatarStorage, ...rest } = value || {};
+  return {
+    ...rest,
+    avatarStorage: {
+      repo: avatarStorage?.repo || '',
+      branch: avatarStorage?.branch || 'main',
+      path: avatarStorage?.path || 'avatars',
+      cdn: avatarStorage?.cdn || '',
+      tokenConfigured: Boolean(avatarStorage?.token),
+    },
+  };
+}
+
 const auditStore = createAdminAuditStore({
   db,
   legacyFilePath: path.join(DATA_DIR, 'admin-audit.json'),
@@ -197,13 +333,6 @@ function requestClientId(request) {
 
 const MAX_JSON_BYTES = 64 * 1024;
 const MAX_AVATAR_JSON_BYTES = 3 * 1024 * 1024;
-const avatarStorage = createGitHubAvatarStorage({
-  token: process.env.GITHUB_AVATAR_TOKEN || process.env.GITHUB_TOKEN || '',
-  repo: process.env.GITHUB_AVATAR_REPO || '',
-  branch: process.env.GITHUB_AVATAR_BRANCH || 'main',
-  rootPath: process.env.GITHUB_AVATAR_PATH || 'avatars',
-  cdn: process.env.GITHUB_AVATAR_CDN || '',
-});
 const authFailures = new Map();
 
 function parseCookies(header) {
@@ -283,6 +412,10 @@ function adminPasswordMatches(value) {
   const expected = crypto.createHash('sha256').update(adminPassword).digest();
   const actual = crypto.createHash('sha256').update(String(value || '')).digest();
   return crypto.timingSafeEqual(expected, actual);
+}
+
+function isAdminUsername(username) {
+  return adminConfigured() && adminUsernameKey(username) === adminUsernameKey(adminUsername);
 }
 
 function adminCredentialsMatch(username, password) {
@@ -758,32 +891,124 @@ async function scanCache() {
   return [...groups.values()].sort((left, right) => right.updatedAt - left.updatedAt);
 }
 
-function refreshMissingCacheTitles(entries) {
+function lookupSeriesRecord(sid) {
+  const id = String(sid || '');
+  if (!/^\d{1,30}$/.test(id)) return Promise.resolve(null);
   const now = Date.now();
-  const missing = [...new Set(entries
-    .filter(entry => !entry.title && /^\d{1,30}$/.test(String(entry.sid || '')))
-    .map(entry => String(entry.sid)))];
-  for (const sid of missing.slice(0, 10)) {
-    const last = cacheTitleLookups.get(sid);
-    if (last && now - last < 5 * 60 * 1000) continue;
-    cacheTitleLookups.set(sid, now);
-    cached(`series:${sid}`, 600000, () => getSeries(sid)).then((series) => {
-      const title = String(series?.title || '').trim();
-      if (!title || title === '未命名短剧') return;
-      for (const entry of entries.filter(item => String(item.sid) === sid)) {
+  const last = cacheTitleLookups.get(id);
+  if (last && last.promise && now - last.at < 5 * 60 * 1000) return last.promise;
+  const promise = cached(`series:${id}`, 600000, () => getSeries(id)).catch(() => null);
+  cacheTitleLookups.set(id, { at: now, promise });
+  promise.then((series) => {
+    if (series) return;
+    const current = cacheTitleLookups.get(id);
+    if (current?.promise === promise) cacheTitleLookups.delete(id);
+  });
+  return promise;
+}
+
+function seriesEpisodeLabel(series, vid) {
+  const title = String(series?.title || '').trim();
+  if (!title || title === '未命名短剧') return '';
+  const episodes = Array.isArray(series?.episodes) ? series.episodes : [];
+  const episode = episodes.find(item => String(item.vid) === String(vid));
+  return episode?.index ? `${title} 第${episode.index}集` : title;
+}
+
+async function waitForTasks(tasks, waitMs) {
+  if (!tasks.length) return;
+  if (!waitMs) {
+    await Promise.allSettled(tasks);
+    return;
+  }
+  let timer;
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise((resolve) => { timer = setTimeout(resolve, waitMs); }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
+async function hydrateCacheTitles(entries, waitMs = 4000) {
+  const missingBySid = new Map();
+  for (const entry of entries) {
+    if (entry.title) continue;
+    const sid = String(entry.sid || '');
+    if (!/^\d{1,30}$/.test(sid)) continue;
+    if (!missingBySid.has(sid)) missingBySid.set(sid, []);
+    missingBySid.get(sid).push(entry);
+  }
+  if (!missingBySid.size) return;
+  const tasks = [];
+  let count = 0;
+  for (const [sid, group] of missingBySid) {
+    if (count >= 20) break;
+    count += 1;
+    tasks.push(lookupSeriesRecord(sid).then((series) => {
+      if (!series) return;
+      for (const entry of group) {
+        if (entry.title) continue;
+        const label = seriesEpisodeLabel(series, entry.vid);
+        if (!label) continue;
+        entry.title = label;
         const meta = getCachedMeta(entry.sid, entry.vid, entry.mode) || {
           sid: entry.sid,
           vid: entry.vid,
           mode: entry.mode,
           createdAt: entry.createdAt || Date.now(),
         };
-        if (!meta.title) {
-          meta.title = title;
+        if (meta.title !== label) {
+          meta.title = label;
           rememberMeta(entry.sid, entry.vid, entry.mode, meta);
         }
       }
-    }).catch(() => {});
+    }));
   }
+  await waitForTasks(tasks, waitMs);
+}
+
+async function hydrateJobTitles(jobRows, waitMs = 3000) {
+  const missingBySid = new Map();
+  for (const job of jobRows) {
+    if (!job.title) {
+      const meta = getCachedMeta(job.sid, job.vid, job.mode);
+      const cachedTitle = String(meta?.title || '').trim();
+      if (cachedTitle) {
+        job.title = cachedTitle;
+        const live = jobs.get(`${job.sid}_${job.vid}_${job.mode}`);
+        if (live && !live.title) live.title = cachedTitle;
+      }
+    }
+    if (job.title) continue;
+    const sid = String(job.sid || '');
+    if (!/^\d{1,30}$/.test(sid)) continue;
+    if (!missingBySid.has(sid)) missingBySid.set(sid, []);
+    missingBySid.get(sid).push(job);
+  }
+  if (!missingBySid.size) return;
+  const tasks = [];
+  let count = 0;
+  for (const [sid, group] of missingBySid) {
+    if (count >= 20) break;
+    count += 1;
+    tasks.push(lookupSeriesRecord(sid).then((series) => {
+      if (!series) return;
+      for (const job of group) {
+        if (job.title) continue;
+        const label = seriesEpisodeLabel(series, job.vid);
+        if (!label) continue;
+        job.title = label;
+        const live = jobs.get(`${job.sid}_${job.vid}_${job.mode}`);
+        if (live && !live.title) live.title = label;
+        const meta = getCachedMeta(job.sid, job.vid, job.mode);
+        if (meta && !meta.title) {
+          meta.title = label;
+          rememberMeta(job.sid, job.vid, job.mode, meta);
+        }
+      }
+    }));
+  }
+  await waitForTasks(tasks, waitMs);
 }
 
 function adminJobList() {
@@ -1355,7 +1580,19 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
   if (existing && existing.status === 'error') jobs.delete(key);
   const cached = getCachedMeta(sid, vid, mode);
   if (cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
-    const ready = { sid, vid, mode, status: 'ready', progress: 100, phase: '就绪', error: null, updatedAt: Date.now(), cached: true, clients: new Set() };
+    const ready = {
+      sid,
+      vid,
+      mode,
+      title: String(cached.title || ''),
+      status: 'ready',
+      progress: 100,
+      phase: '就绪',
+      error: null,
+      updatedAt: Date.now(),
+      cached: true,
+      clients: new Set(),
+    };
     jobs.set(key, ready);
     return ready;
   }
@@ -1912,6 +2149,9 @@ const server = http.createServer(async (request, response) => {
         if (adminConfigured()) throw fail('管理员账号已设置，请直接登录', 409, 'ADMIN_ALREADY_CONFIGURED');
         const nextUsername = normalizeAdminUsername(body.username);
         validateAdminUsername(nextUsername);
+        if (accountStore.hasAccountUsername(nextUsername)) {
+          throw fail('该账号名已被前台用户使用，请更换管理员账号名', 409, 'ADMIN_USERNAME_TAKEN');
+        }
         const nextPassword = String(body.newPassword || '');
         if (nextPassword.length < 8 || nextPassword.length > 128) {
           throw fail('管理员密码需为 8 至 128 位字符', 400, 'ADMIN_PASSWORD_INVALID');
@@ -2000,9 +2240,10 @@ const server = http.createServer(async (request, response) => {
         saveAdminPassword(nextPassword);
         adminPassword = nextPassword;
         adminSessions.clear();
+        accountStore.revokeAdminProfileSessions(adminUsername);
         authFailures.delete(authRateKey(request, 'admin-password'));
         response.setHeader('Set-Cookie', adminCookie(request, '', 0));
-        recordAudit(request, 'admin.password_change', { target: adminUsername, detail: '修改管理员密码并退出全部后台会话' });
+        recordAudit(request, 'admin.password_change', { target: adminUsername, detail: '修改管理员密码并退出全部后台与管理员前台会话' });
         return sendJson(response, 200, { success: true });
       }
 
@@ -2017,6 +2258,10 @@ const server = http.createServer(async (request, response) => {
         }
         const nextUsername = normalizeAdminUsername(body.newUsername);
         validateAdminUsername(nextUsername);
+        if (accountStore.hasAccountUsername(nextUsername, adminUsername)) {
+          throw fail('该账号名已被前台用户使用，请更换管理员账号名', 409, 'ADMIN_USERNAME_TAKEN');
+        }
+        const previousUsername = adminUsername;
         try {
           saveAdminUsername(nextUsername);
         } catch (error) {
@@ -2024,10 +2269,11 @@ const server = http.createServer(async (request, response) => {
           throw fail('管理员账号名保存失败，请检查数据目录写入权限', 500, 'ADMIN_USERNAME_SAVE_FAILED');
         }
         adminUsername = nextUsername;
+        accountStore.renameAdminProfile(previousUsername, nextUsername);
         adminSessions.clear();
         authFailures.delete(authRateKey(request, 'admin-username'));
         response.setHeader('Set-Cookie', adminCookie(request, '', 0));
-        recordAudit(request, 'admin.username_change', { target: adminUsername, detail: '修改管理员账号名并退出全部后台会话' });
+        recordAudit(request, 'admin.username_change', { target: adminUsername, detail: '修改管理员账号名并退出全部后台与管理员前台会话' });
         return sendJson(response, 200, { success: true, username: adminUsername });
       }
 
@@ -2316,9 +2562,9 @@ const server = http.createServer(async (request, response) => {
 
       if (request.method === 'GET' && pathname === '/api/admin/cache') {
         const entries = await scanCache();
+        await hydrateCacheTitles(entries);
         const bytes = entries.reduce((total, entry) => total + entry.size, 0);
         metricsStore.setCacheBytes(bytes);
-        refreshMissingCacheTitles(entries);
         return sendJson(response, 200, { success: true, ...adminCacheView(entries, url) });
       }
 
@@ -2425,6 +2671,7 @@ const server = http.createServer(async (request, response) => {
 
       if (request.method === 'GET' && pathname === '/api/admin/jobs') {
         const allRows = adminJobList();
+        await hydrateJobTitles(allRows);
         const statusFilter = ['queued', 'processing', 'ready', 'error', 'cancelled'].includes(url.searchParams.get('status'))
           ? url.searchParams.get('status')
           : 'all';
@@ -2432,7 +2679,8 @@ const server = http.createServer(async (request, response) => {
         const filtered = allRows.filter((job) => {
           if (statusFilter !== 'all' && job.status !== statusFilter) return false;
           if (!query) return true;
-          return `${job.sid}/${job.vid}`.toLowerCase().includes(query) || String(job.error || '').toLowerCase().includes(query);
+          return `${job.title} ${job.sid}/${job.vid}`.toLowerCase().includes(query)
+            || String(job.error || '').toLowerCase().includes(query);
         });
         const pageSize = Math.max(1, Math.min(200, Number(url.searchParams.get('pageSize')) || 50));
         const total = filtered.length;
@@ -2580,9 +2828,11 @@ const server = http.createServer(async (request, response) => {
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/settings') {
+        const avatarRuntime = avatarStorageRuntime();
         return sendJson(response, 200, {
           success: true,
-          settings: settingsStore.get(),
+          settings: publicSettingsView(settingsStore.get()),
+          avatarStorage: avatarRuntime.state,
           limits: settingsStore.limits,
           env: {
             host: HOST,
@@ -2593,8 +2843,13 @@ const server = http.createServer(async (request, response) => {
             ffmpeg: FFMPEG,
             ffprobe: FFPROBE,
             hongguoSource: process.env.HONGGUO_SOURCE || '',
-            avatarStorage: avatarStorage.configured
-              ? { repo: avatarStorage.repo, branch: avatarStorage.branch, path: avatarStorage.path }
+            avatarStorage: avatarRuntime.storage.configured
+              ? {
+                repo: avatarRuntime.storage.repo,
+                branch: avatarRuntime.storage.branch,
+                path: avatarRuntime.storage.path,
+                tokenSource: avatarRuntime.state.tokenSource,
+              }
               : null,
           },
           runtime: {
@@ -2617,11 +2872,24 @@ const server = http.createServer(async (request, response) => {
       if (request.method === 'POST' && pathname === '/api/admin/settings') {
         requireJson(request);
         const body = await readJsonBody(request);
+        const avatarPatch = validateAvatarStoragePatch(body?.avatarStorage);
+        const patch = { ...(body || {}) };
+        if (avatarPatch) patch.avatarStorage = avatarPatch;
+        else delete patch.avatarStorage;
         const changed = Object.keys(body || {}).filter(key => ['cacheMaxBytes', 'maxJobs', 'presenceTtlMs', 'registrationEnabled', 'maintenanceMode', 'announcement'].includes(key));
-        const next = settingsStore.update(body);
+        if (avatarPatch) {
+          for (const key of Object.keys(avatarPatch)) changed.push(`avatarStorage.${key}`);
+        }
+        const next = settingsStore.update(patch);
+        avatarStorageCache = null;
         pump();
         recordAudit(request, 'settings.update', { target: '系统设置', detail: `更新字段：${changed.join(', ') || '无'}` });
-        return sendJson(response, 200, { success: true, settings: next, limits: settingsStore.limits });
+        return sendJson(response, 200, {
+          success: true,
+          settings: publicSettingsView(next),
+          avatarStorage: avatarStorageRuntime().state,
+          limits: settingsStore.limits,
+        });
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/monitoring') {
@@ -2682,7 +2950,14 @@ const server = http.createServer(async (request, response) => {
       const body = await readJsonBody(request);
       let result;
       try {
-        result = accountStore.login({ username: body.username, password: body.password });
+        if (isAdminUsername(body.username)) {
+          if (!adminCredentialsMatch(body.username, body.password)) {
+            handleAuthFailure(request, 'login', fail('用户名或密码错误', 401, 'INVALID_CREDENTIALS'));
+          }
+          result = accountStore.loginAdminProfile({ username: adminUsername });
+        } else {
+          result = accountStore.login({ username: body.username, password: body.password });
+        }
       } catch (error) {
         handleAuthFailure(request, 'login', error);
       }
@@ -2711,11 +2986,12 @@ const server = http.createServer(async (request, response) => {
 
     if (request.method === 'POST' && pathname === '/api/account/avatar') {
       const account = requireAccount(request);
-      if (!avatarStorage.configured) throw fail('未配置 GitHub 头像图床，请设置 GITHUB_AVATAR_TOKEN 与 GITHUB_AVATAR_REPO', 503, 'AVATAR_STORAGE_NOT_CONFIGURED');
+      const storage = avatarStorageRuntime().storage;
+      if (!storage.configured) throw fail('未配置 GitHub 头像图床，请设置 GITHUB_AVATAR_TOKEN 与 GITHUB_AVATAR_REPO', 503, 'AVATAR_STORAGE_NOT_CONFIGURED');
       requireJson(request);
       const body = await readJsonBody(request, MAX_AVATAR_JSON_BYTES);
       const parsed = parseAvatarDataUrl(body.data);
-      const uploaded = await avatarStorage.upload({ accountId: account.id, ...parsed });
+      const uploaded = await storage.upload({ accountId: account.id, ...parsed });
       const updated = accountStore.setAvatar(account.id, uploaded.url);
       return sendJson(response, 200, { success: true, account: updated, avatarUrl: uploaded.url });
     }
@@ -2966,10 +3242,12 @@ const server = http.createServer(async (request, response) => {
         job.title = titleParam;
         if (job.status === 'ready') {
           const meta = getCachedMeta(playMatch[1], playMatch[2], modeParam);
-          if (meta && !meta.title) {
-            meta.title = titleParam;
-            rememberMeta(playMatch[1], playMatch[2], modeParam, meta);
-          } else if (!meta && fs.existsSync(cacheFiles(playMatch[1], playMatch[2], modeParam).final)) {
+          if (meta) {
+            if (meta.title !== titleParam) {
+              meta.title = titleParam;
+              rememberMeta(playMatch[1], playMatch[2], modeParam, meta);
+            }
+          } else if (fs.existsSync(cacheFiles(playMatch[1], playMatch[2], modeParam).final)) {
             rememberMeta(playMatch[1], playMatch[2], modeParam, {
               sid: playMatch[1],
               vid: playMatch[2],

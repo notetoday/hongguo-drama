@@ -8,6 +8,28 @@ const MAX_JOBS = 16;
 const MIN_PRESENCE_TTL_MS = 15000;
 const MAX_PRESENCE_TTL_MS = 10 * 60 * 1000;
 const MAX_ANNOUNCEMENT = 500;
+const DEFAULT_AVATAR_STORAGE = {
+  repo: '',
+  branch: 'main',
+  path: 'avatars',
+  cdn: '',
+  token: '',
+};
+
+function sanitizeAvatarStorage(input = {}, base = {}) {
+  const source = input && typeof input === 'object' ? input : {};
+  const fallback = base && typeof base === 'object' ? base : {};
+  const pick = (key, fallbackValue) => (Object.prototype.hasOwnProperty.call(source, key) ? source[key] : fallbackValue);
+  const branch = String(pick('branch', fallback.branch ?? DEFAULT_AVATAR_STORAGE.branch)).trim().slice(0, 100) || 'main';
+  const rawPath = String(pick('path', fallback.path ?? DEFAULT_AVATAR_STORAGE.path)).trim().replace(/^\/+|\/+$/g, '').slice(0, 255);
+  return {
+    repo: String(pick('repo', fallback.repo ?? DEFAULT_AVATAR_STORAGE.repo)).trim().slice(0, 200),
+    branch,
+    path: rawPath || 'avatars',
+    cdn: String(pick('cdn', fallback.cdn ?? DEFAULT_AVATAR_STORAGE.cdn)).trim().replace(/\/+$/g, '').slice(0, 500),
+    token: String(pick('token', fallback.token ?? DEFAULT_AVATAR_STORAGE.token) ?? '').trim().slice(0, 2048),
+  };
+}
 
 function finiteInteger(value, fallback, min, max) {
   const number = Number(value);
@@ -36,6 +58,10 @@ function sanitizeSettings(input = {}, base = {}) {
     registrationEnabled: pick('registrationEnabled', fallback.registrationEnabled ?? true) === true,
     maintenanceMode: pick('maintenanceMode', fallback.maintenanceMode ?? false) === true,
     announcement: String(pick('announcement', fallback.announcement ?? '')).trim().slice(0, MAX_ANNOUNCEMENT),
+    avatarStorage: sanitizeAvatarStorage(
+      pick('avatarStorage', fallback.avatarStorage ?? DEFAULT_AVATAR_STORAGE),
+      fallback.avatarStorage ?? DEFAULT_AVATAR_STORAGE,
+    ),
   };
 }
 
@@ -52,8 +78,9 @@ function createSiteSettingsStore({
   const upsertStatement = database.prepare(`
     INSERT INTO site_settings (
       id, cache_max_bytes, max_jobs, presence_ttl_ms,
-      registration_enabled, maintenance_mode, announcement, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+      registration_enabled, maintenance_mode, announcement,
+      avatar_repo, avatar_branch, avatar_path, avatar_cdn, avatar_token, updated_at
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       cache_max_bytes = excluded.cache_max_bytes,
       max_jobs = excluded.max_jobs,
@@ -61,6 +88,11 @@ function createSiteSettingsStore({
       registration_enabled = excluded.registration_enabled,
       maintenance_mode = excluded.maintenance_mode,
       announcement = excluded.announcement,
+      avatar_repo = excluded.avatar_repo,
+      avatar_branch = excluded.avatar_branch,
+      avatar_path = excluded.avatar_path,
+      avatar_cdn = excluded.avatar_cdn,
+      avatar_token = excluded.avatar_token,
       updated_at = excluded.updated_at
   `);
   let settings = base;
@@ -73,6 +105,11 @@ function createSiteSettingsStore({
       settings.registrationEnabled ? 1 : 0,
       settings.maintenanceMode ? 1 : 0,
       settings.announcement,
+      settings.avatarStorage.repo,
+      settings.avatarStorage.branch,
+      settings.avatarStorage.path,
+      settings.avatarStorage.cdn,
+      settings.avatarStorage.token,
       Date.now(),
     );
   }
@@ -86,6 +123,13 @@ function createSiteSettingsStore({
       registrationEnabled: Number(row.registration_enabled) === 1,
       maintenanceMode: Number(row.maintenance_mode) === 1,
       announcement: row.announcement,
+      avatarStorage: {
+        repo: row.avatar_repo,
+        branch: row.avatar_branch,
+        path: row.avatar_path,
+        cdn: row.avatar_cdn,
+        token: row.avatar_token,
+      },
     }, base);
   } else if (legacyFilePath) {
     try {
@@ -102,13 +146,13 @@ function createSiteSettingsStore({
 
   return {
     get() {
-      return { ...settings };
+      return { ...settings, avatarStorage: { ...settings.avatarStorage } };
     },
     update(patch = {}) {
       const next = sanitizeSettings(patch, settings);
       settings = next;
       persist();
-      return { ...settings };
+      return { ...settings, avatarStorage: { ...settings.avatarStorage } };
     },
     publicConfig() {
       return {
@@ -129,6 +173,7 @@ function createSiteSettingsStore({
 module.exports = {
   createSiteSettingsStore,
   sanitizeSettings,
+  sanitizeAvatarStorage,
   MIN_CACHE_BYTES,
   MAX_CACHE_BYTES,
   MIN_JOBS,

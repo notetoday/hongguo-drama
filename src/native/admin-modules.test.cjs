@@ -47,6 +47,61 @@ test('site settings sanitize bounds, persist and expose public config', () => {
   assert.equal(sanitizeSettings({ maxJobs: 'bad' }).maxJobs, 2);
 });
 
+test('site settings persist avatar storage and migrate older databases', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-avatar-settings-'));
+  const dbPath = path.join(dir, 'old.db');
+  const { DatabaseSync } = require('node:sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE site_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      cache_max_bytes INTEGER NOT NULL,
+      max_jobs INTEGER NOT NULL,
+      presence_ttl_ms INTEGER NOT NULL,
+      registration_enabled INTEGER NOT NULL,
+      maintenance_mode INTEGER NOT NULL,
+      announcement TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO site_settings (
+      id, cache_max_bytes, max_jobs, presence_ttl_ms, registration_enabled,
+      maintenance_mode, announcement, updated_at
+    ) VALUES (1, 100000000, 3, 30000, 0, 0, '旧公告', 123);
+  `);
+  legacy.close();
+
+  const store = createSiteSettingsStore({ dbPath });
+  assert.equal(store.get().announcement, '旧公告');
+  assert.deepEqual(store.get().avatarStorage, {
+    repo: '', branch: 'main', path: 'avatars', cdn: '', token: '',
+  });
+
+  const updated = store.update({
+    avatarStorage: {
+      repo: ' owner/avatars ',
+      branch: 'assets',
+      path: '/imgs/avatars/',
+      cdn: 'https://cdn.example.com/',
+      token: 'encrypted-value',
+    },
+  });
+  assert.deepEqual(updated.avatarStorage, {
+    repo: 'owner/avatars',
+    branch: 'assets',
+    path: 'imgs/avatars',
+    cdn: 'https://cdn.example.com',
+    token: 'encrypted-value',
+  });
+
+  const reloaded = createSiteSettingsStore({ dbPath });
+  assert.deepEqual(reloaded.get().avatarStorage, updated.avatarStorage);
+  const partial = reloaded.update({ avatarStorage: { repo: 'other/repo' } });
+  assert.equal(partial.avatarStorage.repo, 'other/repo');
+  assert.equal(partial.avatarStorage.branch, 'assets');
+  assert.equal(partial.avatarStorage.path, 'imgs/avatars');
+  assert.equal(partial.avatarStorage.token, 'encrypted-value');
+});
+
 test('admin audit store appends, persists, filters and paginates newest first', () => {
   let clock = 1700000000000;
   const dbPath = tempFile('app.db');
