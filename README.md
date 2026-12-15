@@ -82,7 +82,7 @@ npm run web
 
 ## 在线检查更新与升级
 
-管理后台“系统设置”中的“版本更新”会通过 GitHub Contents API 读取更新源分支的 `web/package.json` 版本号，与当前 Web 版本比较。项目使用两个版本号：根目录 `package.json`（及 `package-lock.json`）的版本号与上游保持同步（如 `9.5.0`），`web/package.json`（及 `web/package-lock.json`）的版本号是当前 Web 发布版本，专门用于检查更新与在线升级。发布新的 Web 版本时，只需更新 `web/package.json` 与 `web/package-lock.json` 的版本号，提交并推送到更新源分支，管理后台即可检查到新版本；同步上游版本时再更新根目录版本号。
+管理后台“系统设置”中的“版本更新”会通过 GitHub Contents API 读取更新源分支的 `web/package.json` 版本号，并读取 `web/package-lock.json` 校验名称与版本一致，然后与当前 Web 版本比较；文件不一致时检查更新返回 `UPDATE_SOURCE_INCONSISTENT`。项目使用两个版本号：根目录 `package.json`（及 `package-lock.json`）的版本号与上游保持同步（如 `9.5.0`），`web/package.json`（及 `web/package-lock.json`）的版本号是当前 Web 发布版本，专门用于检查更新与在线升级。发布新的 Web 版本时，只需更新 `web/package.json` 与 `web/package-lock.json` 的版本号，提交并推送到更新源分支，管理后台即可检查到新版本；同步上游版本时再更新根目录版本号。
 
 可通过环境变量调整更新源与行为：
 
@@ -94,7 +94,7 @@ UPDATE_TOKEN='可选的 GitHub Token（兼容 GITHUB_UPDATE_TOKEN、GITHUB_TOKEN
 npm run web
 ```
 
-`UPDATE_REPO` 默认 `notetoday/hongguo-drama`，`UPDATE_BRANCH` 默认 `main`，`UPDATE_REMOTE` 默认 `origin`。`UPDATE_TOKEN` 仅在服务端使用，不会返回给前端。在线升级要求当前部署是 Git 仓库、位于 `UPDATE_BRANCH` 指定分支、工作区干净且具备拉取远端代码的权限；升级流程依次执行 `git fetch`、校验远端 `web/package.json` 版本号、`git merge --ff-only`、根目录与 `web/` 的 `npm ci`、`npm run build:web`，完成后自动重启服务（设置 `WEB_UPDATE_AUTO_RESTART=0` 可改为提示手动重启）。非 Git 部署或工作区存在未提交改动时，后台会提示改为手动升级。
+`UPDATE_REPO` 默认 `notetoday/hongguo-drama`，`UPDATE_BRANCH` 默认 `main`，`UPDATE_REMOTE` 默认 `origin`。`UPDATE_TOKEN` 仅在服务端使用，不会返回给前端。在线升级要求当前部署是 Git 仓库、位于 `UPDATE_BRANCH` 指定分支、工作区干净且具备拉取远端代码的权限；升级流程依次执行 `git fetch`、校验远端 `web/package.json` 版本号、校验远端根目录与 `web/` 的 `package.json` 和 `package-lock.json` 名称与版本一致、`git merge --ff-only`、校验合并后工作区文件状态、根目录与 `web/` 的 `npm ci`、`npm run build:web`、校验构建后工作区文件状态，完成后自动重启服务（合并后或构建后文件一致性校验失败返回 `UPDATE_WORKTREE_INCONSISTENT`）（设置 `WEB_UPDATE_AUTO_RESTART=0` 可改为提示手动重启）。非 Git 部署或工作区存在未提交改动时，后台会提示改为手动升级。
 
 如果服务暴露到公网，请务必使用强密码，并在反向代理层增加额外的访问控制。
 

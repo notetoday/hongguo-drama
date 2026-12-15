@@ -90,12 +90,44 @@ async function fetchRemotePackage({ repo, branch, token = '', file = 'package.js
   return data;
 }
 
+function parseRemotePackageJson(raw, label) {
+  try {
+    return JSON.parse(String(raw || ''));
+  } catch {
+    throw updateError(`远端${label}格式无效`, 'UPDATE_SOURCE_INVALID', 502);
+  }
+}
+
+function assertManifestConsistency(pkg, lock, packageLabel, lockLabel) {
+  const pkgName = String(pkg?.name || '').trim();
+  const pkgVersion = normalizeVersion(pkg?.version);
+  if (!pkgName || !pkgVersion) {
+    throw updateError(`远端 ${packageLabel} 名称或版本无效`, 'UPDATE_SOURCE_INVALID', 502);
+  }
+  const lockName = String(lock?.name || '').trim();
+  const lockRoot = lock?.packages && typeof lock.packages === 'object' ? lock.packages[''] : null;
+  const lockRootName = String(lockRoot?.name || '').trim();
+  const lockVersion = normalizeVersion(lock?.version);
+  const lockRootVersion = normalizeVersion(lockRoot?.version);
+  if (!lockVersion || !lockRootVersion) {
+    throw updateError(`远端 ${lockLabel} 版本信息不完整`, 'UPDATE_SOURCE_INCONSISTENT', 502);
+  }
+  if (lockVersion !== pkgVersion || lockRootVersion !== pkgVersion) {
+    throw updateError(`远端 ${packageLabel} 与 ${lockLabel} 版本不一致`, 'UPDATE_SOURCE_INCONSISTENT', 502);
+  }
+  if ((lockName && lockName !== pkgName) || (lockRootName && lockRootName !== pkgName)) {
+    throw updateError(`远端 ${packageLabel} 与 ${lockLabel} 名称不一致`, 'UPDATE_SOURCE_INCONSISTENT', 502);
+  }
+}
+
 async function checkForUpdate({ currentVersion, repo, branch, token = '', get, now = Date.now } = {}) {
   const current = normalizeVersion(currentVersion);
   if (!current) throw updateError('当前版本号无效', 'UPDATE_VERSION_INVALID', 500);
   const pkg = await fetchRemotePackage({ repo, branch, token, file: 'web/package.json', get });
   const latest = normalizeVersion(pkg?.version);
   if (!latest) throw updateError('远端版本号无效', 'UPDATE_SOURCE_INVALID', 502);
+  const lock = await fetchRemotePackage({ repo, branch, token, file: 'web/package-lock.json', get });
+  assertManifestConsistency(pkg, lock, 'web/package.json', 'web/package-lock.json');
   return {
     currentVersion: current,
     latestVersion: latest,
@@ -214,7 +246,7 @@ function createWebUpdater({
     if (branchName !== branch) {
       throw updateError(`当前分支为 ${branchName || '未知'}，请切换到 ${branch} 分支后再升级`, 'UPDATE_BRANCH_MISMATCH', 409);
     }
-    const dirty = await runStep('git', ['status', '--porcelain'], {
+    const dirty = await runStep('git', ['-c', 'core.filemode=true', 'status', '--porcelain'], {
       code: 'UPDATE_STATUS_FAILED',
       message: '无法检查工作区状态',
     });
@@ -234,12 +266,7 @@ function createWebUpdater({
       code: 'UPDATE_SOURCE_INVALID',
       message: '无法读取远端 Web 版本文件',
     });
-    let webPackage;
-    try {
-      webPackage = JSON.parse(webPackageRaw);
-    } catch {
-      throw updateError('远端版本文件格式无效', 'UPDATE_SOURCE_INVALID', 502);
-    }
+    const webPackage = parseRemotePackageJson(webPackageRaw, ' Web 版本文件');
     const latest = normalizeVersion(webPackage?.version);
     if (!latest) throw updateError('远端版本号无效', 'UPDATE_SOURCE_INVALID', 502);
     if (compareVersions(latest, current) <= 0) {
@@ -263,12 +290,40 @@ function createWebUpdater({
       branch,
     };
 
+    job.step = '校验更新文件一致性';
+    const webLockRaw = await runStep('git', ['show', 'FETCH_HEAD:web/package-lock.json'], {
+      code: 'UPDATE_SOURCE_INVALID',
+      message: '无法读取远端 Web 依赖锁文件',
+    });
+    const rootPackageRaw = await runStep('git', ['show', 'FETCH_HEAD:package.json'], {
+      code: 'UPDATE_SOURCE_INVALID',
+      message: '无法读取远端项目版本文件',
+    });
+    const rootLockRaw = await runStep('git', ['show', 'FETCH_HEAD:package-lock.json'], {
+      code: 'UPDATE_SOURCE_INVALID',
+      message: '无法读取远端项目依赖锁文件',
+    });
+    const webLock = parseRemotePackageJson(webLockRaw, ' Web 依赖锁文件');
+    const rootPackage = parseRemotePackageJson(rootPackageRaw, '项目版本文件');
+    const rootLock = parseRemotePackageJson(rootLockRaw, '项目依赖锁文件');
+    assertManifestConsistency(webPackage, webLock, 'web/package.json', 'web/package-lock.json');
+    assertManifestConsistency(rootPackage, rootLock, 'package.json', 'package-lock.json');
+
     job.step = '合并远端代码';
     await runStep('git', ['merge', '--ff-only', 'FETCH_HEAD'], {
       timeout: 60000,
       code: 'UPDATE_MERGE_FAILED',
       message: '无法快进合并远端更新，请手动检查本地分支状态',
     });
+
+    job.step = '校验合并后文件';
+    const mergedDirty = await runStep('git', ['-c', 'core.filemode=true', 'status', '--porcelain'], {
+      code: 'UPDATE_STATUS_FAILED',
+      message: '无法检查合并后工作区文件',
+    });
+    if (mergedDirty) {
+      throw updateError('合并后工作区文件与远端更新不一致，请手动检查', 'UPDATE_WORKTREE_INCONSISTENT', 409);
+    }
 
     job.step = '安装项目依赖';
     const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -292,6 +347,15 @@ function createWebUpdater({
       code: 'UPDATE_BUILD_FAILED',
       message: '前端构建失败',
     });
+
+    job.step = '校验构建后文件';
+    const builtDirty = await runStep('git', ['-c', 'core.filemode=true', 'status', '--porcelain'], {
+      code: 'UPDATE_STATUS_FAILED',
+      message: '无法检查构建后工作区文件',
+    });
+    if (builtDirty) {
+      throw updateError('构建后工作区文件发生变更，请手动检查', 'UPDATE_WORKTREE_INCONSISTENT', 409);
+    }
 
     if (autoRestart) {
       job.status = 'restarting';

@@ -17,8 +17,23 @@ function tempRepo() {
   return dir;
 }
 
-function packageJson(version) {
-  return JSON.stringify({ name: 'hongguo-reels-web', version });
+const WEB_NAME = 'hongguo-reels-web';
+const ROOT_NAME = 'hongguo-drama-web';
+const STATUS_CMD = 'git -c core.filemode=true status --porcelain';
+
+function packageJson(version, name = WEB_NAME) {
+  return JSON.stringify({ name, version });
+}
+
+function lockJson(version, name = WEB_NAME) {
+  return JSON.stringify({ name, version, lockfileVersion: 3, packages: { '': { name, version } } });
+}
+
+function remoteGet(packageVersion, lockVersion = packageVersion, packageName = WEB_NAME, lockName = packageName) {
+  return async (url) => {
+    if (url.includes('package-lock.json')) return { data: lockJson(lockVersion, lockName) };
+    return { data: packageJson(packageVersion, packageName) };
+  };
 }
 
 test('update version helpers and config sanitize values', () => {
@@ -51,6 +66,7 @@ test('checkForUpdate fetches remote web/package.json and compares versions', asy
   const calls = [];
   const get = async (url, config) => {
     calls.push({ url, config });
+    if (url.includes('package-lock.json')) return { data: lockJson('9.5.0') };
     return { data: packageJson('9.5.0') };
   };
   const result = await checkForUpdate({
@@ -69,16 +85,18 @@ test('checkForUpdate fetches remote web/package.json and compares versions', asy
     repo: 'owner/repo',
     branch: 'main',
   });
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.equal(calls[0].url, 'https://api.github.com/repos/owner/repo/contents/web/package.json?ref=main');
   assert.equal(calls[0].config.headers.Authorization, 'Bearer secret-token');
   assert.equal(calls[0].config.headers.Accept, 'application/vnd.github.raw+json');
+  assert.equal(calls[1].url, 'https://api.github.com/repos/owner/repo/contents/web/package-lock.json?ref=main');
+  assert.equal(calls[1].config.headers.Authorization, 'Bearer secret-token');
 
   const current = await checkForUpdate({
     currentVersion: '9.5.0',
     repo: 'owner/repo',
     branch: 'main',
-    get: async () => ({ data: packageJson('9.5.0') }),
+    get: remoteGet('9.5.0'),
   });
   assert.equal(current.updateAvailable, false);
 });
@@ -96,6 +114,18 @@ test('checkForUpdate rejects missing source and invalid remote version', async (
     branch: 'main',
     get: async () => ({ data: packageJson('next') }),
   }), { code: 'UPDATE_SOURCE_INVALID', status: 502 });
+  await assert.rejects(checkForUpdate({
+    currentVersion: '9.4.0',
+    repo: 'owner/repo',
+    branch: 'main',
+    get: remoteGet('9.5.0', '9.5.1'),
+  }), { code: 'UPDATE_SOURCE_INCONSISTENT', status: 502 });
+  await assert.rejects(checkForUpdate({
+    currentVersion: '9.4.0',
+    repo: 'owner/repo',
+    branch: 'main',
+    get: remoteGet('9.5.0', '9.5.0', WEB_NAME, 'other-name'),
+  }), { code: 'UPDATE_SOURCE_INCONSISTENT', status: 502 });
 });
 
 test('web updater pulls, installs, builds and schedules restart', async () => {
@@ -107,9 +137,12 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
     calls.push({ command, args, options });
     const key = [command, ...args].join(' ');
     if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
-    if (key === 'git status --porcelain') return '';
+    if (key === STATUS_CMD) return '';
     if (key === 'git fetch --no-tags origin main') return '';
     if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
+    if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
+    if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
+    if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
     if (key === 'git merge --ff-only FETCH_HEAD') return '';
     if (key === 'npm ci --no-audit --no-fund') return '';
     if (key === 'npm run build:web') return '';
@@ -147,6 +180,9 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
   const build = calls.find(call => call.args.join(' ') === 'run build:web');
   assert.ok(build);
   assert.equal(calls.filter(call => call.args[0] === 'ci').length, 2);
+  assert.equal(calls.filter(call => [call.command, ...call.args].join(' ') === STATUS_CMD).length, 3);
+  assert.ok(calls.some(call => [call.command, ...call.args].join(' ') === 'git show FETCH_HEAD:web/package-lock.json'));
+  assert.ok(calls.some(call => [call.command, ...call.args].join(' ') === 'git show FETCH_HEAD:package-lock.json'));
 });
 
 test('web updater can finish without automatic restart', async () => {
@@ -154,9 +190,12 @@ test('web updater can finish without automatic restart', async () => {
   const run = async (command, args) => {
     const key = [command, ...args].join(' ');
     if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
-    if (key === 'git status --porcelain') return '';
+    if (key === STATUS_CMD) return '';
     if (key === 'git fetch --no-tags origin main') return '';
     if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
+    if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
+    if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
+    if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
     return '';
   };
   let restarted = 0;
@@ -188,7 +227,7 @@ test('web updater guards repository state and unavailable versions', async () =>
     currentVersion: '9.4.0',
     run: async (command, args) => {
       if (args.join(' ') === 'rev-parse --abbrev-ref HEAD') return 'main';
-      if (args.join(' ') === 'status --porcelain') return ' M web/server.cjs';
+      if ([command, ...args].join(' ') === STATUS_CMD) return ' M web/server.cjs';
       throw new Error('unexpected');
     },
   });
@@ -204,7 +243,7 @@ test('web updater guards repository state and unavailable versions', async () =>
     run: async (command, args) => {
       const key = args.join(' ');
       if (key === 'rev-parse --abbrev-ref HEAD') return 'main';
-      if (key === 'status --porcelain') return '';
+      if (key === '-c core.filemode=true status --porcelain') return '';
       if (key === 'show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
       return '';
     },
@@ -240,7 +279,7 @@ test('web updater rejects concurrent upgrades and only compares web version', as
     run: async (command, args) => {
       const key = args.join(' ');
       if (key === 'rev-parse --abbrev-ref HEAD') return 'main';
-      if (key === 'status --porcelain') return '';
+      if (key === '-c core.filemode=true status --porcelain') return '';
       if (key === 'show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
       return '';
     },
@@ -249,4 +288,87 @@ test('web updater rejects concurrent upgrades and only compares web version', as
   const state = await sameWeb.waitForCompletion();
   assert.equal(state.job.status, 'error');
   assert.equal(state.job.code, 'UPDATE_NOT_AVAILABLE');
+});
+
+test('web updater rejects inconsistent remote manifest and lock files', async () => {
+  const calls = [];
+  const updater = createWebUpdater({
+    rootDir: tempRepo(),
+    currentVersion: '9.4.0',
+    run: async (command, args) => {
+      const key = [command, ...args].join(' ');
+      calls.push(key);
+      if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
+      if (key === STATUS_CMD) return '';
+      if (key === 'git fetch --no-tags origin main') return '';
+      if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
+      if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.4.9', ROOT_NAME);
+      throw new Error(`unexpected command ${key}`);
+    },
+  });
+  updater.startUpgrade();
+  const state = await updater.waitForCompletion();
+  assert.equal(state.job.status, 'error');
+  assert.equal(state.job.code, 'UPDATE_SOURCE_INCONSISTENT');
+  assert.ok(!calls.includes('git merge --ff-only FETCH_HEAD'));
+  assert.ok(!calls.some(call => call.startsWith('npm ')));
+});
+
+test('web updater rejects dirty worktree after merge and build', async () => {
+  const mergedCalls = [];
+  const merged = createWebUpdater({
+    rootDir: tempRepo(),
+    currentVersion: '9.4.0',
+    run: async (command, args) => {
+      const key = [command, ...args].join(' ');
+      mergedCalls.push(key);
+      if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
+      if (key === STATUS_CMD) return mergedCalls.includes('git merge --ff-only FETCH_HEAD') ? ' M web/server.cjs' : '';
+      if (key === 'git fetch --no-tags origin main') return '';
+      if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
+      if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
+      if (key === 'git merge --ff-only FETCH_HEAD') return '';
+      throw new Error(`unexpected command ${key}`);
+    },
+  });
+  merged.startUpgrade();
+  const mergedState = await merged.waitForCompletion();
+  assert.equal(mergedState.job.status, 'error');
+  assert.equal(mergedState.job.code, 'UPDATE_WORKTREE_INCONSISTENT');
+  assert.ok(!mergedCalls.some(call => call.startsWith('npm ')));
+
+  const builtCalls = [];
+  let statusCount = 0;
+  let restarted = 0;
+  const built = createWebUpdater({
+    rootDir: tempRepo(),
+    currentVersion: '9.4.0',
+    run: async (command, args) => {
+      const key = [command, ...args].join(' ');
+      builtCalls.push(key);
+      if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
+      if (key === STATUS_CMD) {
+        statusCount += 1;
+        return statusCount === 3 ? '?? dist/' : '';
+      }
+      if (key === 'git fetch --no-tags origin main') return '';
+      if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
+      if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
+      if (key === 'git merge --ff-only FETCH_HEAD') return '';
+      return '';
+    },
+    restart: () => { restarted += 1; },
+  });
+  built.startUpgrade();
+  const builtState = await built.waitForCompletion();
+  assert.equal(builtState.job.status, 'error');
+  assert.equal(builtState.job.code, 'UPDATE_WORKTREE_INCONSISTENT');
+  assert.ok(builtCalls.includes('npm run build:web'));
+  assert.equal(restarted, 0);
 });
