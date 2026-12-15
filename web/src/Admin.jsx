@@ -826,8 +826,10 @@ export default function AdminApp() {
     const cacheMaxGB = Number(settingsForm.cacheMaxGB);
     const maxJobs = Number(settingsForm.maxJobs);
     const presenceTtlSec = Number(settingsForm.presenceTtlSec);
-    if (!Number.isFinite(cacheMaxGB) || cacheMaxGB <= 0) {
-      setError('缓存上限必须大于 0');
+    const minCacheGB = Number(settingsData?.limits?.cacheMaxBytes?.[0] || 64 * 1024 * 1024) / 1024 / 1024 / 1024;
+    const maxCacheGB = Number(settingsData?.limits?.cacheMaxBytes?.[1] || 1024 * 1024 * 1024 * 1024) / 1024 / 1024 / 1024;
+    if (!Number.isFinite(cacheMaxGB) || cacheMaxGB < minCacheGB || cacheMaxGB > maxCacheGB) {
+      setError(`缓存上限需在 ${minCacheGB} 至 ${maxCacheGB} GB 之间`);
       return;
     }
     if (!Number.isFinite(maxJobs) || maxJobs < 1 || maxJobs > 16) {
@@ -1716,7 +1718,8 @@ export default function AdminApp() {
                         <input
                           type="number"
                           min="0.0625"
-                          step="0.5"
+                          max="1024"
+                          step="any"
                           value={settingsForm.cacheMaxGB}
                           onChange={(event) => setSettingsForm(form => ({ ...form, cacheMaxGB: event.target.value }))}
                         />
