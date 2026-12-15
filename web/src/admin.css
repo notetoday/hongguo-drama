@@ -785,6 +785,22 @@
   font-size: 13px;
 }
 
+.admin-update-result {
+  margin: 14px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 13px;
+}
+
+.admin-update-result.available {
+  border-color: rgba(254, 44, 85, 0.32);
+  background: rgba(254, 44, 85, 0.11);
+  color: #ffd1da;
+}
+
 .admin-alert-list {
   display: grid;
   gap: 8px;

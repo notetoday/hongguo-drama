@@ -272,6 +272,7 @@ export default function AdminApp() {
   });
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [usernameForm, setUsernameForm] = useState({ currentPassword: '', newUsername: '' });
+  const [updateData, setUpdateData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -355,9 +356,13 @@ export default function AdminApp() {
           const data = await adminApi('/api/admin/monitoring?samples=180');
           if (!cancelled) setMonitoring(data);
         } else if (tab === 'settings') {
-          const data = await adminApi('/api/admin/settings');
+          const [data, updateInfo] = await Promise.all([
+            adminApi('/api/admin/settings'),
+            adminApi('/api/admin/update'),
+          ]);
           if (!cancelled) {
             setSettingsData(data);
+            setUpdateData(updateInfo);
             setSettingsForm({
               cacheMaxGB: (Number(data.settings?.cacheMaxBytes || 0) / 1024 / 1024 / 1024).toFixed(2),
               maxJobs: data.settings?.maxJobs ?? 2,
@@ -435,6 +440,58 @@ export default function AdminApp() {
       clearInterval(timer);
     };
   }, [qr?.loginId]);
+
+  const updateJobStatus = updateData?.job?.status;
+
+  useEffect(() => {
+    if (!session.authenticated || tab !== 'settings' || !['running', 'restarting'].includes(updateJobStatus)) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const poll = async () => {
+      try {
+        const data = await adminApi('/api/admin/update');
+        if (cancelled) return;
+        setUpdateData(data);
+        const nextStatus = data.job?.status;
+        if (nextStatus === 'done') {
+          setActionBusy('');
+          setNotice(data.job.message || '升级完成，请手动重启服务');
+          return;
+        }
+        if (nextStatus === 'error') {
+          setActionBusy('');
+          setError(data.job.error || '升级失败');
+          return;
+        }
+        if (nextStatus === 'idle') {
+          setActionBusy('');
+          setNotice('升级完成，服务已重启');
+          setRefreshKey((value) => value + 1);
+          return;
+        }
+        if (updateJobStatus === 'restarting') setNotice('服务正在重启，等待重新连接…');
+      } catch (err) {
+        if (cancelled) return;
+        if (err.status === 401) {
+          setActionBusy('');
+          setSession({ loading: false, configured: true, authenticated: false });
+          setLoginError(updateJobStatus === 'restarting' ? '服务已重启，请重新登录' : '管理员登录已过期，请重新登录');
+          return;
+        }
+        if (updateJobStatus === 'restarting') {
+          setNotice('服务正在重启，等待重新连接…');
+        } else {
+          setError(err.message);
+        }
+      }
+      if (!cancelled) timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 1500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [session.authenticated, tab, updateJobStatus]);
 
   const submitLogin = async (event) => {
     event.preventDefault();
@@ -845,6 +902,54 @@ export default function AdminApp() {
       .finally(() => setActionBusy(''));
   };
 
+  const checkUpdate = () => {
+    if (actionBusy) return;
+    setActionBusy('update-check');
+    setError('');
+    setNotice('');
+    adminApi('/api/admin/update/check', { method: 'POST' })
+      .then((data) => {
+        setUpdateData(data);
+        if (data.check?.updateAvailable) setNotice(`发现新版本 v${data.check.latestVersion}（当前 v${data.check.currentVersion}）`);
+        else setNotice(`当前已是最新版本 v${data.check?.currentVersion || data.currentVersion || ''}`);
+      })
+      .catch((err) => {
+        if (err.status === 401) {
+          setSession({ loading: false, configured: true, authenticated: false });
+          setLoginError('管理员登录已过期，请重新登录');
+        } else {
+          setError(err.message);
+        }
+      })
+      .finally(() => setActionBusy(''));
+  };
+
+  const upgradeWeb = () => {
+    if (actionBusy) return;
+    const latest = updateData?.check?.latestVersion || updateData?.currentVersion || '';
+    if (!window.confirm(`确定升级到 v${latest}？升级会拉取代码、安装依赖、构建前端并重启服务。`)) return;
+    setActionBusy('update-upgrade');
+    setError('');
+    setNotice('正在准备升级…');
+    adminApi('/api/admin/update/upgrade', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    })
+      .then((data) => {
+        setUpdateData(data);
+        setNotice('已开始升级，请稍候…');
+      })
+      .catch((err) => {
+        setActionBusy('');
+        if (err.status === 401) {
+          setSession({ loading: false, configured: true, authenticated: false });
+          setLoginError('管理员登录已过期，请重新登录');
+        } else {
+          setError(err.message);
+        }
+      });
+  };
+
   const logoutAllAdmin = () => {
     if (!window.confirm('确定退出所有管理员后台会话？当前会话也会立即失效。')) return;
     runAction('logout-all', () => adminApi('/api/admin/logout-all', { method: 'POST' }), () => {
@@ -937,6 +1042,14 @@ export default function AdminApp() {
     );
   }
 
+  const updating = ['running', 'restarting'].includes(updateData?.job?.status);
+  const updateAvailable = updateData?.check?.updateAvailable === true;
+  const updateJobText = {
+    running: updateData?.job?.step || '正在升级',
+    restarting: '升级完成，服务正在重启',
+    done: updateData?.job?.message || '升级完成',
+    error: updateData?.job?.error || '升级失败',
+  }[updateData?.job?.status] || '';
   const monitoringSamples = monitoring?.samples || [];
 
   return (
@@ -1633,6 +1746,47 @@ export default function AdminApp() {
                       {actionBusy === 'settings' ? '保存中…' : '保存设置'}
                     </button>
                   </form>
+                </article>
+                <article className="admin-panel">
+                  <h2>版本更新</h2>
+                  <p className="admin-muted">
+                    当前版本 v{updateData?.currentVersion || settingsData.runtime?.version || '-'}
+                    {updateData ? ` · 更新源 ${updateData.repo}（${updateData.branch}）` : ''}
+                  </p>
+                  <dl className="admin-facts">
+                    <div><dt>远端最新版本</dt><dd>{updateData?.check ? `v${updateData.check.latestVersion}` : '尚未检查'}</dd></div>
+                    <div><dt>最近检查</dt><dd>{updateData?.check?.checkedAt ? formatDate(updateData.check.checkedAt) : '-'}</dd></div>
+                    <div><dt>部署方式</dt><dd>{updateData?.gitSupported === false ? '非 Git 仓库，需手动升级' : 'Git 仓库，支持在线升级'}</dd></div>
+                    {updateJobText && <div><dt>升级任务</dt><dd>{updateJobText}</dd></div>}
+                  </dl>
+                  {updateData?.check && (
+                    <p className={updateAvailable ? 'admin-update-result available' : 'admin-update-result'}>
+                      {updateAvailable
+                        ? `发现新版本 v${updateData.check.latestVersion}，可在线升级。`
+                        : `当前已是最新版本 v${updateData.check.currentVersion}。`}
+                    </p>
+                  )}
+                  {updateData?.job?.error && <div className="admin-alert">{updateData.job.error}</div>}
+                  <div className="admin-actions">
+                    <button
+                      type="button"
+                      className="admin-secondary"
+                      disabled={!!actionBusy || updating}
+                      onClick={checkUpdate}
+                    >
+                      {actionBusy === 'update-check' ? '检查中…' : '检查更新'}
+                    </button>
+                    {updateAvailable && (
+                      <button
+                        type="button"
+                        className="admin-primary"
+                        disabled={!!actionBusy || updating || updateData?.gitSupported === false}
+                        onClick={upgradeWeb}
+                      >
+                        {actionBusy === 'update-upgrade' ? '升级中…' : `立即升级到 v${updateData.check.latestVersion}`}
+                      </button>
+                    )}
+                  </div>
                 </article>
                 <div className="admin-panels">
                   <article className="admin-panel">

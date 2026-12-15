@@ -22,8 +22,11 @@ const { createAdminAuditStore } = require('../src/native/admin-audit');
 const { createAdminMetricsStore } = require('../src/native/admin-metrics');
 const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
+const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const hongguoAccount = require('./account.cjs');
 const APP_VERSION = require('../package.json').version;
+const ROOT_DIR = path.resolve(__dirname, '..');
+const UPDATE_CONFIG = resolveUpdateConfig(process.env);
 const STARTED_AT = Date.now();
 
 const PORT = Number(process.env.PORT || 5173);
@@ -115,6 +118,19 @@ const auditStore = createAdminAuditStore({
 const metricsStore = createAdminMetricsStore({
   db,
   legacyFilePath: path.join(DATA_DIR, 'admin-metrics.json'),
+});
+const webUpdater = createWebUpdater({
+  rootDir: ROOT_DIR,
+  currentVersion: APP_VERSION,
+  ...UPDATE_CONFIG,
+  restart: () => restartForUpdate(),
+  onComplete: ({ ok, job, latestVersion, error }) => {
+    recordAudit(null, 'system.upgrade', {
+      target: latestVersion ? `v${latestVersion}` : '系统更新',
+      result: ok ? 'success' : 'failure',
+      detail: ok ? (job.message || '在线升级完成') : (error || '在线升级失败'),
+    });
+  },
 });
 let hongguoLastSync = null;
 const cacheTitleLookups = new Map();
@@ -292,6 +308,7 @@ function requireAdmin(request) {
 }
 
 function clientIp(request) {
+  if (!request) return '';
   const forwarded = String(request.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return (forwarded || request.socket?.remoteAddress || '').replace(/^::ffff:/, '').slice(0, 80);
 }
@@ -2020,6 +2037,38 @@ const server = http.createServer(async (request, response) => {
         return sendJson(response, 200, { success: true, removed: count });
       }
 
+      if (request.method === 'GET' && pathname === '/api/admin/update') {
+        return sendJson(response, 200, { success: true, ...webUpdater.getState() });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/update/check') {
+        try {
+          const result = await webUpdater.check();
+          recordAudit(request, 'system.update_check', {
+            target: '系统更新',
+            detail: result.updateAvailable
+              ? `发现新版本 v${result.latestVersion}（当前 v${result.currentVersion}）`
+              : `当前已是最新版本 v${result.currentVersion}`,
+          });
+          return sendJson(response, 200, { success: true, ...webUpdater.getState(), check: result });
+        } catch (error) {
+          recordAudit(request, 'system.update_check', { target: '系统更新', result: 'failure', detail: error.message });
+          throw error;
+        }
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/update/upgrade') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        if (body?.confirm !== true) throw fail('请确认升级操作', 400, 'UPDATE_CONFIRM_REQUIRED');
+        const state = webUpdater.startUpgrade();
+        recordAudit(request, 'system.upgrade_start', {
+          target: state.job.latestVersion ? `v${state.job.latestVersion}` : '系统更新',
+          detail: `开始在线升级（当前 v${APP_VERSION}）`,
+        });
+        return sendJson(response, 202, { success: true, ...webUpdater.getState() });
+      }
+
       if (request.method === 'GET' && pathname === '/api/admin/overview') {
         const cacheEntries = await scanCache();
         const cacheBytes = cacheEntries.reduce((total, entry) => total + entry.size, 0);
@@ -3001,6 +3050,38 @@ const maintenance = setInterval(() => {
 }, CACHE_SWEEP_MS);
 maintenance.unref();
 setTimeout(() => sweepCache(), 5000).unref();
+
+let updateRestarting = false;
+
+function restartForUpdate() {
+  if (updateRestarting) return;
+  updateRestarting = true;
+  let exited = false;
+  const finish = () => {
+    if (exited) return;
+    exited = true;
+    try { metricsStore.flush(); } catch {}
+    try { db.close(); } catch {}
+    try {
+      const child = spawn(process.execPath, [__filename], {
+        cwd: ROOT_DIR,
+        env: process.env,
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+    } catch (error) {
+      console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
+    }
+    process.exit(0);
+  };
+  try {
+    server.close(finish);
+  } catch {
+    finish();
+  }
+  setTimeout(finish, 4000).unref();
+}
 
 function shutdown() {
   try { metricsStore.flush(); } catch {}

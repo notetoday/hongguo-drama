@@ -57,7 +57,7 @@ ADMIN_USERNAME='admin' ADMIN_PASSWORD='至少8位密码' npm run web
 - 红果账号：共享账号状态、扫码登录/重新扫码、进度同步开关、最近同步结果
 - 审计日志：记录管理员登录、改密、账号操作、缓存/任务/红果操作、系统设置变更并支持搜索筛选
 - 监控：在线人数、CPU、内存、磁盘、缓存趋势图与接口错误、任务计数、告警
-- 系统设置：运行时调整缓存上限、最大并发任务、在线状态有效期、前台公告、注册开关与维护模式；支持在线修改管理员密码与退出全部后台会话
+- 系统设置：运行时调整缓存上限、最大并发任务、在线状态有效期、前台公告、注册开关与维护模式；支持在线修改管理员密码与退出全部后台会话；支持检查更新与在线升级
 
 管理员登录态默认有效 12 小时，可通过 `ADMIN_SESSION_TTL_MS` 调整；在线人数按前台心跳统计，离线超时可通过 `WEB_PRESENCE_TTL_MS` 调整。缓存上限、并发任务数、在线有效期、公告、注册开关与维护模式可在后台“系统设置”中修改，`WEB_CACHE_MAX_BYTES`、`WEB_MAX_JOBS`、`WEB_PRESENCE_TTL_MS` 仅作为首次默认值。
 
@@ -77,6 +77,22 @@ npm run web
 ```
 
 `GITHUB_AVATAR_TOKEN` 与 `GITHUB_AVATAR_REPO` 为必填项，Token 也兼容 `GITHUB_TOKEN`；`GITHUB_AVATAR_BRANCH` 默认 `main`，`GITHUB_AVATAR_PATH` 默认 `avatars`，`GITHUB_AVATAR_CDN` 可选（用于替换默认的 `https://raw.githubusercontent.com/...` 访问前缀）。默认直链要求仓库为公开仓库；若使用私有仓库，请配置可访问的 CDN 前缀。未配置时头像上传接口返回 `AVATAR_STORAGE_NOT_CONFIGURED`，不影响注册、登录与昵称功能。
+
+## 在线检查更新与升级
+
+管理后台“系统设置”中的“版本更新”会通过 GitHub Contents API 读取更新源分支的 `package.json` 版本号，与当前运行版本比较。发布新版本时，请同时更新根目录 `package.json`、`web/package.json` 及对应 `package-lock.json` 中的版本号，提交并推送到更新源分支，管理后台即可检查到新版本。
+
+可通过环境变量调整更新源与行为：
+
+```bash
+UPDATE_REPO='owner/repo'
+UPDATE_BRANCH='main'
+UPDATE_REMOTE='origin'
+UPDATE_TOKEN='可选的 GitHub Token（兼容 GITHUB_UPDATE_TOKEN、GITHUB_TOKEN）'
+npm run web
+```
+
+`UPDATE_REPO` 默认 `notetoday/hongguo-drama`，`UPDATE_BRANCH` 默认 `main`，`UPDATE_REMOTE` 默认 `origin`。`UPDATE_TOKEN` 仅在服务端使用，不会返回给前端。在线升级要求当前部署是 Git 仓库、位于 `UPDATE_BRANCH` 指定分支、工作区干净且具备拉取远端代码的权限；升级流程依次执行 `git fetch`、校验远端前后端版本号、`git merge --ff-only`、根目录与 `web/` 的 `npm ci`、`npm run build:web`，完成后自动重启服务（设置 `WEB_UPDATE_AUTO_RESTART=0` 可改为提示手动重启）。非 Git 部署或工作区存在未提交改动时，后台会提示改为手动升级。
 
 如果服务暴露到公网，请务必使用强密码，并在反向代理层增加额外的访问控制。
 

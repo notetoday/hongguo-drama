@@ -2,7 +2,8 @@
 
 ## 项目范围（2026-12-14）
 
-- 仓库只保留 Web 版本：`web/` 为前端与 Web 服务端，`src/native/` 为搜索、取源、播放解析等后端模块，`src/store.js` 为本地持久化。
+- 仓库只保留 Web 版本：`web/` 为前端与 Web 服务端，`src/native/` 为搜索、取源、播放解析等后端模块，`src/store.js` 为浏览器本地存储。
+- Node.js 要求 22.5 或更高版本，SQLite 使用内置 `node:sqlite`，不要引入额外数据库依赖。
 - 桌面 Electron、Android、NAS 下载服务、源码代理、发行工作流与历史文档已移除；不要重新引入这些平台代码，除非用户明确要求。
 - 删除桌面端前的完整快照保留在分支 `backup/pre-web-only`，不要删除。
 - 更早的上游同步快照保留在分支 `backup/pre-upstream-9.3`，不要删除。
@@ -11,6 +12,9 @@
 
 - 上游仓库：`https://github.com/jackotom/hongguo-drama-mac`（`jackotom/hongguo-drama` 指向同一仓库）。
 - 标签版本号与上游保持同步一致；打标签时沿用上游的版本号与标签命名（如 `v9.3`），不得自行改号。
+- 每次发布新的 Web 版本时，同步写入新的版本号到根目录与 `web/` 的 `package.json`、`package-lock.json`，完成提交后推送，供管理后台检查更新。
+- 管理后台通过远端 `package.json` 检查更新，配置项为 `UPDATE_REPO`（默认 `notetoday/hongguo-drama`）、`UPDATE_BRANCH`（默认 `main`）、`UPDATE_REMOTE`（默认 `origin`）与可选 `UPDATE_TOKEN`（兼容 `GITHUB_UPDATE_TOKEN`、`GITHUB_TOKEN`），Token 仅在服务端使用。
+- 在线升级仅支持 Git 部署：要求位于 `UPDATE_BRANCH` 分支且工作区干净，执行 `git fetch`、快进合并、根目录与 `web/` 的 `npm ci`、`npm run build:web` 后自动重启（`WEB_UPDATE_AUTO_RESTART=0` 可关闭自动重启）；升级前后写入审计日志，非 Git 部署提示手动升级。
 
 ## 运行与验证
 
@@ -45,6 +49,21 @@
 - App 搜索第 2 页起必须携带上一页返回的 cursor。
 - 搜索首页可能全是广告或搜索建议，服务端应跳过空页并返回实际页码。
 - 合集续季使用剧名片段分页搜索，再按完整族名过滤，避免只搜完整剧名漏掉「第N季」。
+
+## 持久化与账号
+
+- 本地账号、登录会话、系统设置、审计日志、运行指标与红果加密登录态统一持久化到 `web/.data/hongguo.db`（SQLite，WAL；`WEB_DB_PATH` 可覆盖，`WEB_DATA_DIR` 控制数据目录）。首次启动从旧 JSON／`account-session.bin` 导入并保留旧文件备份。
+- 修改表结构时同步更新 `ensureSchema` 的增量迁移，并为迁移与读写补充 `node:test` 测试。
+- 普通用户注册用户名只能是 3–24 位英文字母、数字或下划线，禁止中文；同时禁止实际管理员账号名及 admin、administrator、root、system、official、support、管理员、官方、客服、系统、站长、版主、后台、超管等保留词（忽略大小写、空格与符号变体）。既有中文用户名仍应允许登录。
+- 登录后可设置 1–24 位中文昵称（允许中文、字母、数字、下划线、短横线，可留空恢复用户名）。
+
+## 管理员后台与头像图床
+
+- 前台不展示进入管理后台的入口，`/admin` 仅通过直接访问进入。
+- 未配置管理员密码时，首次访问 `/admin` 在页面设置管理员账号名（3–24 位）和密码（8–128 位），分别写入 `web/.data/admin-username` 与 `web/.data/admin-password`（权限 600）并自动登录；也支持 `ADMIN_USERNAME`／`ADMIN_PASSWORD`（及对应 `*_FILE`）环境变量，文件优先于环境变量。
+- 后台登录必须同时校验管理员账号名与密码，失败统一提示不泄露具体项；修改账号名或密码后清除全部后台会话并记录审计日志。
+- 头像通过 GitHub Contents API 存储，配置项为 `GITHUB_AVATAR_TOKEN`（兼容 `GITHUB_TOKEN`）、`GITHUB_AVATAR_REPO`、可选 `GITHUB_AVATAR_BRANCH`／`GITHUB_AVATAR_PATH`／`GITHUB_AVATAR_CDN`；Token 仅在服务端使用，不得暴露给前端或日志。
+- 头像仅允许 PNG／JPEG／WebP／GIF，单张不超过 2MB，禁止 SVG；文件路径按账号与内容哈希生成不可变路径；未配置图床返回 `AVATAR_STORAGE_NOT_CONFIGURED`，默认直链要求仓库公开或配置 CDN。
 
 ## 对外回复方式
 
