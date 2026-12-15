@@ -3091,7 +3091,7 @@ export default function App() {
             {account ? account.username : '登录账号'}
           </button>
         </nav>
-        <p className="desktop-side-tip">漫潮短剧 · 网页版</p>
+        <p className="desktop-side-tip">漫潮短剧 · 网页版 <a className="desktop-admin-link" href="/admin">管理后台</a></p>
       </aside>
       <header className="topbar">
         <div className="topbar-spacer" aria-hidden="true" />
@@ -3545,6 +3545,7 @@ export default function App() {
                   </div>
                 )}
               </div>
+              <a className="account-admin-link" href="/admin">进入管理后台</a>
             </div>
           </div>
         </div>

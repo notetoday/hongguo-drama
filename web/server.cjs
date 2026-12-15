@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const axios = require('axios');
@@ -17,6 +18,7 @@ const { seasonTitle } = require('../src/native/watch-history');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('../src/native/web-media-guard');
 const { SESSION_COOKIE, SESSION_TTL_MS, createLocalAccountStore } = require('../src/native/local-account');
 const hongguoAccount = require('./account.cjs');
+const APP_VERSION = require('../package.json').version;
 
 const PORT = Number(process.env.PORT || 5173);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -24,6 +26,37 @@ const DIST = path.join(__dirname, 'dist');
 const CACHE = process.env.WEB_CACHE_DIR || path.join(__dirname, '.cache');
 const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
 const accountStore = createLocalAccountStore({ filePath: path.join(DATA_DIR, 'accounts.json') });
+const ADMIN_COOKIE = 'mc_admin';
+const ADMIN_SESSION_TTL_MS = Math.max(60 * 1000, Number(process.env.ADMIN_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
+const ADMIN_PASSWORD_FILE = process.env.ADMIN_PASSWORD_FILE || path.join(DATA_DIR, 'admin-password');
+
+function loadAdminPassword() {
+  const configured = String(process.env.ADMIN_PASSWORD || '');
+  if (configured) {
+    if (configured.length >= 8) return configured;
+    console.warn('[admin] ADMIN_PASSWORD 少于 8 位，管理员后台未启用');
+    return '';
+  }
+  try {
+    const saved = fs.readFileSync(ADMIN_PASSWORD_FILE, 'utf8').trim();
+    if (saved.length >= 8) return saved;
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn(`[admin] 管理员密码读取失败：${safeMessage(error)}`);
+  }
+  const generated = crypto.randomBytes(18).toString('base64url');
+  try {
+    fs.mkdirSync(path.dirname(ADMIN_PASSWORD_FILE), { recursive: true });
+    fs.writeFileSync(ADMIN_PASSWORD_FILE, `${generated}\n`, { mode: 0o600 });
+    fs.chmodSync(ADMIN_PASSWORD_FILE, 0o600);
+    console.log(`[admin] 已生成管理员密码文件：${ADMIN_PASSWORD_FILE}`);
+  } catch (error) {
+    console.warn(`[admin] 管理员密码文件写入失败：${safeMessage(error)}`);
+    return '';
+  }
+  return generated;
+}
+
+const ADMIN_PASSWORD = loadAdminPassword();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
@@ -54,6 +87,7 @@ const CACHEABLE = new Map();
 const jobs = new Map();
 const queue = [];
 const activeStreams = new Map();
+const adminSessions = new Map();
 let running = 0;
 let sweeping = false;
 
@@ -117,6 +151,61 @@ function requireAccount(request) {
   const account = accountStore.authenticate(sessionToken(request));
   if (!account) throw fail('请先登录账号', 401, 'UNAUTHORIZED');
   return account;
+}
+
+function adminConfigured() {
+  return ADMIN_PASSWORD.length >= 8;
+}
+
+function adminCookie(request, token, maxAge) {
+  const secure = requestOrigin(request).startsWith('https://');
+  return [
+    `${ADMIN_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAge}`,
+    secure ? 'Secure' : '',
+  ].filter(Boolean).join('; ');
+}
+
+function adminSessionHash(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function adminToken(request) {
+  const token = parseCookies(request.headers.cookie)[ADMIN_COOKIE];
+  return typeof token === 'string' && token.length <= 200 ? token : '';
+}
+
+function pruneAdminSessions() {
+  const current = Date.now();
+  for (const [hash, expiresAt] of adminSessions) {
+    if (!Number.isFinite(expiresAt) || expiresAt <= current) adminSessions.delete(hash);
+  }
+}
+
+function adminPasswordMatches(value) {
+  if (!adminConfigured()) return false;
+  const expected = crypto.createHash('sha256').update(ADMIN_PASSWORD).digest();
+  const actual = crypto.createHash('sha256').update(String(value || '')).digest();
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+function isAdminRequest(request) {
+  const token = adminToken(request);
+  if (!token) return false;
+  const hash = adminSessionHash(token);
+  const expiresAt = adminSessions.get(hash);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    adminSessions.delete(hash);
+    return false;
+  }
+  return true;
+}
+
+function requireAdmin(request) {
+  if (!isAdminRequest(request)) throw fail('请先登录管理员后台', 401, 'ADMIN_UNAUTHORIZED');
 }
 
 function requireJson(request) {
@@ -324,6 +413,97 @@ function rememberMeta(sid, vid, mode, value) {
   try {
     fs.writeFileSync(cacheFiles(sid, vid, mode).meta, JSON.stringify(value));
   } catch {}
+}
+
+async function scanCache() {
+  const names = await fsp.readdir(CACHE);
+  const groups = new Map();
+  for (const name of names) {
+    if (!/\.(mp4|json)$/.test(name)) continue;
+    const base = cacheBaseOf(name);
+    if (!base) continue;
+    let stat;
+    try {
+      stat = await fsp.stat(path.join(CACHE, name));
+    } catch {
+      continue;
+    }
+    const group = groups.get(base) || {
+      base, sid: '', vid: '', mode: 'transcode', title: '', createdAt: 0,
+      size: 0, files: 0, updatedAt: 0, ready: false,
+    };
+    group.size += stat.size;
+    group.files += 1;
+    group.updatedAt = Math.max(group.updatedAt, stat.mtimeMs);
+    if (name.endsWith('.mp4') && !name.endsWith('.part.mp4') && !name.endsWith('.dec.mp4')) {
+      group.ready = true;
+    }
+    groups.set(base, group);
+  }
+
+  for (const group of groups.values()) {
+    const name = path.basename(group.base);
+    const split = name.lastIndexOf('_');
+    const left = split > 0 ? name.slice(0, split) : '';
+    const separator = left.indexOf('_');
+    const tag = split > 0 ? name.slice(split + 1) : '';
+    if (left && separator > 0) {
+      group.sid = left.slice(0, separator);
+      group.vid = left.slice(separator + 1);
+      group.mode = tag === DIRECT_VERSION ? 'direct' : 'transcode';
+    }
+    try {
+      const meta = JSON.parse(await fsp.readFile(`${group.base}.json`, 'utf8'));
+      group.sid = String(meta.sid || group.sid);
+      group.vid = String(meta.vid || group.vid);
+      group.mode = meta.mode === 'direct' ? 'direct' : 'transcode';
+      group.title = String(meta.title || '');
+      group.createdAt = Number(meta.createdAt || 0);
+    } catch {}
+  }
+
+  return [...groups.values()].sort((left, right) => right.updatedAt - left.updatedAt);
+}
+
+function adminJobList() {
+  return [...jobs.values()]
+    .map(job => ({
+      sid: job.sid,
+      vid: job.vid,
+      mode: job.mode || 'transcode',
+      status: job.status,
+      progress: Math.round(job.progress || 0),
+      phase: job.phase || '',
+      error: job.error || null,
+      priority: job.priority === true,
+      streaming: job.streaming === true,
+      clients: job.clients instanceof Set ? job.clients.size : 0,
+      createdAt: job.createdAt || 0,
+      updatedAt: job.updatedAt || 0,
+    }))
+    .sort((left, right) => {
+      const order = { processing: 0, queued: 1, error: 2, ready: 3, cancelled: 4 };
+      return (order[left.status] ?? 9) - (order[right.status] ?? 9)
+        || right.updatedAt - left.updatedAt;
+    });
+}
+
+async function releaseCachedFiles(sid, vid, mode = 'transcode') {
+  const files = cacheFiles(sid, vid, mode);
+  if (activeStreams.get(files.base)) return { released: false, reason: 'streaming' };
+  const jobKey = `${sid}_${vid}_${mode}`;
+  const job = jobs.get(jobKey);
+  if (job && (job.status === 'processing' || job.status === 'queued')) {
+    return { released: false, reason: 'busy' };
+  }
+  await Promise.all([
+    fsp.rm(files.final, { force: true }),
+    fsp.rm(files.decrypted, { force: true }),
+    fsp.rm(files.partial, { force: true }),
+    fsp.rm(files.meta, { force: true }),
+  ]);
+  jobs.delete(jobKey);
+  return { released: true };
 }
 
 function probeDuration(file) {
@@ -889,6 +1069,27 @@ function cancelJobForClient(sid, vid, mode, owner) {
   return { released: false, reason: job.status };
 }
 
+function cancelJobForAdmin(sid, vid, mode = 'transcode') {
+  const key = `${sid}_${vid}_${mode}`;
+  const job = jobs.get(key);
+  if (!job) return { cancelled: false, reason: 'missing' };
+  if (job.status === 'queued') {
+    const index = queue.indexOf(job);
+    if (index >= 0) queue.splice(index, 1);
+    job.status = 'cancelled';
+    job.updatedAt = Date.now();
+    jobs.delete(key);
+    return { cancelled: true, reason: 'queued' };
+  }
+  if (job.status === 'processing') {
+    job.cancelled = true;
+    job.updatedAt = Date.now();
+    job.controller?.abort();
+    return { cancelled: true, reason: 'processing' };
+  }
+  return { cancelled: false, reason: job.status };
+}
+
 function publicJob(job) {
   const ready = job.status === 'ready';
   const suffix = job.mode === 'direct' ? '?mode=direct' : '';
@@ -1324,6 +1525,21 @@ const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost');
     const pathname = decodeURIComponent(url.pathname);
+    if (pathname === '/admin/') {
+      response.writeHead(308, { Location: '/admin' });
+      return response.end();
+    }
+    if (pathname === '/admin') {
+      response.setHeader('X-Frame-Options', 'DENY');
+      response.setHeader('Referrer-Policy', 'no-referrer');
+      response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+    }
+    if (pathname.startsWith('/api/admin/')) {
+      response.setHeader('X-Frame-Options', 'DENY');
+      response.setHeader('Referrer-Policy', 'no-referrer');
+      response.setHeader('Cache-Control', 'no-store');
+    }
     if (!pathname.startsWith('/api/')) {
       if (!['GET', 'HEAD'].includes(request.method)) throw fail('方法不允许', 405);
       return await serveStatic(request, response, pathname, url);
@@ -1331,6 +1547,215 @@ const server = http.createServer(async (request, response) => {
 
     response.setHeader('X-Content-Type-Options', 'nosniff');
     if (pathname === '/api/health') return sendJson(response, 200, { success: true, status: 'ok' });
+
+    if (request.method === 'POST' && pathname === '/api/admin/login') {
+      if (!adminConfigured()) throw fail('管理员后台未启用，请设置至少 8 位的 ADMIN_PASSWORD', 503, 'ADMIN_DISABLED');
+      checkAuthRate(request, 'admin-login');
+      requireJson(request);
+      const body = await readJsonBody(request);
+      if (!adminPasswordMatches(body.password)) {
+        recordAuthFailure(authRateKey(request, 'admin-login'));
+        throw fail('管理员密码错误', 401, 'INVALID_ADMIN_PASSWORD');
+      }
+      authFailures.delete(authRateKey(request, 'admin-login'));
+      pruneAdminSessions();
+      const token = crypto.randomBytes(32).toString('base64url');
+      adminSessions.set(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
+      response.setHeader('Set-Cookie', adminCookie(request, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)));
+      return sendJson(response, 200, { success: true, configured: true, authenticated: true });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/admin/logout') {
+      const token = adminToken(request);
+      if (token) adminSessions.delete(adminSessionHash(token));
+      response.setHeader('Set-Cookie', adminCookie(request, '', 0));
+      return sendJson(response, 200, { success: true });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/admin/session') {
+      return sendJson(response, 200, {
+        success: true,
+        configured: adminConfigured(),
+        authenticated: isAdminRequest(request),
+      });
+    }
+
+    if (pathname.startsWith('/api/admin/')) {
+      requireAdmin(request);
+
+      if (request.method === 'GET' && pathname === '/api/admin/overview') {
+        const cacheEntries = await scanCache();
+        const jobRows = adminJobList();
+        const jobCount = (status) => jobRows.filter(job => job.status === status).length;
+        let hongguoState = { signedIn: false, account: null, progress: null, error: '' };
+        try {
+          const data = await hongguoAccount.status();
+          hongguoState = {
+            signedIn: data?.signedIn === true,
+            account: data?.account || null,
+            progress: data?.progress || null,
+            error: data?.error || '',
+          };
+        } catch (error) {
+          hongguoState.error = safeMessage(error);
+        }
+        return sendJson(response, 200, {
+          success: true,
+          now: Date.now(),
+          server: {
+            version: APP_VERSION,
+            node: process.version,
+            platform: process.platform,
+            uptime: Math.floor(process.uptime()),
+            memoryRss: process.memoryUsage().rss,
+            host: HOST,
+            port: PORT,
+          },
+          accounts: { total: accountStore.countAccounts() },
+          cache: {
+            entries: cacheEntries.length,
+            files: cacheEntries.reduce((total, entry) => total + entry.files, 0),
+            bytes: cacheEntries.reduce((total, entry) => total + entry.size, 0),
+            maxBytes: MAX_CACHE_BYTES,
+          },
+          jobs: {
+            total: jobRows.length,
+            queued: jobCount('queued'),
+            processing: jobCount('processing'),
+            ready: jobCount('ready'),
+            error: jobCount('error'),
+            running,
+            limit: MAX_JOBS,
+          },
+          hongguo: hongguoState,
+        });
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/accounts') {
+        return sendJson(response, 200, {
+          success: true,
+          ...accountStore.listAccounts({
+            query: String(url.searchParams.get('q') || '').trim().slice(0, 80),
+            page: Number(url.searchParams.get('page')) || 1,
+            pageSize: Number(url.searchParams.get('pageSize')) || 20,
+          }),
+        });
+      }
+
+      const adminAccountLogout = /^\/api\/admin\/accounts\/([A-Za-z0-9-]{1,64})\/logout$/.exec(pathname);
+      if (request.method === 'POST' && adminAccountLogout) {
+        return sendJson(response, 200, { success: true, ...accountStore.revokeSessions(adminAccountLogout[1]) });
+      }
+
+      const adminAccountMatch = /^\/api\/admin\/accounts\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
+      if (request.method === 'DELETE' && adminAccountMatch) {
+        return sendJson(response, 200, { success: true, ...accountStore.deleteAccount(adminAccountMatch[1]) });
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/cache') {
+        const entries = await scanCache();
+        const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get('limit')) || 300));
+        return sendJson(response, 200, {
+          success: true,
+          total: entries.length,
+          bytes: entries.reduce((total, entry) => total + entry.size, 0),
+          maxBytes: MAX_CACHE_BYTES,
+          entries: entries.slice(0, limit),
+        });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/cache/sweep') {
+        await sweepCache();
+        const entries = await scanCache();
+        return sendJson(response, 200, {
+          success: true,
+          total: entries.length,
+          bytes: entries.reduce((total, entry) => total + entry.size, 0),
+          maxBytes: MAX_CACHE_BYTES,
+        });
+      }
+
+      const adminCacheMatch = /^\/api\/admin\/cache\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(direct|transcode)$/.exec(pathname);
+      if (request.method === 'DELETE' && adminCacheMatch) {
+        const result = await releaseCachedFiles(adminCacheMatch[1], adminCacheMatch[2], adminCacheMatch[3]);
+        return sendJson(response, 200, { success: true, ...result });
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/jobs') {
+        return sendJson(response, 200, {
+          success: true,
+          running,
+          limit: MAX_JOBS,
+          queued: queue.length,
+          jobs: adminJobList(),
+        });
+      }
+
+      const adminJobMatch = /^\/api\/admin\/jobs\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(direct|transcode)\/cancel$/.exec(pathname);
+      if (request.method === 'POST' && adminJobMatch) {
+        const result = cancelJobForAdmin(adminJobMatch[1], adminJobMatch[2], adminJobMatch[3]);
+        return sendJson(response, 200, { success: true, ...result });
+      }
+
+      if (request.method === 'GET' && pathname === '/api/admin/hongguo') {
+        try {
+          const data = await hongguoAccount.status();
+          return sendJson(response, 200, { success: true, ...data });
+        } catch (error) {
+          return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error) });
+        }
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/hongguo/logout') {
+        try {
+          const data = await hongguoAccount.logout();
+          if (data?.success === false) throw fail(data.error || '退出红果账号失败', 500, 'HONGGUO_LOGOUT_FAILED');
+          return sendJson(response, 200, { success: true, ...data });
+        } catch (error) {
+          throw fail(safeMessage(error, '退出红果账号失败'), 502, 'HONGGUO_LOGOUT_FAILED');
+        }
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/hongguo/login/start') {
+        try {
+          const data = await hongguoAccount.startLogin();
+          return sendJson(response, 200, { success: true, ...data });
+        } catch (error) {
+          throw fail(safeMessage(error, '获取红果登录二维码失败'), 502, 'HONGGUO_LOGIN_FAILED');
+        }
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/hongguo/login/poll') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        try {
+          const data = await hongguoAccount.pollLogin(body.loginId);
+          return sendJson(response, 200, { success: true, ...data });
+        } catch (error) {
+          throw fail(safeMessage(error, '查询红果登录状态失败'), 502, 'HONGGUO_LOGIN_FAILED');
+        }
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/hongguo/login/cancel') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        const data = await hongguoAccount.cancelLogin(body.loginId);
+        return sendJson(response, 200, { success: true, ...data });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/hongguo/progress/sync') {
+        requireJson(request);
+        const body = await readJsonBody(request);
+        try {
+          const data = hongguoAccount.setProgressSync(body.accountId, body.enabled === true);
+          return sendJson(response, 200, { success: true, ...data });
+        } catch (error) {
+          throw fail(safeMessage(error, '设置红果进度同步失败'), 502, 'HONGGUO_SYNC_FAILED');
+        }
+      }
+
+      throw fail('接口不存在', 404);
+    }
 
     if (request.method === 'POST' && pathname === '/api/account/register') {
       checkAuthRate(request, 'register');
@@ -1623,23 +2048,8 @@ const server = http.createServer(async (request, response) => {
       const sid = numeric(url.searchParams.get('sid'));
       const vid = vidParam(url.searchParams.get('vid'));
       if (!sid || !vid) throw fail('参数无效', 400, 'BAD_QUERY');
-      const files = cacheFiles(sid, vid, modeParam);
-      if (activeStreams.get(files.base)) {
-        return sendJson(response, 200, { success: true, released: false, reason: 'streaming' });
-      }
-      const jobKey = `${sid}_${vid}_${modeParam}`;
-      const job = jobs.get(jobKey);
-      if (job && (job.status === 'processing' || job.status === 'queued')) {
-        return sendJson(response, 200, { success: true, released: false, reason: 'busy' });
-      }
-      await Promise.all([
-        fsp.rm(files.final, { force: true }),
-        fsp.rm(files.decrypted, { force: true }),
-        fsp.rm(files.partial, { force: true }),
-        fsp.rm(files.meta, { force: true }),
-      ]);
-      jobs.delete(jobKey);
-      return sendJson(response, 200, { success: true, released: true });
+      const result = await releaseCachedFiles(sid, vid, modeParam);
+      return sendJson(response, 200, { success: true, ...result });
     }
 
     const streamMatch = /^\/api\/stream\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);

@@ -38,6 +38,18 @@ npm run web
 PORT=8080 HOST=0.0.0.0 npm run web
 ```
 
+## 管理员后台
+
+访问 `http://localhost:5173/admin`。首次启动会自动生成管理员密码并写入 `web/.data/admin-password`（权限 600），也可以显式指定：
+
+```bash
+ADMIN_PASSWORD='至少8位密码' npm run web
+```
+
+管理员后台支持查看服务器与任务状态、管理本地账号、清理缓存、取消转码任务，以及管理服务器共享的红果账号。管理员登录态默认有效 12 小时，可通过 `ADMIN_SESSION_TTL_MS` 调整。
+
+如果服务暴露到公网，请务必使用强密码，并在反向代理层增加额外的访问控制。
+
 前端开发模式：
 
 ```bash

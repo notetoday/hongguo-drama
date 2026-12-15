@@ -1723,6 +1723,15 @@ img {
     line-height: 1.6;
   }
 
+  .desktop-admin-link {
+    color: rgba(255, 255, 255, 0.42);
+    text-decoration: none;
+  }
+
+  .desktop-admin-link:hover {
+    color: var(--accent);
+  }
+
   .feed {
     margin-left: var(--side);
   }
@@ -2223,6 +2232,19 @@ img {
   font-size: 12px;
   line-height: 1.5;
   color: rgba(255, 255, 255, 0.5);
+}
+
+.account-admin-link {
+  display: block;
+  margin-top: 18px;
+  color: rgba(255, 255, 255, 0.36);
+  font-size: 12px;
+  text-align: center;
+  text-decoration: none;
+}
+
+.account-admin-link:hover {
+  color: var(--accent);
 }
 
 .hongguo-section {

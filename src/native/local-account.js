@@ -355,6 +355,76 @@ function createLocalAccountStore({ filePath, now = Date.now, maxAccounts = MAX_A
     });
   }
 
+  function adminAccountRows(query = '') {
+    const current = now();
+    const needle = normalizeUsername(query).toLowerCase();
+    const activeSessions = Object.values(document.sessions).filter(session =>
+      session && Number.isFinite(Number(session.expiresAt)) && Number(session.expiresAt) > current);
+    return document.accounts
+      .filter((record) => {
+        if (!needle) return true;
+        return String(record.usernameKey || usernameKey(record.username)).includes(needle)
+          || String(record.id).toLowerCase().includes(needle);
+      })
+      .map((record) => {
+        const accountSessions = activeSessions.filter(session => session.accountId === record.id);
+        return {
+          ...publicAccount(record),
+          updatedAt: Number(record.updatedAt || record.createdAt || 0),
+          historyCount: Array.isArray(record.history) ? record.history.length : 0,
+          progressCount: record.progress && typeof record.progress === 'object' && !Array.isArray(record.progress)
+            ? Object.keys(record.progress).length : 0,
+          sessions: accountSessions.length,
+          lastSessionAt: accountSessions.reduce((latest, session) => Math.max(latest, Number(session.createdAt) || 0), 0),
+        };
+      })
+      .sort((left, right) => right.createdAt - left.createdAt);
+  }
+
+  function listAccounts({ query = '', page = 1, pageSize = 20 } = {}) {
+    const size = Math.max(1, Math.min(100, Math.trunc(Number(pageSize) || 20)));
+    const currentPage = Math.max(1, Math.trunc(Number(page) || 1));
+    const rows = adminAccountRows(query);
+    const start = (currentPage - 1) * size;
+    return {
+      total: rows.length,
+      page: currentPage,
+      pageSize: size,
+      accounts: rows.slice(start, start + size),
+    };
+  }
+
+  function revokeSessions(accountId) {
+    const record = requireAccount(accountId);
+    let removed = 0;
+    mutate(() => {
+      for (const [hash, session] of Object.entries(document.sessions)) {
+        if (session?.accountId !== record.id) continue;
+        delete document.sessions[hash];
+        removed += 1;
+      }
+    });
+    return { account: publicAccount(record), removed };
+  }
+
+  function deleteAccount(accountId) {
+    const record = requireAccount(accountId);
+    let removedSessions = 0;
+    mutate(() => {
+      document.accounts = document.accounts.filter(item => item.id !== record.id);
+      for (const [hash, session] of Object.entries(document.sessions)) {
+        if (session?.accountId !== record.id) continue;
+        delete document.sessions[hash];
+        removedSessions += 1;
+      }
+    });
+    return { account: publicAccount(record), removedSessions };
+  }
+
+  function countAccounts() {
+    return document.accounts.length;
+  }
+
   return {
     filePath,
     register,
@@ -365,6 +435,10 @@ function createLocalAccountStore({ filePath, now = Date.now, maxAccounts = MAX_A
     syncHistory,
     recordProgress,
     clearHistory,
+    listAccounts,
+    revokeSessions,
+    deleteAccount,
+    countAccounts,
   };
 }
 

@@ -94,6 +94,35 @@ test('local account syncs history and progress by latest timestamp', () => {
   assert.ok(store.authenticate(token));
 });
 
+test('local account admin lists accounts, revokes sessions and deletes accounts', () => {
+  const { store } = tempStore();
+  const first = store.register({ username: 'admin_alice', password: 'secret123' });
+  const second = store.register({ username: 'viewer_bob', password: 'secret456' });
+
+  const all = store.listAccounts({ pageSize: 20 });
+  assert.equal(all.total, 2);
+  assert.equal(store.countAccounts(), 2);
+  assert.equal(all.accounts[0].username, 'viewer_bob');
+  assert.equal(all.accounts[0].sessions, 1);
+
+  const filtered = store.listAccounts({ query: 'alice' });
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.accounts[0].username, 'admin_alice');
+
+  const revoked = store.revokeSessions(first.account.id);
+  assert.equal(revoked.removed, 1);
+  assert.equal(store.authenticate(first.token), null);
+  assert.ok(store.authenticate(second.token));
+
+  const deleted = store.deleteAccount(second.account.id);
+  assert.equal(deleted.account.username, 'viewer_bob');
+  assert.equal(deleted.removedSessions, 1);
+  assert.equal(store.countAccounts(), 1);
+  assert.equal(store.authenticate(second.token), null);
+  assert.throws(() => store.deleteAccount(second.account.id), { code: 'ACCOUNT_NOT_FOUND' });
+  assert.equal(store.countAccounts(), 1);
+});
+
 test('history sanitizer bounds fields and merge keeps newest per series', () => {
   const entry = sanitizeHistoryEntry({
     sid: '7712756416481610777', epIndex: 3, title: ' 标题 ', cover: 'http://127.0.0.1/a.jpg',
