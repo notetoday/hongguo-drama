@@ -425,6 +425,7 @@ function groupByFamily(items, { collectionsFirst = false } = {}) {
 function makeSeriesReel(sid, series, epIndex, previous = {}) {
   const episode = series?.episodes?.[epIndex - 1];
   const commentCount = Number(episode?.commentCount);
+  const likeCount = Number(episode?.likeCount ?? series?.likeCount);
   return {
     key: `${sid}:${epIndex}`,
     sid: String(sid),
@@ -436,6 +437,7 @@ function makeSeriesReel(sid, series, epIndex, previous = {}) {
     tags: previous.tags || [],
     total: series?.total || previous.total || 0,
     commentCount: episode?.commentCount != null && Number.isFinite(commentCount) ? commentCount : (previous.commentCount ?? null),
+    likeCount: (episode?.likeCount ?? series?.likeCount) != null && Number.isFinite(likeCount) ? likeCount : (previous.likeCount ?? null),
     play: null,
   };
 }
@@ -1195,7 +1197,7 @@ const Reel = memo(function Reel({
           aria-label="喜欢"
         >
           <HeartIcon filled={liked} />
-          <span>{liked ? '已喜欢' : '喜欢'}</span>
+          <span>{reel.likeCount != null ? formatNumber(reel.likeCount + (liked ? 1 : 0)) : (liked ? '已喜欢' : '喜欢')}</span>
         </button>
 
         <button

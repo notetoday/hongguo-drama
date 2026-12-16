@@ -961,8 +961,10 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     const sdkFresh = options.sdkFresh === true;
     const selectPlay = typeof options.selectPlay === 'function' ? options.selectPlay : null;
     let sourceOrder = options.sourceOrder
-      ? playbackSourceOrder.normalizeSourceOrder(options.sourceOrder)
-      : playbackSourceOrder.getSourceOrder();
+      ? (options.strictSourceOrder === true
+          ? (Array.isArray(options.sourceOrder) ? options.sourceOrder.map(String).filter(id => playbackSourceOrder.SOURCE_IDS.includes(id)) : [])
+          : playbackSourceOrder.normalizeSourceOrder(options.sourceOrder))
+      : playbackSourceOrder.getEnabledSourceOrder();
     if (webOnly) sourceOrder = ['web'];
     else if (excludeWeb) sourceOrder = sourceOrder.filter(item => item !== 'web');
     const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}${preferH264 ? ':h264' : ''}:order-${sourceOrder.join('-')}`;
@@ -971,11 +973,18 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
       options.sdkPriority === true, sdkBatchVids, sdkFresh, sourceOrder, selectPlay, preferH264,
     );
     let fetchedFresh = false;
-    let result = await cachedRequest(cacheKey, 30000, signal => {
+    let result;
+    if (options.bypassCache === true) {
       fetchedFresh = true;
-      return loadFresh(signal);
-    }, options);
-    throwIfAborted(options.signal);
+      result = await loadFresh(options.signal);
+      throwIfAborted(options.signal);
+    } else {
+      result = await cachedRequest(cacheKey, 30000, signal => {
+        fetchedFresh = true;
+        return loadFresh(signal);
+      }, options);
+      throwIfAborted(options.signal);
+    }
     // A cached provider result can outlive its CDN node; re-check it before reuse.
     if (!fetchedFresh && selectPlay && result?.url && result.publicFallback !== true) {
       let reachable = null;
@@ -995,8 +1004,9 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
         throwIfAborted(options.signal);
       }
     }
-    // Last-resort web recovery must not replace App priority during the penalty window.
-    if (skipWeb && result.source === 'web') {
+    // Last-resort web 360P fallback must not stay cached when App providers are enabled,
+    // so the next retry immediately attempts high-resolution App sources again.
+    if (result?.source === 'web' && (skipWeb || sourceOrder.some(id => id !== 'web'))) {
       const entry = responseCache.get(cacheKey);
       if (entry && (entry.value === result || entry.value?.source === 'web')) responseCache.delete(cacheKey);
     }
@@ -1062,7 +1072,7 @@ function classifySourceFailure(source, error) {
 }
 
 function unavailableSources(sources, quality = 'auto') {
-  const names = { web: '网页', app: 'App', sdk: 'SDK', openhongguo: 'openhongguo', api: '旧接口' };
+  const names = { web: '网页', app: 'App', app_race: 'App 多节点竞速', sdk: 'SDK', openhongguo: 'openhongguo', api: '旧接口' };
   const publicLimited = sources.some(item => item.code === 'PUBLIC_ACCESS_LIMITED');
   const sdkFailure = sources.find(item => item.sdkFailure);
   const message = sdkFailure
@@ -1099,7 +1109,7 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   contentType = '1004', sdkPriority = false, sdkBatchVids = undefined, sdkFresh = false, sourceOrderOverride = null,
   selectPlay = null, preferH264 = false) {
   throwIfAborted(signal);
-  const requestedOrder = sourceOrderOverride || playbackSourceOrder.getSourceOrder();
+  const requestedOrder = sourceOrderOverride || playbackSourceOrder.getEnabledSourceOrder();
   let order = skipWeb
     ? [...requestedOrder.filter(item => item !== 'web'), 'web']
     : requestedOrder;
@@ -1206,7 +1216,7 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
 
   // Per-provider timeout budgets prevent stalled early providers from exhausting the 30s outer deadline.
   // SDK retains 20s to accommodate Windows PyInstaller/Unicorn cold-start on first episode.
-  const providerBudgets = { openhongguo: 9000, sdk: 20000, app: 12000, web: 15000 };
+  const providerBudgets = { openhongguo: 9000, sdk: 20000, app: 12000, app_race: 11000, web: 15000 };
 
   const runProvider = async (provider) => {
     if (provider === 'web' && quality !== 'auto' && !allowLowerQuality) {
@@ -1221,6 +1231,22 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         const result = await fetchApp(attemptSignal, record);
         const chosen = await chooseResult(result, 'app', attemptSignal, record);
         return chosen?.url ? acceptOrDefer(chosen) : null;
+      }
+      if (provider === 'app_race') {
+        try {
+          const result = await require('./app-race-source').fetchAppRacePlayUrl(String(vid), {
+            quality, allowLowerQuality, preferH264, contentType,
+            batchVids: sdkBatchVids, bypassCache: sdkFresh === true, signal: attemptSignal,
+          });
+          throwIfAborted(raceSignal);
+          const chosen = await chooseResult(result, 'app_race', attemptSignal, record);
+          if (chosen?.url) return acceptOrDefer(chosen);
+          if (!result?.url) record(sourceFailure('app_race'));
+        } catch (error) {
+          if (raceSignal.aborted) return null;
+          record(sourceFailure('app_race', attemptSignal.aborted ? abortError(attemptSignal) : error));
+        }
+        return null;
       }
       if (provider === 'sdk') {
         try {
@@ -1267,7 +1293,11 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   };
 
   let remaining = order.length;
-  order.forEach((provider) => {
+  const nonWebProviders = order.filter(provider => provider !== 'web');
+  const hasWebProvider = order.includes('web');
+  let nonWebRemaining = nonWebProviders.length;
+  let webStarted = false;
+  const launchProvider = (provider) => {
     (async () => {
       try {
         const result = await runProvider(provider);
@@ -1285,7 +1315,20 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         recordFailure(provider, sourceFailure(provider, error));
       } finally {
         remaining -= 1;
-        if (remaining === 0 && !settled) {
+        if (provider !== 'web') nonWebRemaining -= 1;
+        if (settled || raceSignal.aborted) return;
+        if (nonWebRemaining === 0 && !webStarted && hasWebProvider) {
+          webStarted = true;
+          if (bestLower) {
+            settled = true;
+            raceController.abort();
+            resolveRace(bestLower);
+            return;
+          }
+          launchProvider('web');
+          return;
+        }
+        if (remaining === 0) {
           settled = true;
           if (bestLower) resolveRace(bestLower);
           else rejectRace(canceledFailure
@@ -1294,7 +1337,13 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         }
       }
     })();
-  });
+  };
+  if (nonWebProviders.length === 0) {
+    webStarted = true;
+    launchProvider('web');
+  } else {
+    nonWebProviders.forEach(launchProvider);
+  }
 
   try {
     return await racePromise;

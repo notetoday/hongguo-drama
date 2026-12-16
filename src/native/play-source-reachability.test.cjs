@@ -10,8 +10,8 @@ test('parallel providers start together and first usable source wins', async () 
     const slow = deferred();
     const signals = {};
     const native = loadNative({
-        sourceOrder: ['openhongguo', 'app'],
-        openhongguoFetch: async (_vid, options) => {
+        sourceOrder: ['app_race', 'app'],
+        appRaceFetch: async (_vid, options) => {
             signals.openhongguo = options.signal;
             return slow.promise;
         },
@@ -31,8 +31,8 @@ test('parallel providers start together and first usable source wins', async () 
 
 test('a provider-local cancellation does not abort other parallel providers', async () => {
     const native = loadNative({
-        sourceOrder: ['openhongguo', 'app'],
-        openhongguoFetch: async () => {
+        sourceOrder: ['app_race', 'app'],
+        appRaceFetch: async () => {
             throw Object.assign(new Error('已取消 App 片源请求'), { code: 'ERR_CANCELED' });
         },
         appFetch: async () => ({ url: live, source: 'app', vid: '11' }),
@@ -45,8 +45,8 @@ test('a provider-local cancellation does not abort other parallel providers', as
 test('unreachable provider result falls through to the next provider in one call', async () => {
     const providers = [];
     const native = loadNative({
-        sourceOrder: ['openhongguo', 'app'],
-        openhongguoFetch: async () => ({ url: dead, source: 'openhongguo', vid: '11' }),
+        sourceOrder: ['app_race', 'app'],
+        appRaceFetch: async () => ({ url: dead, source: 'app_race', vid: '11' }),
         appFetch: async () => ({ url: live, source: 'app', vid: '11', spadeA: 'key' }),
     });
     const result = await native.fetchPlayUrlSingle('11', '1', {
@@ -58,22 +58,22 @@ test('unreachable provider result falls through to the next provider in one call
     });
     assert.equal(result.url, live);
     assert.equal(result.source, 'app');
-    assert.deepEqual(providers, ['openhongguo', 'app']);
+    assert.deepEqual(providers, ['app_race', 'app']);
 });
 
 test('all unreachable providers report SOURCE_UNREACHABLE without caching the failure', async () => {
     let openCalls = 0;
     let appCalls = 0;
     const native = loadNative({
-        sourceOrder: ['openhongguo', 'app'],
-        openhongguoFetch: async () => { openCalls++; return { url: dead, source: 'openhongguo', vid: '11' }; },
+        sourceOrder: ['app_race', 'app'],
+        appRaceFetch: async () => { openCalls++; return { url: dead, source: 'app_race', vid: '11' }; },
         appFetch: async () => { appCalls++; return { url: dead, source: 'app', vid: '11' }; },
     });
     const options = { quality: '1080p', selectPlay: async () => null };
     const first = await native.fetchPlayUrlSingle('11', '1', options);
     assert.equal(first.url, null);
     assert.equal(first.code, 'SOURCE_UNAVAILABLE');
-    assert.deepEqual(first.sources.filter(item => item.code === 'SOURCE_UNREACHABLE').map(item => item.source), ['openhongguo', 'app']);
+    assert.deepEqual(first.sources.filter(item => item.code === 'SOURCE_UNREACHABLE').map(item => item.source), ['app_race', 'app']);
     const second = await native.fetchPlayUrlSingle('11', '1', options);
     assert.equal(second.code, 'SOURCE_UNAVAILABLE');
     assert.equal(openCalls, 2);

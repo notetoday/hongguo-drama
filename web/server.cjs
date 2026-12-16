@@ -322,7 +322,9 @@ function fail(message, status = 400, code) {
 }
 
 function safeMessage(error) {
-  return String(error?.message || '处理失败')
+  const raw = String(error?.message || '处理失败');
+  if (/\bcould not be cloned\b/i.test(raw)) return '内部数据处理异常，请重试';
+  return raw
     .replace(/https?:\/\/[^\s"']+/gi, '[来源地址]')
     .slice(0, 240);
 }
@@ -1921,6 +1923,12 @@ async function getSeries(sid) {
   }
   const playableCount = result.episodes.filter((episode) => String(episode.vid || '')).length;
   const declaredTotal = Math.max(Number(result.declared_total) || 0, result.episodes.length);
+  const optionalCount = (value) => {
+    if (value == null || value === '') return null;
+    const num = Number(value);
+    return Number.isFinite(num) && num >= 0 ? Math.floor(num) : null;
+  };
+  const likeCount = optionalCount(result.like_count);
   return {
     sid,
     title: String(result.series_title || '未命名短剧'),
@@ -1930,13 +1938,18 @@ async function getSeries(sid) {
     declaredTotal,
     playableCount,
     restricted: result.episodes.length < declaredTotal,
-    episodes: result.episodes.map((episode, index) => ({
-      vid: String(episode.vid),
-      index: index + 1,
-      title: episode.title || `第${index + 1}集`,
-      webAvailable: Boolean(String(episode.vid || '')),
-      commentCount: episode.comment_count != null && Number.isFinite(Number(episode.comment_count)) ? Number(episode.comment_count) : null,
-    })),
+    ...(likeCount !== null ? { likeCount } : {}),
+    episodes: result.episodes.map((episode, index) => {
+      const episodeLikeCount = optionalCount(episode.like_count);
+      return {
+        vid: String(episode.vid),
+        index: index + 1,
+        title: episode.title || `第${index + 1}集`,
+        webAvailable: Boolean(String(episode.vid || '')),
+        commentCount: optionalCount(episode.comment_count),
+        ...(episodeLikeCount !== null ? { likeCount: episodeLikeCount } : {}),
+      };
+    }),
   };
 }
 

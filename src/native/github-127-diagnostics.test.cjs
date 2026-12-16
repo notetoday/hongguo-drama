@@ -356,6 +356,9 @@ test('hongguo fixed and automatic lookup both preserve cancellation without anot
                     appCalls++;
                     throw Object.assign(new Error('PRIVATE_SENTINEL'), { code: 'ERR_CANCELED' });
                 } };
+                if (name === './app-race-source') return { fetchAppRacePlayUrl: async () => {
+                    throw Object.assign(new Error('PRIVATE_SENTINEL'), { code: 'ERR_CANCELED' });
+                } };
                 return require(name.startsWith('.') ? path.join(__dirname, name) : name);
             },
         });
@@ -364,7 +367,7 @@ test('hongguo fixed and automatic lookup both preserve cancellation without anot
         assert.equal(result.url, null);
         assert.equal(result.sources, undefined);
         assert.doesNotMatch(JSON.stringify(result), /PRIVATE_SENTINEL/);
-        assert.equal(appCalls, 2);
+        assert.equal(appCalls, 1);
     }
 });
 
