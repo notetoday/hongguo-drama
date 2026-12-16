@@ -888,9 +888,9 @@ function streamScore(v) {
 
 /**
  * 解析单个 video_model JSON
- * 选流优先级：H.264 兼容性 > 短边分辨率（无尺寸时用标签） > 像素 > 码率
+ * 选流优先级：默认短边分辨率（无尺寸时用标签） > H.264 兼容性 > 像素 > 码率；preferH264 时先比较 H.264 兼容性
  */
-function parseModelVideo(vm) {
+function parseModelVideo(vm, { preferH264 = false } = {}) {
   if (typeof vm !== 'string') return [null, null, null];
   let vmj;
   try {
@@ -906,8 +906,9 @@ function parseModelVideo(vm) {
   };
   // 比较两条流：返回 >0 表示 a 更适合播放
   const cmp = (a, b) => {
-    if (a.codecRank !== b.codecRank) return b.codecRank - a.codecRank; // rank 越小越好
+    if (preferH264 && a.codecRank !== b.codecRank) return b.codecRank - a.codecRank; // rank 越小越好
     if (a.defNum !== b.defNum) return a.defNum - b.defNum;
+    if (!preferH264 && a.codecRank !== b.codecRank) return b.codecRank - a.codecRank;
     if (a.pixels !== b.pixels) return a.pixels - b.pixels;
     return a.bitrate - b.bitrate;
   };
@@ -954,6 +955,7 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     const webPenalty = (failedWebMedia.get(String(vid)) || 0) > Date.now();
     const skipWeb = webOnly || excludeWeb ? false : webPenalty;
     const allowLowerQuality = options.allowLowerQuality === true && quality !== 'auto';
+    const preferH264 = options.preferH264 === true;
     const contentType = ['1001', '1004'].includes(String(options.content_type || options.contentType)) ? String(options.content_type || options.contentType) : '1004';
     const sdkBatchVids = Array.isArray(options.sdkBatchVids) ? options.sdkBatchVids : undefined;
     const sdkFresh = options.sdkFresh === true;
@@ -963,10 +965,10 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
       : playbackSourceOrder.getSourceOrder();
     if (webOnly) sourceOrder = ['web'];
     else if (excludeWeb) sourceOrder = sourceOrder.filter(item => item !== 'web');
-    const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}:order-${sourceOrder.join('-')}`;
+    const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}${preferH264 ? ':h264' : ''}:order-${sourceOrder.join('-')}`;
     const loadFresh = signal => fetchPlayUrlFresh(
       vid, sid, skipWeb, signal, quality, allowLowerQuality, contentType,
-      options.sdkPriority === true, sdkBatchVids, sdkFresh, sourceOrder, selectPlay,
+      options.sdkPriority === true, sdkBatchVids, sdkFresh, sourceOrder, selectPlay, preferH264,
     );
     let fetchedFresh = false;
     let result = await cachedRequest(cacheKey, 30000, signal => {
@@ -1074,9 +1076,28 @@ function unavailableSources(sources, quality = 'auto') {
   return error;
 }
 
+function resultShortSide(result) {
+  const w = Number(result?.width);
+  const h = Number(result?.height);
+  if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) return Math.min(w, h);
+  const match = String(result?.quality || '').match(/(\d+)\s*p/i);
+  return match ? Number(match[1]) : 0;
+}
+
+function meetsRequestedQuality(result, quality, preferH264 = false) {
+  if (!result?.url) return false;
+  if (quality === 'auto') {
+    if (preferH264) return true;
+    const pixels = resultShortSide(result);
+    return pixels === 0 || pixels >= 1080;
+  }
+  const target = Number.parseInt(quality, 10) || 0;
+  return !target || resultShortSide(result) >= target;
+}
+
 async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'auto', allowLowerQuality = false,
   contentType = '1004', sdkPriority = false, sdkBatchVids = undefined, sdkFresh = false, sourceOrderOverride = null,
-  selectPlay = null) {
+  selectPlay = null, preferH264 = false) {
   throwIfAborted(signal);
   const requestedOrder = sourceOrderOverride || playbackSourceOrder.getSourceOrder();
   let order = skipWeb
@@ -1117,6 +1138,15 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   };
   signal?.addEventListener('abort', abortOuter, { once: true });
 
+  let bestLower = null;
+  const deferLowerQuality = allowLowerQuality || (quality === 'auto' && !preferH264);
+  const acceptOrDefer = result => {
+    if (!result?.url) return null;
+    if (!deferLowerQuality || meetsRequestedQuality(result, quality, preferH264)) return result;
+    if (!bestLower || resultShortSide(result) > resultShortSide(bestLower)) bestLower = result;
+    return null;
+  };
+
   const chooseResult = async (result, provider, attemptSignal, record) => {
     if (!result?.url || result.publicFallback === true || typeof selectPlay !== 'function') return result;
     let chosen = null;
@@ -1139,7 +1169,7 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   const fetchApp = async (attemptSignal, record) => {
     try {
       return await require('./app-source').fetchAppPlayUrl(String(vid), {
-        quality, allowLowerQuality, allowV8: true, allowSdk: false,
+        quality, allowLowerQuality, preferH264, allowV8: true, allowSdk: false,
         sdkPriority, contentType, signal: attemptSignal,
       });
     } catch (error) {
@@ -1160,7 +1190,7 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       const j = await apiCall('/novel/player/multi_video_model/preload/v1', body, 1, 6000, 0, attemptSignal);
       throwIfAborted(raceSignal);
       const item = j?.data?.[vid] || {};
-      const [url, spadeA, codec] = parseModelVideo(item.video_model);
+      const [url, spadeA, codec] = parseModelVideo(item.video_model, { preferH264 });
       if (url) return { url, spadeA, codec, source: 'api', vid: String(vid), userAgent: UA };
       record(sourceFailure('api'));
     } catch (e) {
@@ -1190,18 +1220,18 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       if (provider === 'app') {
         const result = await fetchApp(attemptSignal, record);
         const chosen = await chooseResult(result, 'app', attemptSignal, record);
-        return chosen?.url ? chosen : null;
+        return chosen?.url ? acceptOrDefer(chosen) : null;
       }
       if (provider === 'sdk') {
         try {
           const result = await require('./app-source').fetchAppPlayUrl(String(vid), {
-            quality, allowLowerQuality, allowV8: false, allowSdk: true,
+            quality, allowLowerQuality, preferH264, allowV8: false, allowSdk: true,
             preferSdk: true, parallelSdk: true, sdkPriority: sdkPriority === true,
             contentType, sdkBatchVids, sdkFresh, signal: attemptSignal,
           });
           throwIfAborted(raceSignal);
           const chosen = await chooseResult(result, 'sdk', attemptSignal, record);
-          if (chosen?.url) return chosen;
+          if (chosen?.url) return acceptOrDefer(chosen);
           if (!result?.url) record(sourceFailure('sdk'));
         } catch (error) {
           if (raceSignal.aborted) return null;
@@ -1213,16 +1243,16 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         const web = await fetchPlayUrlFromWeb(vid, sid, error => record(sourceFailure('web', error)), attemptSignal);
         throwIfAborted(raceSignal);
         const chosen = await chooseResult(web, 'web', attemptSignal, record);
-        return chosen?.url ? chosen : null;
+        return chosen?.url ? acceptOrDefer(chosen) : null;
       }
       if (provider === 'openhongguo') {
         try {
           const result = await require('./openhongguo-source').fetchPlayUrlSingle(String(vid), {
-            quality, allowLowerQuality, signal: attemptSignal,
+            quality, allowLowerQuality, preferH264, signal: attemptSignal,
           });
           throwIfAborted(raceSignal);
           const chosen = await chooseResult(result, 'openhongguo', attemptSignal, record);
-          if (chosen?.url) return chosen;
+          if (chosen?.url) return acceptOrDefer(chosen);
           if (!result?.url) record(sourceFailure('openhongguo'));
         } catch (error) {
           if (raceSignal.aborted) return null;
@@ -1257,7 +1287,8 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         remaining -= 1;
         if (remaining === 0 && !settled) {
           settled = true;
-          rejectRace(canceledFailure
+          if (bestLower) resolveRace(bestLower);
+          else rejectRace(canceledFailure
             ? Object.assign(new Error('已取消 App 片源请求'), { code: 'ERR_CANCELED' })
             : unavailableSources(collectFailures(), allowLowerQuality ? 'auto' : quality));
         }

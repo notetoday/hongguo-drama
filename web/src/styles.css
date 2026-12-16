@@ -2352,6 +2352,66 @@ img {
   color: #ff6b81;
 }
 
+.hongguo-sms-phone,
+.hongguo-sms-code {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.hongguo-sms-phone select {
+  flex: 0 1 42%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  border-radius: 10px;
+  padding: 8px 8px;
+  background: var(--panel-2);
+  color: #fff;
+  font-size: 12px;
+}
+.hongguo-sms-phone input,
+.hongguo-sms-code input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  color: #fff;
+  font-size: 12px;
+}
+.hongguo-sms-phone input:focus,
+.hongguo-sms-phone select:focus,
+.hongguo-sms-code input:focus {
+  box-shadow: 0 0 0 2px rgba(254, 44, 85, 0.45);
+}
+.hongguo-sms-code .account-secondary {
+  flex: none;
+  white-space: nowrap;
+}
+.hongguo-sms-mfa {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.hongguo-sms-mfa p {
+  margin: 0;
+}
+.hongguo-sms-mfa-content {
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #fff;
+}
+.hongguo-sms-mfa .account-secondary {
+  align-self: flex-start;
+}
 .hongguo-actions {
   display: flex;
   flex-wrap: wrap;

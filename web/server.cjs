@@ -3238,6 +3238,55 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 200, { success: true, ...data });
     }
 
+    if (request.method === 'GET' && pathname === '/api/hongguo-account/login/regions') {
+      try {
+        const data = await hongguoAccount.getLoginRegions();
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '获取区号列表失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms/send') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      try {
+        const data = await hongguoAccount.sendSmsCode(body.regionCode, body.phone);
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '发送短信验证码失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      try {
+        const data = await hongguoAccount.loginWithSms({
+          regionCode: body.regionCode,
+          phone: body.phone,
+          code: body.code,
+        });
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '红果短信登录失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms/verify') {
+      try {
+        const data = await hongguoAccount.verifySmsMfa();
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '验证上行短信失败'), 502, 'HONGGUO_LOGIN_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms/cancel') {
+      const data = await hongguoAccount.cancelSmsLogin();
+      return sendJson(response, 200, { success: true, ...data });
+    }
+
     if (request.method === 'POST' && pathname === '/api/hongguo-account/logout') {
       try {
         const data = await hongguoAccount.logout();

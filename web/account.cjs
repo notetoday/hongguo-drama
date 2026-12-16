@@ -135,6 +135,44 @@ async function cancelLogin(loginId) {
   return result || { success: true };
 }
 
+async function getLoginRegions() {
+  await ready();
+  return service.getLoginRegions();
+}
+
+async function sendSmsCode(regionCode, phone) {
+  await ready();
+  return service.sendSmsCode({ regionCode: String(regionCode || '86'), phone: String(phone || '') });
+}
+
+async function loginWithSms({ regionCode = '86', phone = '', code = '' } = {}) {
+  await ready();
+  const result = await service.loginWithSms({
+    regionCode: String(regionCode || '86'),
+    phone: String(phone || ''),
+    code: String(code || ''),
+  });
+  if (result?.status === 'signed-in') {
+    latestProgress = null;
+    syncCookie();
+  }
+  return result;
+}
+
+async function verifySmsMfa() {
+  await ready();
+  const result = await service.verifySmsMfa();
+  if (result?.status === 'signed-in') {
+    latestProgress = null;
+    syncCookie();
+  }
+  return result;
+}
+
+async function cancelSmsLogin() {
+  return service.cancelSmsLogin();
+}
+
 async function logout() {
   await ready();
   const result = await service.logout();
@@ -168,5 +206,6 @@ async function reportProgress({ session, series, index, seconds, duration } = {}
 
 module.exports = {
   init, ready, status, startLogin, pollLogin, completeWebLogin, cancelLogin, logout,
+  getLoginRegions, sendSmsCode, loginWithSms, verifySmsMfa, cancelSmsLogin,
   history, setProgressSync, reportProgress,
 };

@@ -398,13 +398,30 @@ const ACCOUNT_API_ALLOWLIST = [
     '/reading/bookapi/read_progress/upload/v1/',
     '/reading/bookapi/multi-detail/v1/',
     '/reading/bookapi/bookshelf/video/info/v1/',
+    '/reading/bookapi/bookshelf/video/info/v',
     '/reading/bookapi/bookshelf/video/list/v1/',
     '/reading/bookapi/bookshelf/video/update/v1/',
     '/reading/distribution/bookshelf_folder/list/v1/',
     '/reading/distribution/bookshelf_folder/detail/v1/',
+    '/reading/distribution/bookshelf_folder/update/v1/',
     '/reading/distribution/bookshelf_folder/item/update/v1/',
+    '/reading/ugc/action/mget/v',
+    '/reading/user/subscribe/list/v1/',
+    '/reading/user/subscribe/delete/v',
+    '/reading/bookapi/search/uncover_subscribe/v',
+    '/reading/bookapi/search/suggest/v',
+    '/reading/user/share/short_url/',
+    '/reading/user/profile/get/v',
+    '/reading/msgapi/getnewmsggroupcount/v',
+    '/reading/msgapi/get_ugc_message/v',
+    '/novel/articleapi/do_action/v1/',
+    '/novel/commentapi/comment/add/v1/',
+    '/novel/commentapi/reply/add/v1/',
+    '/novel/commentapi/comment/do_action/v1/',
+    '/novel/commentapi/comment/del/v1/',
+    '/novel/commentapi/user/profile/v1/',
 ];
-function signedAccountRequest(apiPath, values = {}, identity, { payload = null, gzip = false, host = 'api5-normal-sinfonlinea.fqnovel.com' } = {}) {
+function signedAccountRequest(apiPath, values = {}, identity, { payload = null, gzip = false, host = 'api5-normal-sinfonlinea.fqnovel.com', extraHeaders = null } = {}) {
     if (!ACCOUNT_API_ALLOWLIST.includes(apiPath)) throw new Error('不支持的账号接口');
     if (![identity?.device_id, identity?.iid].every(value => typeof value === 'string' && /^\d{1,30}$/.test(value) && /[1-9]/.test(value))
         || typeof identity?.cdid !== 'string' || !/^[a-f0-9-]{36}$/i.test(identity.cdid)) {
@@ -442,7 +459,124 @@ function signedAccountRequest(apiPath, values = {}, identity, { payload = null, 
         headers['x-ss-stub'] = md5(body);
         if (gzip) headers['Content-Encoding'] = 'gzip';
     }
+    if (extraHeaders && typeof extraHeaders === 'object') {
+        for (const [k, v] of Object.entries(extraHeaders)) {
+            if (v !== undefined && v !== null && String(v)) headers[k] = String(v);
+        }
+    }
     return { url, headers, body };
+}
+
+const PASSPORT_API_ALLOWLIST = [
+    '/passport/mobile/send_code/v1/',
+    '/passport/mobile/sms_login/',
+    '/passport/upsms/verify/',
+    '/passport/account/info/v2/',
+];
+const PASSPORT_SDK_QUERY = {
+    'passport-sdk-version': '5051452',
+    use_new_token_expire_rule: 'true',
+    cronet_version: '8d40f833_2026-03-03',
+    ttnet_version: '4.2.243.31-douyin',
+    use_store_region_cookie: '1',
+};
+const PASSPORT_HOSTS = [
+    'api5-normal-sinfonlineb.fqnovel.com',
+    'api5-normal-lq.fqnovel.com',
+    'api5-normal-sinfonlinea.fqnovel.com',
+];
+
+function sortedEntriesObject(source) {
+    const out = {};
+    for (const key of Object.keys(source || {}).sort()) {
+        if (source[key] !== undefined && source[key] !== null) out[key] = String(source[key]);
+    }
+    return out;
+}
+
+function signedPassportRequest(apiPath, {
+    form = null,
+    session = null,
+    identity,
+    host = PASSPORT_HOSTS[0],
+    regionHeaders = {},
+    csrfToken = '',
+    token = '',
+    cookie = '',
+    nowMs = Date.now(),
+} = {}) {
+    if (!PASSPORT_API_ALLOWLIST.includes(apiPath)) throw new Error('不支持的红果账号登录接口');
+    const isPost = apiPath !== '/passport/account/info/v2/';
+    if (isPost !== (form !== null)) throw new Error('红果账号登录请求方式无效');
+    if (![identity?.device_id, identity?.iid].every(value => typeof value === 'string' && /^\d{1,30}$/.test(value) && /[1-9]/.test(value))
+        || typeof identity?.cdid !== 'string' || !/^[a-f0-9-]{36}$/i.test(identity.cdid)) {
+        throw new Error('账号设备身份无效');
+    }
+    const versionCode = '73932';
+    const versionName = '7.3.9.32';
+    const appDevice = {
+        ...DEVICE,
+        version_code: versionCode,
+        version_name: versionName,
+        manifest_version_code: versionCode,
+        update_version_code: versionCode,
+        pv_player: versionCode,
+        rom_version: 'W528JS release-keys',
+        iid: identity.iid,
+        device_id: identity.device_id,
+        cdid: identity.cdid,
+    };
+    const khronos = Math.floor(nowMs / 1000);
+    const includeAppInForm = apiPath === '/passport/mobile/send_code/v1/' || apiPath === '/passport/mobile/sms_login/';
+    let query = '';
+    let url = '';
+    let body = null;
+    let requestTicket = nowMs;
+    for (let n = 0; n < 256; n += 1) {
+        requestTicket = nowMs + n;
+        const appWithTicket = { ...appDevice, _rticket: String(requestTicket), ts: String(khronos) };
+        const queryObj = sortedEntriesObject({ ...appWithTicket, ...PASSPORT_SDK_QUERY });
+        query = pythonUrlEncode(queryObj);
+        url = `https://${host}${apiPath}?${query}`;
+        if (isPost) {
+            const formObj = sortedEntriesObject(includeAppInForm ? { ...appWithTicket, ...(session || {}), ...form } : form);
+            body = Buffer.from(pythonUrlEncode(formObj), 'utf8');
+        } else {
+            body = null;
+        }
+        if (branchOf(url, body, khronos) === 0) break;
+        if (n === 255) throw new Error('无法生成账号登录签名');
+    }
+    const headers = {
+        'User-Agent': SEARCH_UA.replace('72232', versionCode),
+        Accept: 'application/json; charset=utf-8,application/x-protobuf',
+        'x-ss-dp': '8662',
+        'x-ss-req-ticket': String(requestTicket),
+        'x-tt-request-tag': 't=0;n=1',
+        'x-tt-trace-id': `00-${crypto.randomBytes(16).toString('hex')}-${crypto.randomBytes(8).toString('hex')}-01`,
+        'passport-sdk-version': '5051452',
+        'sdk-version': '2',
+        'x-xs-from-web': '0',
+        'x-vc-bdturing-sdk-version': '4.0.3.cn',
+        lc: '101',
+        'x-tt-store-region': regionHeaders['x-tt-store-region'] || 'cn',
+        'x-tt-store-region-src': regionHeaders['x-tt-store-region-src'] || 'did',
+        'x-khronos': String(khronos),
+        'x-ladon': be32(khronos).toString('base64'),
+        'x-argus': le32(khronos).toString('base64'),
+        'x-gorgon': xGorgon(query, body, khronos, Math.floor(Math.random() * 65536)),
+        'x-helios': helios(khronos),
+        'x-medusa': buildMedusa(url, body, khronos, appDevice),
+        'x-tt-dt': '',
+    };
+    if (body) {
+        headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+        headers['x-ss-stub'] = md5(body);
+    }
+    if (csrfToken) headers['x-tt-passport-csrf-token'] = csrfToken;
+    if (token) headers['x-tt-token'] = token;
+    if (cookie) headers.Cookie = cookie;
+    return { url, headers, body, method: isPost ? 'POST' : 'GET' };
 }
 
 function parseFallback(value) {
@@ -510,11 +644,12 @@ async function requestJson(url, options, deadline, signal) {
         const timeout = deadline - Date.now();
         if (timeout <= 0) throw Object.assign(new Error('App 片源请求超时'), { code: 'ETIMEDOUT' });
         let response;
+        const maxContentLength = Math.min(16 * 1024 * 1024, Math.max(1024 * 1024, Number(requestOptions.maxContentLength) || 2 * 1024 * 1024));
         try {
             response = await axios({
                 ...requestOptions, url, timeout, signal, maxRedirects: 0,
                 responseType: 'text', transformResponse: [(data) => data],
-                maxContentLength: 2 * 1024 * 1024, maxBodyLength: 1024 * 1024,
+                maxContentLength, maxBodyLength: 1024 * 1024,
                 validateStatus: () => true,
             });
         } catch (error) {
@@ -795,24 +930,42 @@ async function fetchAppPlayUrlFresh(vid, options) {
             rememberPreferredRoute();
             return parsed;
         }
+        const duration = Number(model.video_duration);
+        const canUseFallback = typeof model.video_id === 'string' && Boolean(model.video_id.trim())
+            && Number.isFinite(duration) && duration > 0 && Boolean(model.fallback_api);
+        const validateFallback = info => {
+            const fallbackDuration = Number(info?.video_duration);
+            if (info?.video_id !== model.video_id || !Number.isFinite(fallbackDuration) || fallbackDuration <= 0
+                || Math.abs(fallbackDuration - duration) > 0.5) {
+                throw Object.assign(new Error('备用片源编号或完整时长无法确认，已停止取址'), { code: 'INVALID_RESPONSE' });
+            }
+            return info;
+        };
         try {
             const parsed = parseAppPlayModel(model, vid, options, true);
+            const requestedQuality = normalizeDownloadQuality(options.quality);
+            const targetQuality = requestedQuality === 'auto'
+                ? (options.preferH264 === true ? '' : '1080p')
+                : (options.allowLowerQuality === true ? requestedQuality : '');
+            if (targetQuality && !meetsDownloadQuality(parsed, targetQuality) && canUseFallback) {
+                const strictOptions = { ...options, quality: targetQuality, allowLowerQuality: false };
+                for (const attempt of [{ codec: '1' }, { codec: '0', forceCodec: 'h264' }]) {
+                    try {
+                        const info = validateFallback(await readFallback(attempt));
+                        throwIfAborted(signal);
+                        const upgraded = parseAppPlayModel(info, vid, strictOptions, false);
+                        rememberPreferredRoute();
+                        return upgraded;
+                    } catch (fallbackError) {
+                        throwIfAborted(signal);
+                    }
+                }
+            }
             rememberPreferredRoute();
             return parsed;
         } catch (error) {
-            const duration = Number(model.video_duration);
             const codecFallback = ['NO_COMPATIBLE_SOURCE', 'QUALITY_UNAVAILABLE'].includes(error.code);
-            if ((error.incompleteEncryptionMetadata ? !error.minimumPixels : !codecFallback)
-                || typeof model.video_id !== 'string' || !model.video_id.trim()
-                || !Number.isFinite(duration) || duration <= 0 || !model.fallback_api) throw error;
-            const validateFallback = info => {
-                const fallbackDuration = Number(info?.video_duration);
-                if (info?.video_id !== model.video_id || !Number.isFinite(fallbackDuration) || fallbackDuration <= 0
-                    || Math.abs(fallbackDuration - duration) > 0.5) {
-                    throw Object.assign(new Error('备用片源编号或完整时长无法确认，已停止取址'), { code: 'INVALID_RESPONSE' });
-                }
-                return info;
-            };
+            if ((error.incompleteEncryptionMetadata ? !error.minimumPixels : !codecFallback) || !canUseFallback) throw error;
             if (error.incompleteEncryptionMetadata) {
                 const info = validateFallback(await readFallback());
                 throwIfAborted(signal);
@@ -863,6 +1016,7 @@ async function resolveSdkAppPlayUrl(vid, options, onFailure) {
 function parseAppPlayModel(info, vid, options, inline, requireEncryptionMetadata = inline, minimumPixels = 0) {
     const requestedQuality = normalizeDownloadQuality(options.quality);
     const allowLowerQuality = options.allowLowerQuality === true && requestedQuality !== 'auto';
+    const preferH264 = options.preferH264 === true;
     if (!info) throw Object.assign(new Error('App 接口未返回本集片源模型'), { code: 'MISSING_MODEL' });
     const compatibleRows = Object.values(info?.video_list || {}).filter(item => item && (item.main_url || item.backup_url || Array.isArray(item.backup_url_list))).map(item => {
         const codec = str(item.codec_type || item.video_meta?.codec_type).toLowerCase();
@@ -877,7 +1031,12 @@ function parseAppPlayModel(info, vid, options, inline, requireEncryptionMetadata
         && (row.codecRank !== 2 || (row.width > 0 && row.height > 0 && typeof info.video_id === 'string'
             && info.video_id.trim() && Number.isFinite(Number(info.video_duration)) && Number(info.video_duration) > 0)));
     const rows = compatibleRows.filter(row => allowLowerQuality || meetsDownloadQuality(row, requestedQuality)).sort((a, b) => {
-        if (requestedQuality === 'auto') return a.codecRank - b.codecRank || b.pixels - a.pixels;
+        if (requestedQuality === 'auto') {
+            if ((a.codecRank === 2) !== (b.codecRank === 2)) return Number(a.codecRank === 2) - Number(b.codecRank === 2);
+            return preferH264
+                ? a.codecRank - b.codecRank || b.pixels - a.pixels
+                : b.pixels - a.pixels || a.codecRank - b.codecRank;
+        }
         const aMeets = meetsDownloadQuality(a, requestedQuality), bMeets = meetsDownloadQuality(b, requestedQuality);
         if (aMeets !== bMeets) return Number(bMeets) - Number(aMeets);
         const aPixels = Math.min(a.width, a.height), bPixels = Math.min(b.width, b.height);
@@ -929,7 +1088,7 @@ function parseAppPlayModel(info, vid, options, inline, requireEncryptionMetadata
                     variants.push({ url, contentKey, codec: selected.codec === 'bytevc1' ? 'hevc' : selected.codec,
                         source: 'app', sourceProvider: options.sourceProvider || 'official', vid,
                         userAgent: inline ? PLAYBACK_UA : VIDEO_UA, quality: allowLowerQuality ? (selected.width && selected.height ? `${Math.min(selected.width, selected.height)}p` : '') : requestedQuality === 'auto' ? selected.quality : requestedQuality,
-                        ...(requestedQuality === 'auto' ? {} : { width: selected.width, height: selected.height }) });
+                        ...(selected.width > 0 && selected.height > 0 ? { width: selected.width, height: selected.height } : {}) });
                     if (selected.codec === 'bytevc2') Object.assign(variants[variants.length - 1], {
                         width: selected.width, height: selected.height, duration: Number(info.video_duration),
                     });
@@ -1049,4 +1208,4 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
     };
 }
 
-module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, signedAccountRequest, parseSearchInteger, preserveLargeJsonIntegers, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, signedAccountRequest, signedPassportRequest, PASSPORT_HOSTS, parseSearchInteger, preserveLargeJsonIntegers, requestJson, SEARCH_API, SEARCH_UA };
