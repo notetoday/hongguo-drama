@@ -2348,6 +2348,7 @@ export default function App() {
   }, [findNextSeason, loadSeries, prepareReel, syncCommentCount]);
 
   const retryReel = useCallback((item) => {
+    autoRetriedRef.current.delete(`${item.key}:${item.vid || ''}`);
     if (PLAY_MODE === 'direct') PLAY_MODE = 'transcode';
     prepareReel(item.key, true, true);
   }, [prepareReel]);

@@ -722,7 +722,7 @@ function isCancelled(job) {
 }
 
 const LOCKED_EPISODE_CODES = new Set([
-  'EMPTY_RESPONSE', 'NO_PLAYABLE_SOURCE', 'PREVIEW_ONLY', 'NO_SOURCE', 'HTTP_404', 'BUSINESS_REJECTED',
+  'EMPTY_RESPONSE', 'NO_PLAYABLE_SOURCE', 'PREVIEW_ONLY', 'HTTP_404', 'BUSINESS_REJECTED',
   'PUBLIC_ACCESS_LIMITED',
 ]);
 
@@ -1561,7 +1561,10 @@ async function runJob(job) {
       }
       const { play, lastResult } = await fetchPlaySource(round > 0);
       if (signal.aborted) throw cancelledError();
-      if (!play?.url) throw fail(lastResult?.error || '未取得可播放片源', 502, 'NO_SOURCE');
+      if (!play?.url) {
+        const failure = lastResult || {};
+        throw fail(failure.error || '未取得可播放片源', 502, failure.code || 'NO_SOURCE');
+      }
       job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
 
       if (play.publicFallback) {
