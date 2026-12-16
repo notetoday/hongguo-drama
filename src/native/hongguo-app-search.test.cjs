@@ -95,6 +95,25 @@ test('short-drama results remain visible while episode count is not filled yet',
   assert.equal(result.results[0].episode_count, 0);
 });
 
+test('App search extracts recommendation and category tags without failing on malformed JSON', () => {
+  const result = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data: [
+    { search_high_light: { title: { text: '回到高考：白月光不追了' } },
+      video_data: [{
+        series_id: '7670427740574600218', title: '回到高考：白月光不追了', content_type: 1004,
+        rec_tags: JSON.stringify([{ content: '重生归来，创业翻身' }, { content: '重生归来，创业翻身' }, { content: '12.3万收藏' }]),
+        category_schema: JSON.stringify([{ name: '青春' }, { name: '校园' }]),
+      }] },
+    { search_high_light: { title: { text: '坏标签短剧' } },
+      video_data: [{
+        series_id: '7670427740574600219', title: '坏标签短剧', content_type: 1004,
+        rec_tags: '{broken', category_schema: JSON.stringify({ name: '都市' }),
+        tag_info: JSON.stringify([{ text: '新剧' }]),
+      }] },
+  ] }] });
+  assert.deepEqual(result.results[0].tags, ['重生归来，创业翻身', '青春', '校园']);
+  assert.deepEqual(result.results[1].tags, ['都市', '新剧']);
+});
+
 test('the signed request uses branch-0 search headers and carries the keyword', async () => {
   let captured;
   const result = await searchApp('测试短剧', { request: async (signed, deadline) => {

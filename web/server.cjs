@@ -12,6 +12,7 @@ const hongguo = require('../src/native/hongguo');
 const catalog = require('../src/native/hongguo-app-catalog');
 const { searchApp } = require('../src/native/hongguo-app-search');
 const { searchHongguo } = require('../src/native/hongguo-search');
+const { rankSearchResults } = require('../src/native/search-relevance');
 const { fetchEpisodeComments } = require('../src/native/episode-comments');
 const { fetchPublicDetails } = require('../src/native/public-details');
 const { seasonTitle } = require('../src/native/watch-history');
@@ -1908,7 +1909,7 @@ function emptySearchPage(page) {
 
 // App 搜索第 2 页起必须带上第 1 页返回的 cursor，否则会报游标失效。
 // 这里按关键词缓存每页的下一跳游标，既能支撑 Web「加载更多」，也能让合集跨页收集全部季。
-async function searchAppPaged(keyword, page) {
+async function searchAppPaged(keyword, page, deadline = 0) {
   const target = Number(page) || 1;
   const key = normalizedTitle(keyword);
   let session = APP_SEARCH_SESSIONS.get(key);
@@ -1929,7 +1930,7 @@ async function searchAppPaged(keyword, page) {
       session.exhaustedAt = session.exhaustedAt || current - 1;
       return emptySearchPage(target);
     }
-    const result = await searchApp(keyword, { page: current, cursor });
+    const result = await searchApp(keyword, { page: current, cursor, deadline });
     session.lastFetched = current;
     if (result.hasMore && result.cursor) {
       session.cursors[current] = result.cursor;
@@ -1944,7 +1945,7 @@ async function searchAppPaged(keyword, page) {
     session.exhaustedAt = session.exhaustedAt || target - 1;
     return emptySearchPage(target);
   }
-  const result = await searchApp(keyword, { page: target, cursor });
+  const result = await searchApp(keyword, { page: target, cursor, deadline });
   session.lastFetched = Math.max(session.lastFetched, target);
   if (result.hasMore && result.cursor) {
     session.cursors[target] = result.cursor;
@@ -1955,16 +1956,52 @@ async function searchAppPaged(keyword, page) {
   return result;
 }
 
+const SEARCH_FILL_MIN = 8;
+const SEARCH_FILL_MAX_APP_PAGES = 3;
+const SEARCH_APP_DEADLINE_MS = 8000;
+
 async function searchOnce(keyword, page) {
-  const [app, web] = await Promise.allSettled([
-    searchAppPaged(keyword, page),
-    searchHongguo(keyword, { page, retries: 1, deadline: Date.now() + 15000 }),
-  ]);
-  const webList = web.status === 'fulfilled' ? web.value.results || [] : [];
-  const appList = app.status === 'fulfilled' ? app.value.results || [] : [];
-  if (app.status === 'rejected' && web.status === 'rejected') {
+  const appDeadline = Date.now() + SEARCH_APP_DEADLINE_MS;
+  const webPromise = searchHongguo(keyword, { page, retries: 1, deadline: Date.now() + 15000 }).then(
+    value => ({ status: 'fulfilled', value }),
+    reason => ({ status: 'rejected', reason }),
+  );
+  let appValue = null;
+  let appError = null;
+  const appPages = [];
+  try {
+    appValue = await searchAppPaged(keyword, page, appDeadline);
+    appPages.push(appValue);
+    let collected = appValue.results || [];
+    let lastPage = Number(appValue.page) || page;
+    while (
+      collected.length < SEARCH_FILL_MIN
+      && appValue.hasMore
+      && appPages.length < SEARCH_FILL_MAX_APP_PAGES
+      && appDeadline - Date.now() > 250
+    ) {
+      let next;
+      try {
+        next = await searchAppPaged(keyword, lastPage + 1, appDeadline);
+      } catch {
+        break;
+      }
+      appPages.push(next);
+      collected = collected.concat(next.results || []);
+      appValue = next;
+      lastPage = Number(next.page) || lastPage + 1;
+    }
+  } catch (error) {
+    appError = error;
+  }
+  const web = await webPromise;
+  const appOk = !appError && appValue != null;
+  const webOk = web.status === 'fulfilled';
+  if (!appOk && !webOk) {
     throw fail('搜索暂不可用，请稍后重试', 502, 'SEARCH_FAILED');
   }
+  const appList = appPages.flatMap(entry => entry.results || []);
+  const webList = webOk ? web.value.results || [] : [];
   const rich = new Map();
   for (const item of webList) {
     rich.set(String(item.series_id), {
@@ -1982,32 +2019,24 @@ async function searchOnce(keyword, page) {
     if (!/^\d{1,30}$/.test(sid) || seen.has(sid)) continue;
     seen.add(sid);
     const extra = rich.get(sid) || {};
+    const tags = [];
+    for (const tag of [...(item.tags || []), ...(extra.tags || [])]) {
+      if (tag && !tags.includes(tag)) tags.push(tag);
+    }
     results.push({
       sid,
       title: item.series_title || extra.title || '未命名短剧',
       cover: extra.cover || item.cover || '',
       description: extra.description || item.description || '',
-      tags: extra.tags || item.tags || [],
+      tags,
       episodes: Number(item.episode_count) || 0,
     });
   }
-  for (const item of webList) {
-    const sid = String(item.series_id);
-    if (seen.has(sid) || !/^\d{1,30}$/.test(sid)) continue;
-    seen.add(sid);
-    results.push({
-      sid,
-      title: item.series_title || '未命名短剧',
-      cover: item.cover || '',
-      description: item.description || '',
-      tags: item.tags || [],
-      episodes: Number(item.episode_count) || 0,
-    });
-  }
+  const ranked = rankSearchResults(results, keyword).map(withSeason);
   return {
-    results: results.map(withSeason),
-    page,
-    hasMore: app.status === 'fulfilled' ? app.value.hasMore === true : web.value.hasMore === true,
+    results: ranked,
+    page: appOk ? (Number(appValue.page) || page) : page,
+    hasMore: appOk ? appValue.hasMore === true : web.value.hasMore === true,
   };
 }
 
@@ -2016,9 +2045,11 @@ async function searchOnce(keyword, page) {
 async function getSearch(keyword, page) {
   let current = Number(page) || 1;
   let data = await searchOnce(keyword, current);
+  current = Number(data.page) || current;
   for (let attempt = 0; attempt < 5 && !data.results.length && data.hasMore; attempt += 1) {
     current += 1;
     data = await searchOnce(keyword, current);
+    current = Number(data.page) || current;
   }
   return { ...data, page: current };
 }

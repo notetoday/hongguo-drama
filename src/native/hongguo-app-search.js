@@ -22,6 +22,35 @@ function appCover(value) {
   return normalizeCoverUrl(value);
 }
 
+function parseTagList(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed;
+    return parsed && typeof parsed === 'object' ? [parsed] : [];
+  } catch {
+    return [];
+  }
+}
+
+function appTags(video) {
+  const tags = [];
+  const add = (value) => {
+    const text = cleanTitle(value);
+    if (!text || text.length > 30 || tags.includes(text)) return;
+    if (/(?:收藏|热度|热播榜|榜\s*No\.)/i.test(text)) return;
+    tags.push(text);
+  };
+  for (const key of ['rec_tags', 'category_schema', 'tag_info', 'tags', 'category_list']) {
+    for (const entry of parseTagList(video?.[key])) {
+      add(typeof entry === 'string' ? entry : entry?.content || entry?.text || entry?.name || entry?.tag_name || entry?.title);
+      if (tags.length >= 8) return tags;
+    }
+  }
+  return tags;
+}
+
 async function defaultRequest(signed, deadline) {
   const remaining = Math.max(1, deadline - Date.now());
   try {
@@ -70,6 +99,7 @@ function parseSearchPayload(payload, { page = 1 } = {}) {
       cover: appCover(album.cover || video?.cover),
       episode_count: Number(album.episode_cnt ?? video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
       description: cleanTitle(album.intro || video?.series_intro || video?.video_desc || cell?.series_intro || ''),
+      tags: appTags(video),
       content_type: contentType,
       source: 'hongguo',
       url: `https://hongguoduanju.com/detail?series_id=${seriesId}`,

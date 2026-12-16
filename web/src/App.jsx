@@ -3311,7 +3311,7 @@ export default function App() {
 
   const currentComments = commentsSheet?.comments || [];
   const browseGroups = useMemo(() => groupByFamily(browse?.items || []), [browse]);
-  const searchGroups = useMemo(() => groupByFamily(searchResults, { collectionsFirst: true }), [searchResults]);
+  const searchGroups = useMemo(() => groupByFamily(searchResults), [searchResults]);
 
   if (siteConfig.maintenanceMode) {
     return (
@@ -3939,7 +3939,9 @@ export default function App() {
                         : item.episodes ? <span className="result-ep">{item.episodes}集</span> : null}
                   </div>
                   <p className="result-title">{item.title}</p>
-                  <p className="result-desc">{item.description}</p>
+                  {(item.description || (item.tags || []).length > 0) && (
+                    <p className="result-desc">{item.description || (item.tags || []).slice(0, 2).join(' · ')}</p>
+                  )}
                 </button>
               ))}
             </div>
