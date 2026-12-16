@@ -8,6 +8,9 @@ const {
   playSourceCandidates,
   selectPlayCandidate,
   pickReachable,
+  clearPlayHostBlacklist,
+  isPlayHostBlacklisted,
+  PLAY_HOST_BLACKLIST_TTL_MS,
 } = require('./play-fallback');
 
 function fakeSocket(outcome) {
@@ -210,4 +213,75 @@ test('pickReachable handles probe errors and returns null when nothing is reacha
   });
   assert.equal(result, null);
   assert.equal(await pickReachable({ url: 'http://127.0.0.1/video.mp4' }), null);
+});
+
+
+test('pickReachable selects the best quality among reachable hosts', async () => {
+  clearPlayHostBlacklist();
+  const play = {
+    url: 'https://a.example.com/low.mp4',
+    variants: [
+      { url: 'https://b.example.com/high.mp4', quality: '1080p', width: 1080, height: 1920 },
+      { url: 'https://c.example.com/mid.mp4', quality: '720p', width: 720, height: 1280 },
+    ],
+  };
+  const chosen = await pickReachable(play, {
+    probe: async (url) => !url.includes('b.example.com'),
+  });
+  assert.equal(chosen.url, 'https://c.example.com/mid.mp4');
+  assert.equal(isPlayHostBlacklisted('https://b.example.com/high.mp4'), true);
+  assert.equal(isPlayHostBlacklisted('https://c.example.com/mid.mp4'), false);
+});
+
+test('pickReachable blacklists failed hosts for the TTL and retries after expiry', async () => {
+  clearPlayHostBlacklist();
+  let now = 1000;
+  const play = {
+    url: 'https://a.example.com/1.mp4',
+    variants: [{ url: 'https://b.example.com/1.mp4' }],
+  };
+  const calls = [];
+  const probe = async (url) => {
+    calls.push(url);
+    return url.includes('b.example.com');
+  };
+  const first = await pickReachable(play, { probe, now: () => now });
+  assert.equal(first.url, 'https://b.example.com/1.mp4');
+  assert.equal(isPlayHostBlacklisted('https://a.example.com/1.mp4', { now: () => now }), true);
+  assert.equal(isPlayHostBlacklisted('https://b.example.com/1.mp4', { now: () => now }), false);
+
+  calls.length = 0;
+  const second = await pickReachable(play, { probe, now: () => now });
+  assert.equal(second.url, 'https://b.example.com/1.mp4');
+  assert.deepEqual(calls, ['https://b.example.com/1.mp4']);
+
+  calls.length = 0;
+  const failing = async (url) => {
+    calls.push(url);
+    return false;
+  };
+  const third = await pickReachable(play, { probe: failing, now: () => now });
+  assert.equal(third, null);
+  assert.deepEqual(calls, ['https://b.example.com/1.mp4']);
+
+  calls.length = 0;
+  const fourth = await pickReachable(play, { probe: failing, now: () => now });
+  assert.equal(fourth, null);
+  assert.deepEqual(calls, []);
+
+  now += PLAY_HOST_BLACKLIST_TTL_MS + 1;
+  calls.length = 0;
+  const fifth = await pickReachable(play, {
+    probe: async (url) => {
+      calls.push(url);
+      return url.includes('a.example.com');
+    },
+    now: () => now,
+  });
+  assert.equal(fifth.url, 'https://a.example.com/1.mp4');
+  assert.deepEqual(calls, [
+    'https://a.example.com/1.mp4',
+    'https://b.example.com/1.mp4',
+  ]);
+  clearPlayHostBlacklist();
 });

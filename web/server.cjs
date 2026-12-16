@@ -25,6 +25,7 @@ const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native
 const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
+const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
 const hongguoAccount = require('./account.cjs');
 const UPSTREAM_VERSION = require('../package.json').version;
 const WEB_VERSION = require('./package.json').version;
@@ -278,6 +279,8 @@ const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
 const SOURCE_TIMEOUT_MS = 30000;
+const SOURCE_PROBE_TIMEOUT_MS = 2500;
+const SOURCE_BUDGET_MS = Number(process.env.WEB_SOURCE_BUDGET_MS || DEFAULT_SOURCE_BUDGET_MS);
 const DOWNLOAD_TIMEOUT_MS = 120000;
 const DOWNLOAD_RETRIES = 3;
 const DOWNLOAD_RETRY_DELAY_MS = 1000;
@@ -1494,9 +1497,9 @@ async function runJob(job) {
   job.controller = controller;
   const signal = controller.signal;
   const selectReachablePlay = async (result, provider, probeSignal) => {
-    const reachable = await pickReachable(result, { signal: probeSignal });
+    const reachable = await pickReachable(result, { signal: probeSignal, timeoutMs: SOURCE_PROBE_TIMEOUT_MS });
     if (!reachable) {
-      console.warn(`[web] 片源节点均不可达 sid=${sid} vid=${vid} source=${provider || result?.source || '未知'}`);
+      console.warn(`[web] 片源节点均不可达或已拉黑 sid=${sid} vid=${vid} source=${provider || result?.source || '未知'}`);
       return null;
     }
     const next = selectPlayCandidate(result, reachable);
@@ -1506,47 +1509,27 @@ async function runJob(job) {
     return next;
   };
   const fetchPlaySource = async (forceFresh) => {
-    const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
-    let play = null;
-    let lastResult = null;
-    let retryable = false;
-    const attempts = [
-      { quality: '720p', allowLowerQuality: true, force: forceFresh || job.retrySource === true, forced: false },
-      { quality: 'auto', allowLowerQuality: true, force: forceFresh || job.retrySource === true, forced: false },
-      { quality: '1080p', allowLowerQuality: true, force: true, forced: true },
-      { quality: '720p', allowLowerQuality: true, force: true, forced: true },
-    ];
-    for (const attempt of attempts) {
-      if (signal.aborted) throw cancelledError();
-      if (sourceSignal.aborted) break;
-      if (attempt.forced && !retryable) break;
-      let result = null;
-      try {
-        result = await hongguo.fetchPlayUrlSingle(vid, sid, {
-          quality: attempt.quality,
-          allowLowerQuality: attempt.allowLowerQuality,
-          force: attempt.force,
-          signal: sourceSignal,
-          selectPlay: selectReachablePlay,
-        });
-      } catch (error) {
-        if (isCancelled(job, error)) throw cancelledError();
+    const result = await fetchPlaySourceStaged({
+      vid,
+      sid,
+      signal,
+      forceFresh: forceFresh || job.retrySource === true,
+      budgetMs: SOURCE_BUDGET_MS,
+      fetchPlayUrlSingle: hongguo.fetchPlayUrlSingle,
+      selectPlay: selectReachablePlay,
+      onFallback: () => {
+        job.phase = '并行重新获取片源';
+        job.progress = 3;
+        console.warn(`[web] 首次取源不可用，并行多抽 sid=${sid} vid=${vid} mode=${mode}`);
+      },
+      onError: error => {
+        if (isCancelled(job, error)) return;
         console.warn(`[web] 获取片源失败 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
-      }
-      if (signal.aborted) throw cancelledError();
-      if (result) {
-        lastResult = result;
-        if (result.code === 'ERR_CANCELED' || result.sources?.some(item => item.code === 'SOURCE_UNREACHABLE'
-          || item.code === 'TIMEOUT' || item.code === 'NETWORK_ERROR'
-          || item.code === 'ERR_CANCELED'
-          || /^HTTP_(?:408|429|5\d\d)$/.test(String(item.code)))) retryable = true;
-      }
-      if (result?.url) {
-        play = result;
-        break;
-      }
-    }
-    return { play, lastResult };
+      },
+    });
+    if (signal.aborted) throw cancelledError();
+    if (result.timedOut) console.warn(`[web] 取源超过预算 sid=${sid} vid=${vid} mode=${mode} budget=${SOURCE_BUDGET_MS}ms`);
+    return { play: result.play, lastResult: result.lastResult };
   };
   try {
     if (signal.aborted) throw cancelledError();
@@ -1650,10 +1633,37 @@ function pruneState() {
   }
 }
 
+function placeJobInQueue(job) {
+  if (job.priority) {
+    queue.unshift(job);
+    return;
+  }
+  if (job.prefetch) {
+    queue.push(job);
+    return;
+  }
+  const index = queue.findIndex(item => item.status === 'queued' && item.prefetch === true);
+  if (index >= 0) queue.splice(index, 0, job);
+  else queue.push(job);
+}
+
+function hasProcessingForeground() {
+  for (const job of jobs.values()) {
+    if (job.status === 'processing' && job.prefetch !== true) return true;
+  }
+  return false;
+}
+
 function pump() {
   while (running < settings().maxJobs && queue.length) {
-    const job = queue.shift();
-    if (job.status !== 'queued') continue;
+    for (let index = queue.length - 1; index >= 0; index -= 1) {
+      if (queue[index].status !== 'queued') queue.splice(index, 1);
+    }
+    if (!queue.length) break;
+    const foregroundRunning = hasProcessingForeground();
+    const index = queue.findIndex(job => job.status === 'queued' && (job.prefetch !== true || !foregroundRunning));
+    if (index < 0) break;
+    const [job] = queue.splice(index, 1);
     running += 1;
     job.status = 'processing';
     job.updatedAt = Date.now();
@@ -1661,7 +1671,7 @@ function pump() {
   }
 }
 
-function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
+function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', prefetch = false) {
   const key = `${sid}_${vid}_${mode}`;
   const existing = jobs.get(key);
   if (existing && existing.remoteUrl && Date.now() - (existing.remoteAt || 0) > 15 * 60 * 1000) jobs.delete(key);
@@ -1670,11 +1680,21 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
       if (!(existing.clients instanceof Set)) existing.clients = new Set();
       existing.clients.add(owner);
     }
+    let reposition = false;
+    if (prefetch !== true && existing.prefetch === true) {
+      existing.prefetch = false;
+      reposition = true;
+    }
     if (priority && existing.status === 'queued' && !existing.priority) {
       existing.priority = true;
+      existing.prefetch = false;
+      reposition = true;
+    }
+    if (reposition && existing.status === 'queued') {
       const index = queue.indexOf(existing);
       if (index >= 0) queue.splice(index, 1);
-      queue.unshift(existing);
+      placeJobInQueue(existing);
+      pump();
     }
     return existing;
   }
@@ -1701,11 +1721,11 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '') {
     jobs.set(key, ready);
     return ready;
   }
-  const job = { sid, vid, mode, priority, status: 'queued', progress: 0, phase: '排队中', error: null, retrySource, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
+  const background = prefetch === true && !priority;
+  const job = { sid, vid, mode, priority, prefetch: background, status: 'queued', progress: 0, phase: background ? '后台预取排队中' : '排队中', error: null, retrySource, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
   jobs.set(key, job);
   metricsStore.increment('jobsCreated');
-  if (priority) queue.unshift(job);
-  else queue.push(job);
+  placeJobInQueue(job);
   pump();
   return job;
 }
@@ -3335,6 +3355,7 @@ const server = http.createServer(async (request, response) => {
 
     const modeParam = url.searchParams.get('mode') === 'direct' ? 'direct' : 'transcode';
     const priorityParam = ['1', 'high', 'true'].includes(url.searchParams.get('priority') || '');
+    const prefetchParam = ['1', 'true'].includes(url.searchParams.get('prefetch') || '');
 
     const playMatch = /^\/api\/play\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
     if ((request.method === 'GET' || request.method === 'POST') && playMatch) {
@@ -3343,7 +3364,7 @@ const server = http.createServer(async (request, response) => {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 120);
-      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam, requestClientId(request));
+      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam, requestClientId(request), prefetchParam);
       if (titleParam) {
         job.title = titleParam;
         if (job.status === 'ready') {

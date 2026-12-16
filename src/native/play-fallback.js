@@ -3,6 +3,50 @@ const { isPublicMediaUrl, webMediaRequestOptions } = require('./web-media-guard'
 
 const DEFAULT_PROBE_TIMEOUT_MS = 3000;
 const DEFAULT_DNS_TIMEOUT_MS = 6000;
+const PLAY_HOST_BLACKLIST_TTL_MS = 7 * 60 * 1000;
+const PLAY_HOST_BLACKLIST_MAX = 512;
+const playHostBlacklist = new Map();
+
+function prunePlayHostBlacklist(now) {
+  for (const [key, expiresAt] of playHostBlacklist) {
+    if (expiresAt <= now) playHostBlacklist.delete(key);
+  }
+  while (playHostBlacklist.size > PLAY_HOST_BLACKLIST_MAX) {
+    const oldest = playHostBlacklist.keys().next().value;
+    if (oldest === undefined) break;
+    playHostBlacklist.delete(oldest);
+  }
+}
+
+function isPlayHostBlacklisted(rawUrl, { now = Date.now } = {}) {
+  const target = playHostTarget(rawUrl);
+  if (!target) return false;
+  const expiresAt = playHostBlacklist.get(target.key);
+  if (!expiresAt) return false;
+  if (expiresAt <= now()) {
+    playHostBlacklist.delete(target.key);
+    return false;
+  }
+  return true;
+}
+
+function rememberPlayHostFailure(rawUrl, { now = Date.now } = {}) {
+  const target = playHostTarget(rawUrl);
+  if (!target) return;
+  const current = now();
+  playHostBlacklist.delete(target.key);
+  playHostBlacklist.set(target.key, current + PLAY_HOST_BLACKLIST_TTL_MS);
+  prunePlayHostBlacklist(current);
+}
+
+function forgetPlayHostFailure(rawUrl) {
+  const target = playHostTarget(rawUrl);
+  if (target) playHostBlacklist.delete(target.key);
+}
+
+function clearPlayHostBlacklist() {
+  playHostBlacklist.clear();
+}
 
 function playHostTarget(rawUrl) {
   if (!isPublicMediaUrl(rawUrl)) return null;
@@ -111,29 +155,76 @@ function playSourceCandidates(play) {
   return ordered;
 }
 
-async function pickReachable(play, { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, signal, probe = probePlayHost } = {}) {
-  const unique = [];
-  const seenHosts = new Set();
+function parseQualityPixels(value) {
+  const text = String(value || '').toLowerCase();
+  const match = text.match(/(\d{3,4})\s*p/) || text.match(/(\d{3,4})/);
+  return match ? Number(match[1]) : 0;
+}
+
+function playCandidateScore(candidate) {
+  const width = Number(candidate?.width) || 0;
+  const height = Number(candidate?.height) || 0;
+  const pixels = width && height ? Math.min(width, height) : parseQualityPixels(candidate?.quality);
+  const codec = String(candidate?.codec || '').toLowerCase();
+  const codecRank = ['h264', 'avc', 'avc1'].includes(codec) ? 0
+    : ['hevc', 'h265', 'hvc1', 'hev1', 'bytevc1'].includes(codec) ? 1 : 2;
+  return { pixels, codecRank };
+}
+
+function comparePlayQuality(a, b) {
+  const left = playCandidateScore(a);
+  const right = playCandidateScore(b);
+  return right.pixels - left.pixels || left.codecRank - right.codecRank;
+}
+
+async function pickReachable(play, {
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  signal,
+  probe = probePlayHost,
+  now = Date.now,
+} = {}) {
+  const groups = new Map();
+  const needsKey = Boolean(play.contentKey || play.spadeA);
   for (const candidate of playCandidates(play)) {
     const target = playHostTarget(candidate.url);
-    if (!target || seenHosts.has(target.key)) continue;
-    seenHosts.add(target.key);
-    unique.push(candidate);
+    if (!target) continue;
+    const merged = selectPlayCandidate(play, candidate);
+    if (needsKey && !merged.contentKey && !merged.spadeA) continue;
+    const existing = groups.get(target.key);
+    if (!existing || comparePlayQuality(merged, existing) < 0) groups.set(target.key, merged);
   }
-  if (!unique.length) return null;
-  const results = await Promise.all(unique.map(async (candidate) => {
+  if (!groups.size) return null;
+  const current = now();
+  const targets = [];
+  for (const candidate of groups.values()) {
+    if (!isPlayHostBlacklisted(candidate.url, { now: () => current })) targets.push(candidate);
+  }
+  if (!targets.length) return null;
+  const results = await Promise.all(targets.map(async (candidate) => {
+    let reachable = false;
     try {
-      return Boolean(await probe(candidate.url, { timeoutMs, signal }));
+      reachable = Boolean(await probe(candidate.url, { timeoutMs, signal }));
     } catch {
-      return false;
+      reachable = false;
     }
+    if (signal?.aborted) return { candidate, reachable: false };
+    if (reachable) forgetPlayHostFailure(candidate.url);
+    else rememberPlayHostFailure(candidate.url, { now: () => current });
+    return { candidate, reachable };
   }));
-  const index = results.findIndex(Boolean);
-  return index >= 0 ? unique[index] : null;
+  const reachable = results.filter(item => item.reachable).map(item => item.candidate);
+  if (!reachable.length) return null;
+  reachable.sort(comparePlayQuality);
+  return reachable[0];
 }
 
 module.exports = {
   DEFAULT_PROBE_TIMEOUT_MS,
+  PLAY_HOST_BLACKLIST_TTL_MS,
+  isPlayHostBlacklisted,
+  rememberPlayHostFailure,
+  forgetPlayHostFailure,
+  clearPlayHostBlacklist,
   playHostTarget,
   probePlayHost,
   playCandidates,

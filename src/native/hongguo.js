@@ -949,15 +949,20 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     if (String(vid).startsWith('custom:') || String(sid).startsWith('custom:')) return require('./custom-source').fetchPlayUrlSingle(vid, sid, options);
     if (String(vid).startsWith('hema:') || String(sid).startsWith('hema:')) return require('./hema').fetchPlayUrlSingle(vid, sid, options);
     if (String(vid).startsWith('xifan:') || String(sid).startsWith('xifan:')) return require('./xifan').fetchPlayUrlSingle(vid, sid, options);
-    const skipWeb = (failedWebMedia.get(String(vid)) || 0) > Date.now();
+    const webOnly = options.webOnly === true;
+    const excludeWeb = options.excludeWeb === true;
+    const webPenalty = (failedWebMedia.get(String(vid)) || 0) > Date.now();
+    const skipWeb = webOnly || excludeWeb ? false : webPenalty;
     const allowLowerQuality = options.allowLowerQuality === true && quality !== 'auto';
     const contentType = ['1001', '1004'].includes(String(options.content_type || options.contentType)) ? String(options.content_type || options.contentType) : '1004';
     const sdkBatchVids = Array.isArray(options.sdkBatchVids) ? options.sdkBatchVids : undefined;
     const sdkFresh = options.sdkFresh === true;
     const selectPlay = typeof options.selectPlay === 'function' ? options.selectPlay : null;
-    const sourceOrder = options.sourceOrder
+    let sourceOrder = options.sourceOrder
       ? playbackSourceOrder.normalizeSourceOrder(options.sourceOrder)
       : playbackSourceOrder.getSourceOrder();
+    if (webOnly) sourceOrder = ['web'];
+    else if (excludeWeb) sourceOrder = sourceOrder.filter(item => item !== 'web');
     const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}:order-${sourceOrder.join('-')}`;
     const loadFresh = signal => fetchPlayUrlFresh(
       vid, sid, skipWeb, signal, quality, allowLowerQuality, contentType,
@@ -1079,6 +1084,9 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
     : requestedOrder;
   if (quality !== 'auto' && allowLowerQuality && order.includes('web')) {
     order = [...order.filter(item => item !== 'web'), 'web'];
+  }
+  if (!order.length) {
+    throw Object.assign(new Error('当前来源配置没有可用片源'), { code: 'SOURCE_UNAVAILABLE', sources: [] });
   }
 
   const failureGroups = new Map(order.map(provider => [provider, []]));

@@ -122,3 +122,11 @@ test('public fallback results bypass reachability probing', async () => {
     assert.equal(result.url, dead);
     assert.equal(result.publicFallback, true);
 });
+
+
+test('excludeWeb removes the web fallback from the configured order', async () => {
+    const native = loadNative({ sourceOrder: ['web'] });
+    const result = await native.fetchPlayUrlSingle('11', '1', { quality: '720p', excludeWeb: true });
+    assert.equal(result.url, null);
+    assert.equal(result.code, 'SOURCE_UNAVAILABLE');
+});

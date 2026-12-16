@@ -2229,13 +2229,14 @@ export default function App() {
     pollers.current.set(key, timer);
   }, [patchReel]);
 
-  const prepareReel = useCallback(async (key, force = false, priority = false, reelOverride = null) => {
+  const prepareReel = useCallback(async (key, force = false, priority = false, reelOverride = null, prefetch = false) => {
     if (!key) return;
-    if (preparing.current.has(key)) return;
+    if (preparing.current.has(key) && !priority) return;
     const reel = reelOverride || reelsRef.current.find((item) => item.key === key);
     if (!reel) return;
     syncCommentCount(reel);
-    if (!force && reel.play && ['ready', 'processing', 'queued'].includes(reel.play.status)) return;
+    if (!force && reel.play && ['ready', 'processing'].includes(reel.play.status)) return;
+    if (!force && reel.play?.status === 'queued' && !priority) return;
     preparing.current.add(key);
     if (force || reel.play?.status === 'error') {
       patchReel(key, { play: null });
@@ -2267,9 +2268,10 @@ export default function App() {
         patchReel(key, { play: { status: 'error', error: '该集需在官方 App 观看' } });
         return;
       }
-      const priorityQuery = priority ? '&priority=1' : '';
+      const priorityQuery = priority && !prefetch ? '&priority=1' : '';
+      const prefetchQuery = prefetch ? '&prefetch=1' : '';
       const titleQuery = `&title=${encodeURIComponent(`${reel.title || '漫潮短剧'} 第${reel.epIndex}集`)}`;
-      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}${titleQuery}`, { method: 'POST' });
+      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}${prefetchQuery}${titleQuery}`, { method: 'POST' });
       patchReel(key, { play: data.play });
       if (data.play.status !== 'ready' && data.play.status !== 'error') {
         pollPlay(key, reel.sid, vid);
@@ -2290,7 +2292,7 @@ export default function App() {
       if (existing) {
         nextReelKeyRef.current.set(reel.key, nextKey);
         syncCommentCount(existing);
-        if (!existing.play || !['ready', 'processing', 'queued'].includes(existing.play.status)) prepareReel(nextKey, false, true, existing);
+        if (!existing.play || !['ready', 'processing', 'queued'].includes(existing.play.status)) prepareReel(nextKey, false, false, existing, true);
         return;
       }
     }
@@ -2306,7 +2308,7 @@ export default function App() {
         if (existingSeason) {
           nextReelKeyRef.current.set(reel.key, seasonKey);
           syncCommentCount(existingSeason);
-          if (!existingSeason.play || !['ready', 'processing', 'queued'].includes(existingSeason.play.status)) prepareReel(seasonKey, false, true, existingSeason);
+          if (!existingSeason.play || !['ready', 'processing', 'queued'].includes(existingSeason.play.status)) prepareReel(seasonKey, false, false, existingSeason, true);
           return;
         }
         const nextSeries = seriesCache.current.get(nextSid) || await loadSeries(nextSid);
@@ -2321,7 +2323,7 @@ export default function App() {
           return copy;
         });
         nextReelKeyRef.current.set(reel.key, seasonKey);
-        prepareReel(seasonKey, false, true, nextReel);
+        prepareReel(seasonKey, false, false, nextReel, true);
         return;
       }
       const nextEp = reel.epIndex + 1;
@@ -2339,7 +2341,7 @@ export default function App() {
         return copy;
       });
       nextReelKeyRef.current.set(reel.key, nextKey);
-      prepareReel(nextKey, false, true, nextReel);
+      prepareReel(nextKey, false, false, nextReel, true);
     } catch {
       // 下一集信息暂不可用时保留原逻辑，结束时再插入
     } finally {
@@ -2507,7 +2509,7 @@ export default function App() {
     const attempts = prefetchRetriesRef.current.get(stamp) || 0;
     if (attempts >= AUTO_RETRY_PLAY_DELAYS.length) return undefined;
     prefetchRetriesRef.current.set(stamp, attempts + 1);
-    const timer = window.setTimeout(() => prepareReel(activeNextKey, true, true), AUTO_RETRY_PLAY_DELAYS[attempts]);
+    const timer = window.setTimeout(() => prepareReel(activeNextKey, true, false, null, true), AUTO_RETRY_PLAY_DELAYS[attempts]);
     return () => window.clearTimeout(timer);
   }, [activeKey, activeNextKey, activeNextPlayStatus, activeNextPlayError, activeNextVid, isSuspended, prepareReel]);
 
@@ -2518,6 +2520,13 @@ export default function App() {
     if (!previous.sid || !previous.vid) return;
     // 切到下一集后只取消本设备上一集的任务；其他设备仍需要的任务由服务端保留。
     api(`/api/play/cancel?sid=${previous.sid}&vid=${previous.vid}&mode=${PLAY_MODE}`, { method: 'POST' }).catch(() => {});
+    const previousNextKey = nextReelKeyRef.current.get(previous.key);
+    if (previousNextKey && previousNextKey !== activeReel.key) {
+      const previousNext = reelsRef.current.find((item) => item.key === previousNextKey);
+      if (previousNext?.sid && previousNext?.vid) {
+        api(`/api/play/cancel?sid=${previousNext.sid}&vid=${previousNext.vid}&mode=${PLAY_MODE}`, { method: 'POST' }).catch(() => {});
+      }
+    }
   }, [activeKey, activeReel]);
 
   useEffect(() => {
