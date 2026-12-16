@@ -569,9 +569,8 @@ const Reel = memo(function Reel({
     let frameId;
     if (typeof video.requestVideoFrameCallback === 'function') {
       frameId = video.requestVideoFrameCallback(markReady);
-    } else {
-      video.addEventListener('loadeddata', markReady, { once: true });
     }
+    video.addEventListener('loadeddata', markReady, { once: true });
     return () => {
       if (frameId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
         video.cancelVideoFrameCallback(frameId);
@@ -1046,6 +1045,7 @@ const Reel = memo(function Reel({
               hasStartedPlayback = true;
               errorRef.current = 0;
               setPaused(false);
+              setFrameReady(true);
               syncSoundState(videoRef.current);
               triggerPrefetch();
             }}
@@ -1420,6 +1420,7 @@ export default function App() {
   const activeIndexRef = useRef(0);
   const endedReels = useRef(new Set());
   const programmaticJumpRef = useRef(0);
+  const feedAnimRef = useRef(0);
   const seriesPromises = useRef(new Map());
   const seriesCache = useRef(new Map());
   const seasonsCache = useRef(new Map());
@@ -2776,6 +2777,7 @@ export default function App() {
   useEffect(() => () => {
     pollers.current.forEach((timer) => clearInterval(timer));
     pollers.current.clear();
+    if (feedAnimRef.current) cancelAnimationFrame(feedAnimRef.current);
     if (toastTimer.current) clearTimeout(toastTimer.current);
   }, []);
 
@@ -2788,6 +2790,11 @@ export default function App() {
 
   const jumpToIndex = useCallback((index) => {
     if (index < 0) return;
+    if (feedAnimRef.current) {
+      cancelAnimationFrame(feedAnimRef.current);
+      feedAnimRef.current = 0;
+    }
+    containerRef.current?.classList.remove('feed-transitioning');
     let attempts = 0;
     const apply = () => {
       const container = containerRef.current;
@@ -2816,7 +2823,47 @@ export default function App() {
   const scrollToIndex = useCallback((index) => {
     const container = containerRef.current;
     if (!container) return;
-    container.scrollTo({ top: index * container.clientHeight, behavior: 'smooth' });
+    if (feedAnimRef.current) {
+      cancelAnimationFrame(feedAnimRef.current);
+      feedAnimRef.current = 0;
+    }
+    const height = container.clientHeight || 1;
+    const targetTop = Math.max(0, index) * height;
+    const startTop = container.scrollTop;
+    const distance = targetTop - startTop;
+    const commitActive = () => {
+      activeIndexRef.current = index;
+      setActiveIndex((prev) => (prev === index ? prev : index));
+    };
+    const reduceMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion || Math.abs(distance) < 2) {
+      container.classList.remove('feed-transitioning');
+      programmaticJumpRef.current = performance.now() + 300;
+      container.scrollTop = targetTop;
+      commitActive();
+      return;
+    }
+    const duration = 340;
+    const startedAt = performance.now();
+    programmaticJumpRef.current = startedAt + duration + 180;
+    container.classList.add('feed-transitioning');
+    commitActive();
+    const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+    const step = (now) => {
+      const progress = Math.min(1, Math.max(0, (now - startedAt) / duration));
+      container.scrollTop = startTop + distance * easeOut(progress);
+      if (progress < 1) {
+        feedAnimRef.current = requestAnimationFrame(step);
+        return;
+      }
+      feedAnimRef.current = 0;
+      container.scrollTop = targetTop;
+      container.classList.remove('feed-transitioning');
+      programmaticJumpRef.current = performance.now() + 120;
+      commitActive();
+    };
+    feedAnimRef.current = requestAnimationFrame(step);
   }, []);
 
   const insertReel = useCallback((reel) => {

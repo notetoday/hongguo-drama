@@ -73,6 +73,14 @@ img {
   -webkit-overflow-scrolling: touch;
 }
 
+.feed.feed-transitioning {
+  scroll-snap-type: none;
+}
+
+.feed.feed-transitioning .reel {
+  scroll-snap-align: none;
+}
+
 .feed::-webkit-scrollbar {
   display: none;
 }
