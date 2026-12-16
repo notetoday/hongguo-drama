@@ -286,6 +286,9 @@ const SOURCE_BUDGET_MS = Number(process.env.WEB_SOURCE_BUDGET_MS || DEFAULT_SOUR
 const DOWNLOAD_TIMEOUT_MS = 120000;
 const DOWNLOAD_RETRIES = 3;
 const DOWNLOAD_RETRY_DELAY_MS = 1000;
+const SOURCE_RETRY_ROUNDS = Math.max(1, Math.min(8, Math.floor(Number(process.env.WEB_SOURCE_RETRY_ROUNDS || 4))));
+const SOURCE_RETRY_DELAY_MS = Math.max(0, Math.min(10000, Math.floor(Number(process.env.WEB_SOURCE_RETRY_DELAY_MS || 1500))));
+const SOURCE_RETRY_MAX_DELAY_MS = 8000;
 const TRANSCODE_VERSION = 'hq1080u20';
 const DIRECT_VERSION = 'direct';
 const CACHE_SWEEP_MS = Number(process.env.WEB_CACHE_SWEEP_MS || 10 * 60 * 1000);
@@ -1380,6 +1383,38 @@ function isRetryablePlaySourceError(error) {
   return ['BAD_SOURCE_RESPONSE', 'EMPTY_SOURCE', 'SOURCE_TOO_LARGE'].includes(String(error?.code || ''));
 }
 
+function isRetryableSourceFetchFailure(failure, timedOut) {
+  const code = String(failure?.code || '');
+  if (code && LOCKED_EPISODE_CODES.has(code)) return false;
+  if (timedOut) return true;
+  if (!code) return true;
+  if (code === 'SOURCE_UNAVAILABLE' && Array.isArray(failure?.sources) && failure.sources.length) {
+    return failure.sources.some(item => isRetryableSourceFetchFailure(item, false));
+  }
+  return !['BAD_KEY', 'PREVIEW_ONLY', 'ERR_CANCELED'].includes(code);
+}
+
+function sourceRetryDelay(round) {
+  return Math.min(SOURCE_RETRY_MAX_DELAY_MS, SOURCE_RETRY_DELAY_MS * (2 ** Math.max(0, round - 1)));
+}
+
+function waitForRetry(delayMs, signal) {
+  if (!(delayMs > 0)) return Promise.resolve();
+  return new Promise(resolve => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(done, delayMs);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
 async function preparePlaySource(job, play, signal) {
   const { sid, vid, mode = 'transcode' } = job;
   const files = cacheFiles(sid, vid, mode);
@@ -1531,23 +1566,27 @@ async function runJob(job) {
     });
     if (signal.aborted) throw cancelledError();
     if (result.timedOut) console.warn(`[web] 取源超过预算 sid=${sid} vid=${vid} mode=${mode} budget=${SOURCE_BUDGET_MS}ms`);
-    return { play: result.play, lastResult: result.lastResult };
+    return { play: result.play, lastResult: result.lastResult, timedOut: result.timedOut };
   };
   try {
     if (signal.aborted) throw cancelledError();
     job.phase = '获取片源';
     job.progress = 3;
-    for (let round = 0; round < 2; round += 1) {
+    for (let round = 0; round < SOURCE_RETRY_ROUNDS; round += 1) {
       if (signal.aborted) throw cancelledError();
       if (round > 0) {
-        job.phase = '重新获取片源';
+        const delay = sourceRetryDelay(round);
+        job.phase = `重新获取片源（${round + 1}/${SOURCE_RETRY_ROUNDS}）`;
         job.progress = 3;
-        console.warn(`[web] 候选地址均失败，重新获取片源 sid=${sid} vid=${vid} mode=${mode}`);
+        console.warn(`[web] 取源未成功，${delay / 1000} 秒后重试（${round + 1}/${SOURCE_RETRY_ROUNDS}）sid=${sid} vid=${vid} mode=${mode}`);
+        await waitForRetry(delay, signal);
+        if (signal.aborted) throw cancelledError();
       }
-      const { play, lastResult } = await fetchPlaySource(round > 0);
+      const { play, lastResult, timedOut } = await fetchPlaySource(round > 0);
       if (signal.aborted) throw cancelledError();
       if (!play?.url) {
         const failure = lastResult || {};
+        if (round + 1 < SOURCE_RETRY_ROUNDS && isRetryableSourceFetchFailure(failure, timedOut)) continue;
         throw fail(failure.error || '未取得可播放片源', 502, failure.code || 'NO_SOURCE');
       }
       job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
@@ -1588,9 +1627,10 @@ async function runJob(job) {
           console.warn(`[web] 片源请求失败，自动切换候选地址（${index + 1}/${candidates.length}）sid=${sid} vid=${vid} host=${playHostTarget(candidate.url)?.host || '未知'}: ${safeMessage(error)}`);
         }
       }
-      if (round === 0 && retryableError) continue;
+      if (round + 1 < SOURCE_RETRY_ROUNDS && retryableError) continue;
       if (retryableError) throw retryableError;
     }
+    throw fail('未取得可播放片源', 502, 'NO_SOURCE');
   } catch (error) {
     if (isCancelled(job, error)) {
       job.status = 'cancelled';
