@@ -2869,7 +2869,6 @@ export default function App() {
   }, []);
 
   const insertReel = useCallback((reel) => {
-    closeOverlays();
     const current = reelsRef.current;
     const existingIndex = current.findIndex((item) => item.key === reel.key);
     if (existingIndex >= 0) {
@@ -2889,7 +2888,7 @@ export default function App() {
     requestAnimationFrame(() => {
       setTimeout(() => jumpToIndex(insertAt), 40);
     });
-  }, [closeOverlays, jumpToIndex, patchReel]);
+  }, [jumpToIndex, patchReel]);
 
   const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
     closeOverlays();
@@ -2920,9 +2919,7 @@ export default function App() {
   }, [openEpisode]);
 
   const openItemReel = useCallback((item) => {
-    setBrowse(null);
-    setSearchOpen(false);
-    setSeriesSheet(null);
+    closeOverlays();
     const reel = makeSeriesReel(item.sid, null, 1, {
       title: item.title,
       cover: item.cover,
@@ -2931,7 +2928,7 @@ export default function App() {
       total: item.episodes,
     });
     insertReel(reel);
-  }, [insertReel]);
+  }, [closeOverlays, insertReel]);
 
   const openSeries = useCallback(async (reel) => {
     const sid = reel.sid;
@@ -3703,7 +3700,7 @@ export default function App() {
           <button type="button" className="search-entry" aria-label="搜索" onClick={openSearch}>
             <SearchIcon />
           </button>
-          <button type="button" className="search-entry" aria-label="观看记录" onClick={() => setHistoryOpen(true)}>
+          <button type="button" className="search-entry" aria-label="观看记录" onClick={() => { setBrowse(null); setHistoryOpen(true); }}>
             <HistoryIcon />
           </button>
           <button
