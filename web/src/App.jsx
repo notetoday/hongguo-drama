@@ -361,6 +361,12 @@ function parseStandaloneHash() {
   };
 }
 
+function isShareLikeInput(text) {
+  const value = String(text || '').trim();
+  if (/^\d{6,30}$/.test(value)) return true;
+  return /https?:\/\/(?:[a-z0-9-]+\.)*(?:novelquickapp\.com|hongguoduanju\.com|fqnovel\.com|snssdk\.com)\//i.test(value);
+}
+
 function coverUrl(url) {
   if (!url || !/^https:\/\//i.test(url)) return url || '';
   return `/api/image?url=${encodeURIComponent(url)}`;
@@ -1392,6 +1398,7 @@ export default function App() {
   const [commentsSheet, setCommentsSheet] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchSuggestions, setSearchSuggestions] = useState([]);
   const [searchResults, setSearchResults] = useState([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchLoadingMore, setSearchLoadingMore] = useState(false);
@@ -1405,6 +1412,7 @@ export default function App() {
   const browseScrollRef = useRef(null);
   const searchBodyRef = useRef(null);
   const searchSeqRef = useRef(0);
+  const searchSuggestSeqRef = useRef(0);
   const searchAutoFillRef = useRef({ keyword: '', count: 0 });
   const reelRefs = useRef(new Map());
   const videoRefs = useRef(new Map());
@@ -3028,7 +3036,7 @@ export default function App() {
       ? `${reel.title || '漫潮短剧'} 第${reel.epIndex}集`
       : '漫潮短剧';
     const desc = String(reel?.description || '').trim().slice(0, 60);
-    const text = desc ? `${title}｜${desc}` : `${title} · 漫潮短剧`;
+    let text = desc ? `${title}｜${desc}` : `${title} · 漫潮短剧`;
     let url = location.href;
     if (reel?.sid) {
       const params = new URLSearchParams();
@@ -3039,14 +3047,33 @@ export default function App() {
       if (desc) params.set('desc', desc);
       params.set('share', '1');
       url = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+      if (/^\d{6,30}$/.test(String(reel.sid))) {
+        try {
+          const data = await api('/api/share/link', {
+            method: 'POST',
+            body: JSON.stringify({
+              seriesId: reel.sid,
+              title: reel.title || '',
+              epIndex: reel.epIndex || 0,
+            }),
+          });
+          if (typeof data?.url === 'string' && /^https?:\/\//i.test(data.url)) url = data.url;
+          if (typeof data?.text === 'string' && data.text.trim()) text = data.text.trim();
+        } catch {
+          // 官方短链服务不可用时继续使用本地分享地址
+        }
+      }
     }
     try {
       if (navigator.share) {
-        await navigator.share({ title, text, url });
+        const payload = { title, text };
+        if (!/https?:\/\//i.test(text)) payload.url = url;
+        await navigator.share(payload);
         return;
       }
-      await navigator.clipboard.writeText(`${text} ${url}`);
-      showToast('链接已复制');
+      const copyText = /https?:\/\//i.test(text) ? text : `${text} ${url}`;
+      await navigator.clipboard.writeText(copyText);
+      showToast('分享链接已复制');
     } catch {
       showToast('分享已取消');
     }
@@ -3152,6 +3179,7 @@ export default function App() {
     if (!kw) return;
     const requestId = searchSeqRef.current + 1;
     searchSeqRef.current = requestId;
+    setSearchSuggestions([]);
     if (append) setSearchLoadingMore(true);
     else {
       setSearchLoading(true);
@@ -3194,9 +3222,52 @@ export default function App() {
     }
   }, []);
 
+  const selectSearchSuggestion = useCallback((item) => {
+    if (!item) return;
+    if (/^\d{6,30}$/.test(String(item.seriesId || ''))) {
+      setSearchSuggestions([]);
+      openEpisode(String(item.seriesId), 1, {
+        title: item.text || '',
+        cover: item.cover || '',
+      });
+      return;
+    }
+    const keyword = String(item.text || '').trim();
+    if (!keyword) return;
+    setSearchQuery(keyword);
+    fetchSearchResults(keyword, 1, false);
+  }, [fetchSearchResults, openEpisode]);
+
+  useEffect(() => {
+    if (!searchOpen) {
+      setSearchSuggestions([]);
+      return;
+    }
+    const keyword = searchQuery.trim();
+    const seq = searchSuggestSeqRef.current + 1;
+    searchSuggestSeqRef.current = seq;
+    if (!keyword || keyword === searchKeyword || isShareLikeInput(keyword)) {
+      setSearchSuggestions([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api(`/api/search/suggest?q=${encodeURIComponent(keyword)}`)
+        .then((data) => {
+          if (searchSuggestSeqRef.current !== seq) return;
+          setSearchSuggestions(Array.isArray(data.items) ? data.items.slice(0, 8) : []);
+        })
+        .catch(() => {
+          if (searchSuggestSeqRef.current === seq) setSearchSuggestions([]);
+        });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchOpen, searchQuery, searchKeyword]);
+
   const openSearch = useCallback(() => {
     searchSeqRef.current += 1;
+    searchSuggestSeqRef.current += 1;
     setSearchQuery('');
+    setSearchSuggestions([]);
     setSearchResults([]);
     setSearchError('');
     setSearchKeyword('');
@@ -3208,12 +3279,33 @@ export default function App() {
     setSearchOpen(true);
   }, []);
 
-  const runSearch = useCallback((event) => {
+  const runSearch = useCallback(async (event) => {
     event.preventDefault();
     const keyword = searchQuery.trim();
     if (!keyword) return;
+    if (isShareLikeInput(keyword)) {
+      setSearchSuggestions([]);
+      setSearchError('');
+      try {
+        const data = await api('/api/share/resolve', {
+          method: 'POST',
+          body: JSON.stringify({ text: keyword }),
+        });
+        if (!data?.seriesId) throw new Error('分享链接解析失败');
+        setSearchQuery('');
+        setSearchResults([]);
+        setSearchKeyword('');
+        await openEpisode(String(data.seriesId), Math.max(1, Number(data.vidIndex) || 1), {});
+      } catch (error) {
+        const message = error.message || '分享链接解析失败';
+        setSearchResults([]);
+        setSearchError(message);
+        showToast(message);
+      }
+      return;
+    }
     fetchSearchResults(keyword, 1, false);
-  }, [searchQuery, fetchSearchResults]);
+  }, [searchQuery, fetchSearchResults, openEpisode, showToast]);
 
   const handleSearchScroll = useCallback(() => {
     const element = searchBodyRef.current;
@@ -3488,6 +3580,8 @@ export default function App() {
   const currentComments = commentsSheet?.comments || [];
   const browseGroups = useMemo(() => groupByFamily(browse?.items || []), [browse]);
   const searchGroups = useMemo(() => groupByFamily(searchResults), [searchResults]);
+  const showSearchSuggest = !searchLoading && !searchError
+    && Boolean(searchQuery.trim()) && searchQuery.trim() !== searchKeyword && searchSuggestions.length > 0;
 
   if (siteConfig.maintenanceMode) {
     return (
@@ -4143,7 +4237,7 @@ export default function App() {
                 autoFocus
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="搜索剧名、角色或题材"
+                placeholder="搜索剧名、题材，或粘贴分享链接"
                 aria-label="搜索短剧"
               />
               <button type="submit">搜索</button>
@@ -4154,7 +4248,24 @@ export default function App() {
               <div className="search-loading"><div className="spinner small" /><span>正在搜索</span></div>
             )}
             {searchError && <p className="search-error">{searchError}</p>}
-            {!searchLoading && !searchError && searchResults.length === 0 && !searchKeyword && (
+            {showSearchSuggest && (
+              <div className="search-suggest" role="listbox" aria-label="搜索联想">
+                {searchSuggestions.map((item, index) => (
+                  <button
+                    key={`${item.seriesId || 'keyword'}-${item.text}-${index}`}
+                    type="button"
+                    className="search-suggest-item"
+                    role="option"
+                    onClick={() => selectSearchSuggestion(item)}
+                  >
+                    <span className="search-suggest-text">{item.text}</span>
+                    {item.subtitle && <span className="search-suggest-sub">{item.subtitle}</span>}
+                    {item.seriesId && <span className="search-suggest-badge">剧集</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+            {!searchLoading && !searchError && !showSearchSuggest && searchResults.length === 0 && !searchKeyword && (
               searchHistory.length > 0 ? (
                 <div className="search-history">
                   <div className="search-history-head">

@@ -15,6 +15,7 @@ const { searchHongguo } = require('../src/native/hongguo-search');
 const { rankSearchResults } = require('../src/native/search-relevance');
 const { fetchEpisodeComments } = require('../src/native/episode-comments');
 const { fetchPublicDetails } = require('../src/native/public-details');
+const { fetchSearchSuggest, generateShareLink, resolveShareLink } = require('../src/native/discovery-extras');
 const { seasonTitle } = require('../src/native/watch-history');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('../src/native/web-media-guard');
 const { SESSION_COOKIE, SESSION_TTL_MS, createLocalAccountStore } = require('../src/native/local-account');
@@ -3400,6 +3401,41 @@ const server = http.createServer(async (request, response) => {
       if (!keyword || keyword.length > 60) throw fail('请输入 1 至 60 字的剧名或关键词', 400, 'BAD_QUERY');
       const data = await getSearch(keyword, page);
       return sendJson(response, 200, { success: true, keyword, ...data });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/search/suggest') {
+      const keyword = String(url.searchParams.get('q') || '').trim();
+      if (!keyword || keyword.length > 60) throw fail('请输入 1 至 60 字的剧名或关键词', 400, 'BAD_QUERY');
+      try {
+        const data = await cached(`suggest:${normalizedTitle(keyword)}`, 120000, () => fetchSearchSuggest(keyword));
+        return sendJson(response, 200, { success: true, items: data.items || [] });
+      } catch (error) {
+        throw fail(safeMessage(error, '搜索联想加载失败'), 502, 'SEARCH_SUGGEST_FAILED');
+      }
+    }
+
+    if (request.method === 'POST' && pathname === '/api/share/link') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      const sid = String(body.seriesId || '').trim();
+      if (!/^\d{6,30}$/.test(sid)) throw fail('剧集编号无效，无法生成分享链接', 400, 'BAD_SERIES_ID');
+      const epIndex = Math.max(0, Math.min(10000, Math.floor(Number(body.epIndex) || 0)));
+      const seriesTitle = typeof body.title === 'string' ? body.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : '';
+      const key = `share-link:${sid}:${epIndex}:${normalizedTitle(seriesTitle)}`;
+      const data = await cached(key, 300000, () => generateShareLink({ seriesId: sid, seriesTitle, vidIndex: epIndex }));
+      if (data?.success === false) throw fail(data.error || '生成分享链接失败', 400, 'SHARE_LINK_FAILED');
+      return sendJson(response, 200, { success: true, url: data.url, text: data.text });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/share/resolve') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      const raw = typeof body.url === 'string' ? body.url : typeof body.text === 'string' ? body.text : '';
+      const input = raw.trim().slice(0, 1000);
+      if (!input) throw fail('请输入或粘贴漫潮短剧分享链接', 400, 'BAD_SHARE_LINK');
+      const data = await resolveShareLink(input);
+      if (!data?.success) throw fail(data?.error || '分享链接解析失败', 400, 'BAD_SHARE_LINK');
+      return sendJson(response, 200, { success: true, seriesId: data.seriesId, vidIndex: data.vidIndex || 0 });
     }
 
     const seriesMatch = /^\/api\/series\/(\d{1,30})$/.exec(pathname);
