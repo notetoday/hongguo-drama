@@ -88,6 +88,25 @@ test('probePlayHost times out slow DNS and honors pre-aborted signals', async ()
   assert.equal(connected, 0);
 });
 
+test('probePlayHost tries every resolved address instead of only the first', async () => {
+  const attempts = [];
+  const lookup = (hostname, options, callback) => {
+    assert.equal(options.all, true);
+    callback(null, [
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      { address: '93.184.216.34', family: 4 },
+    ]);
+  };
+  const connect = options => {
+    attempts.push(options.host);
+    return fakeSocket(options.family === 4 ? 'connect' : 'error');
+  };
+  assert.equal(await probePlayHost('https://qznovelvod.com/video.mp4', {
+    lookup, connect, timeoutMs: 200,
+  }), true);
+  assert.deepEqual(attempts.sort(), ['2606:2800:220:1:248:1893:25c8:1946', '93.184.216.34']);
+});
+
 test('probePlayHost aborts an in-flight connection and destroys the socket', async () => {
   const lookup = (hostname, options, callback) => callback(null, '93.184.216.34', 4);
   const controller = new AbortController();
@@ -267,7 +286,10 @@ test('pickReachable blacklists failed hosts for the TTL and retries after expiry
   calls.length = 0;
   const fourth = await pickReachable(play, { probe: failing, now: () => now });
   assert.equal(fourth, null);
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, [
+    'https://a.example.com/1.mp4',
+    'https://b.example.com/1.mp4',
+  ]);
 
   now += PLAY_HOST_BLACKLIST_TTL_MS + 1;
   calls.length = 0;

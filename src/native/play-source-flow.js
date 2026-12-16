@@ -25,6 +25,20 @@ function settleWithSignal(promise, signal) {
   });
 }
 
+function failureWeight(result) {
+  if (!result || typeof result !== 'object') return 0;
+  const sources = Array.isArray(result.sources) ? result.sources.length : 0;
+  const code = String(result.code || '');
+  return (code === 'SOURCE_UNAVAILABLE' ? 2 : 1) + sources * 2 + (result.error ? 1 : 0);
+}
+
+function keepFailure(current, candidate) {
+  if (!candidate || typeof candidate !== 'object') return current;
+  if (candidate.url) return current;
+  if (!current || typeof current !== 'object') return candidate;
+  return failureWeight(candidate) >= failureWeight(current) ? candidate : current;
+}
+
 async function fetchPlaySourceStaged({
   vid,
   sid,
@@ -68,7 +82,10 @@ async function fetchPlaySourceStaged({
       return null;
     }
     if (signal?.aborted) throw abortError(signal);
-    if (result) lastResult = result;
+    if (result) {
+      if (result.url) lastResult = result;
+      else lastResult = keepFailure(lastResult, result);
+    }
     return result;
   };
 
@@ -131,7 +148,7 @@ async function fetchPlaySourceStaged({
     }
     if (budgetSignal.aborted) return { play: null, lastResult, timedOut: true, extractions };
     if (webResult?.url) return { play: webResult, lastResult: webResult, timedOut: false, extractions };
-    return { play: null, lastResult: webResult || lastResult, timedOut: false, extractions };
+    return { play: null, lastResult: keepFailure(lastResult, webResult), timedOut: false, extractions };
   } finally {
     clearTimeout(budgetTimer);
   }

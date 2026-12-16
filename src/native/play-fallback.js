@@ -79,13 +79,16 @@ function probePlayHost(rawUrl, {
   const resolveTimeout = Math.max(1, Number(dnsTimeoutMs) || DEFAULT_DNS_TIMEOUT_MS);
   return new Promise((resolve) => {
     let settled = false;
-    let socket = null;
+    const sockets = new Set();
     let timer = null;
     const finish = (ok) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      if (socket) { try { socket.destroy(); } catch {} }
+      for (const socket of sockets) {
+        try { socket.destroy(); } catch {}
+      }
+      sockets.clear();
       signal?.removeEventListener('abort', onAbort);
       resolve(ok);
     };
@@ -96,20 +99,46 @@ function probePlayHost(rawUrl, {
     const onResolved = (error, address, family) => {
       if (settled) return;
       if (timer) { clearTimeout(timer); timer = null; }
-      const first = Array.isArray(address) ? address[0] : null;
-      const host = first ? first.address : address;
-      if (error || !host) return finish(false);
-      timer = setTimeout(() => finish(false), connectTimeout);
-      try {
-        socket = open({ host, port: target.port, family: first?.family ?? family });
-        socket.once('connect', () => finish(true));
-        socket.once('error', () => finish(false));
-      } catch {
-        finish(false);
+      if (error) return finish(false);
+      const rawList = Array.isArray(address) ? address : (address ? [{ address, family }] : []);
+      const seen = new Set();
+      const resolved = [];
+      for (const item of rawList) {
+        const host = typeof item === 'string' ? item : item?.address;
+        const itemFamily = typeof item === 'string' ? family : item?.family;
+        if (!host || seen.has(host)) continue;
+        seen.add(host);
+        resolved.push({ host, family: itemFamily });
       }
+      if (!resolved.length) return finish(false);
+      resolved.sort((left, right) => Number(left.family === 4 ? 0 : 1) - Number(right.family === 4 ? 0 : 1));
+      const targets = resolved.slice(0, 8);
+      timer = setTimeout(() => finish(false), connectTimeout);
+      let pending = targets.length;
+      const onAttemptFailure = (socket) => {
+        if (settled) return;
+        sockets.delete(socket);
+        try { socket.destroy(); } catch {}
+        pending -= 1;
+        if (pending === 0) finish(false);
+      };
+      for (const candidate of targets) {
+        if (settled) return;
+        let socket;
+        try {
+          socket = open({ host: candidate.host, port: target.port, family: candidate.family });
+        } catch {
+          pending -= 1;
+          continue;
+        }
+        sockets.add(socket);
+        socket.once('connect', () => finish(true));
+        socket.once('error', () => onAttemptFailure(socket));
+      }
+      if (pending === 0) finish(false);
     };
     try {
-      resolveHost(target.host, {}, onResolved);
+      resolveHost(target.host, { all: true }, onResolved);
     } catch (error) {
       onResolved(error);
     }
@@ -195,10 +224,9 @@ async function pickReachable(play, {
   }
   if (!groups.size) return null;
   const current = now();
-  const targets = [];
-  for (const candidate of groups.values()) {
-    if (!isPlayHostBlacklisted(candidate.url, { now: () => current })) targets.push(candidate);
-  }
+  const allTargets = [...groups.values()];
+  let targets = allTargets.filter(candidate => !isPlayHostBlacklisted(candidate.url, { now: () => current }));
+  if (!targets.length) targets = allTargets;
   if (!targets.length) return null;
   const results = await Promise.all(targets.map(async (candidate) => {
     let reachable = false;

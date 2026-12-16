@@ -28,6 +28,7 @@ const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
+const { isLockedEpisodeFailure, isRetryableSourceFetchFailure } = require('../src/native/source-failure-policy');
 const hongguoAccount = require('./account.cjs');
 const UPSTREAM_VERSION = require('../package.json').version;
 const WEB_VERSION = require('./package.json').version;
@@ -731,15 +732,9 @@ function isCancelled(job) {
   return Boolean(job?.cancelled) || Boolean(job?.controller?.signal?.aborted);
 }
 
-const LOCKED_EPISODE_CODES = new Set([
-  'EMPTY_RESPONSE', 'NO_PLAYABLE_SOURCE', 'PREVIEW_ONLY', 'HTTP_404', 'BUSINESS_REJECTED',
-  'PUBLIC_ACCESS_LIMITED',
-]);
-
 function userErrorMessage(error) {
-  const code = String(error?.code || '');
   const message = safeMessage(error);
-  if (LOCKED_EPISODE_CODES.has(code) || /HTTP 404|兜底接口未返回|空响应/.test(message)) {
+  if (isLockedEpisodeFailure(error) || /HTTP 404|兜底接口未返回/.test(message)) {
     return '该集官方暂未开放，目前仅能播放官方公开的集数';
   }
   return message;
@@ -1385,17 +1380,6 @@ function isRetryablePlaySourceError(error) {
   return ['BAD_SOURCE_RESPONSE', 'EMPTY_SOURCE', 'SOURCE_TOO_LARGE'].includes(String(error?.code || ''));
 }
 
-function isRetryableSourceFetchFailure(failure, timedOut) {
-  const code = String(failure?.code || '');
-  if (code && LOCKED_EPISODE_CODES.has(code)) return false;
-  if (timedOut) return true;
-  if (!code) return true;
-  if (code === 'SOURCE_UNAVAILABLE' && Array.isArray(failure?.sources) && failure.sources.length) {
-    return failure.sources.some(item => isRetryableSourceFetchFailure(item, false));
-  }
-  return !['BAD_KEY', 'PREVIEW_ONLY', 'ERR_CANCELED'].includes(code);
-}
-
 function sourceRetryDelay(round) {
   return Math.min(SOURCE_RETRY_MAX_DELAY_MS, SOURCE_RETRY_DELAY_MS * (2 ** Math.max(0, round - 1)));
 }
@@ -1589,7 +1573,9 @@ async function runJob(job) {
       if (!play?.url) {
         const failure = lastResult || {};
         if (round + 1 < SOURCE_RETRY_ROUNDS && isRetryableSourceFetchFailure(failure, timedOut)) continue;
-        throw fail(failure.error || '未取得可播放片源', 502, failure.code || 'NO_SOURCE');
+        const error = fail(failure.error || '未取得可播放片源', 502, failure.code || 'NO_SOURCE');
+        if (Array.isArray(failure.sources)) error.sources = failure.sources;
+        throw error;
       }
       job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
 
@@ -1715,40 +1701,55 @@ function pump() {
   }
 }
 
-function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', prefetch = false) {
+function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', prefetch = false, refresh = false) {
   const key = `${sid}_${vid}_${mode}`;
   const existing = jobs.get(key);
-  if (existing && existing.remoteUrl && Date.now() - (existing.remoteAt || 0) > 15 * 60 * 1000) jobs.delete(key);
-  else if (existing && existing.status !== 'error' && existing.status !== 'cancelled' && !existing.cancelled) {
-    if (owner) {
-      if (!(existing.clients instanceof Set)) existing.clients = new Set();
-      existing.clients.add(owner);
-    }
-    let reposition = false;
-    if (prefetch !== true && existing.prefetch === true) {
-      existing.prefetch = false;
-      reposition = true;
-    }
-    if (priority && existing.status === 'queued' && !existing.priority) {
-      existing.priority = true;
-      existing.prefetch = false;
-      reposition = true;
-    }
-    if (reposition && existing.status === 'queued') {
+  if (refresh && existing) {
+    if (existing.status === 'queued') {
       const index = queue.indexOf(existing);
       if (index >= 0) queue.splice(index, 1);
-      placeJobInQueue(existing);
+    }
+    if (existing.status === 'processing') {
+      existing.cancelled = true;
+      existing.updatedAt = Date.now();
+      existing.controller?.abort();
+    }
+    jobs.delete(key);
+  }
+  const current = jobs.get(key);
+  if (!refresh && current && current.remoteUrl && Date.now() - (current.remoteAt || 0) > 15 * 60 * 1000) {
+    jobs.delete(key);
+  } else if (current && current.status !== 'error' && current.status !== 'cancelled' && !current.cancelled) {
+    if (owner) {
+      if (!(current.clients instanceof Set)) current.clients = new Set();
+      current.clients.add(owner);
+    }
+    let reposition = false;
+    if (prefetch !== true && current.prefetch === true) {
+      current.prefetch = false;
+      reposition = true;
+    }
+    if (priority && current.status === 'queued' && !current.priority) {
+      current.priority = true;
+      current.prefetch = false;
+      reposition = true;
+    }
+    if (reposition && current.status === 'queued') {
+      const index = queue.indexOf(current);
+      if (index >= 0) queue.splice(index, 1);
+      placeJobInQueue(current);
       pump();
     }
-    return existing;
+    return current;
   }
-  let retrySource = false;
-  if (existing && (existing.status === 'error' || existing.status === 'cancelled' || existing.cancelled)) {
+  let retrySource = refresh;
+  const failedExisting = jobs.get(key);
+  if (failedExisting && (failedExisting.status === 'error' || failedExisting.status === 'cancelled' || failedExisting.cancelled)) {
     jobs.delete(key);
-    retrySource = existing.status === 'error';
+    retrySource = failedExisting.status === 'error';
   }
   const cached = getCachedMeta(sid, vid, mode);
-  if (cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
+  if (!refresh && cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
     const ready = {
       sid,
       vid,
@@ -3533,7 +3534,8 @@ const server = http.createServer(async (request, response) => {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 120);
-      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam, requestClientId(request), prefetchParam);
+      const refreshParam = ['1', 'true'].includes(url.searchParams.get('refresh') || '');
+      const job = ensureJob(playMatch[1], playMatch[2], modeParam, priorityParam, requestClientId(request), prefetchParam, refreshParam);
       if (titleParam) {
         job.title = titleParam;
         if (job.status === 'ready') {

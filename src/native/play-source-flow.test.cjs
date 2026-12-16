@@ -96,6 +96,32 @@ test('staged source flow respects its total budget and fails fast', async () => 
   assert.ok(Date.now() - started < 500);
 });
 
+test('staged source flow keeps the aggregated failure instead of a trailing web-only failure', async () => {
+  const appFailure = {
+    url: null,
+    code: 'SOURCE_UNAVAILABLE',
+    error: 'App 节点失败',
+    sources: [{ source: 'app', code: 'EMPTY_RESPONSE', message: '空响应' }],
+  };
+  const webFailure = {
+    url: null,
+    code: 'PUBLIC_ACCESS_LIMITED',
+    error: '官网公开兜底接口未返回有效片源',
+  };
+  const result = await fetchPlaySourceStaged({
+    vid: '1',
+    sid: '2',
+    signal: new AbortController().signal,
+    fetchPlayUrlSingle: async (vid, sid, options) => {
+      if (options.webOnly) return webFailure;
+      if (options.quality === '720p' && !options.force) return appFailure;
+      return appFailure;
+    },
+  });
+  assert.equal(result.play, null);
+  assert.equal(result.lastResult, appFailure);
+});
+
 test('staged source flow propagates caller cancellation', async () => {
   const controller = new AbortController();
   const pending = fetchPlaySourceStaged({

@@ -113,6 +113,38 @@ for (const oldFirst of [true, false]) {
     });
 }
 
+test('forced refresh bypasses the 30s play response cache and re-reads the source', async () => {
+    const f = controlled();
+    const first = f.native.fetchPlayUrlSingle('11', '1', options()); await turn();
+    f.calls[0].resolve(info('first')); assert.equal((await first).url, info('first').url);
+    const cached = f.native.fetchPlayUrlSingle('11', '1', options()); await turn();
+    assert.equal(f.calls.length, 1);
+    assert.equal((await cached).url, info('first').url);
+    const refreshed = f.native.fetchPlayUrlSingle('11', '1', { ...options(), force: true }); await turn();
+    assert.equal(f.calls.length, 2);
+    f.calls[1].resolve(info('refreshed'));
+    assert.equal((await refreshed).url, info('refreshed').url);
+    assert.equal((await f.native.fetchPlayUrlSingle('11', '1', options())).url, info('refreshed').url);
+});
+
+test('fetchPlayUrlSingle keeps upstream failure codes for retry policy', async () => {
+    const failures = [
+        ['EMPTY_RESPONSE', /空响应/],
+        ['PUBLIC_ACCESS_LIMITED', /公开片源/],
+        ['NO_PLAYABLE_SOURCE', /片源/],
+    ];
+    for (const [code, pattern] of failures) {
+        const native = loadNative({
+            sourceOrder: ['app'],
+            appFetch: () => Promise.reject(Object.assign(new Error(`fixture ${code}`), { code })),
+        });
+        const result = await native.fetchPlayUrlSingle('11', '1', options());
+        assert.equal(result.code, 'SOURCE_UNAVAILABLE');
+        assert.ok(Array.isArray(result.sources));
+        assert.equal(result.sources[0].code, code, pattern.source);
+    }
+});
+
 test('canceling forced request does not abort old consumers or give the old request cache ownership', async () => {
     const f = controlled(), controller = new AbortController();
     const old = f.native.fetchPlayUrlSingle('11', '1', options()); await turn();

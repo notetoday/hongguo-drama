@@ -866,37 +866,58 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
 
 /**
  * 单条视频流的清晰度评分
- * 返回 { defNum, pixels, bitrate }，数值越大越清晰
+ * 返回 { defNum, pixels, bitrate, width, height }，数值越大越清晰
  */
 function streamScore(v) {
   const meta = v.video_meta || {};
-  const defStr = String(meta.definition || '');
+  const defStr = String(meta.definition || v.quality_desc || v.definition || '');
+  const map = { '4k': 2160, '2k': 1440, 'fhd': 1080, 'fullhd': 1080, 'hd': 720, 'sd': 480, 'ld': 360 };
   let defNum = 0;
   const m = defStr.match(/(\d+)\s*p/i);
   if (m) {
     defNum = parseInt(m[1], 10);
   } else {
-    const map = { '4k': 2160, '2k': 1440, 'fhd': 1080, 'fullhd': 1080, 'hd': 720, 'sd': 480, 'ld': 360 };
     defNum = map[defStr.toLowerCase()] || 0;
   }
-  const w = parseInt(meta.vwidth, 10) || 0;
-  const h = parseInt(meta.vheight, 10) || 0;
-  if (w > 0 && h > 0) defNum = Math.min(w, h);
+  const [width, height] = [[meta.vwidth, meta.vheight], [meta.width, meta.height],
+    [v.vwidth, v.vheight], [v.width, v.height]]
+    .map(pair => pair.map(Number)).find(pair => pair.every(value => Number.isFinite(value) && value > 0)) || [0, 0];
+  if (width > 0 && height > 0) defNum = Math.min(width, height);
   const bitrate = parseInt(meta.bitrate || meta.real_bitrate, 10) || 0;
-  return { defNum, pixels: w * h, bitrate };
+  return { defNum, pixels: width * height, bitrate, width, height };
+}
+
+const MODEL_MEDIA_DOMAINS = ['qznovelvod.com', 'fqnovelvod.com', 'douyinvod.com'];
+
+function normalizeModelMediaUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  let candidate;
+  try {
+    candidate = new URL(normalizeVideoUrl(raw));
+  } catch (_) {
+    return null;
+  }
+  if (!['https:', 'http:'].includes(candidate.protocol) || candidate.username || candidate.password
+      || candidate.port) return null;
+  const host = candidate.hostname.toLowerCase();
+  if (!MODEL_MEDIA_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`))) return null;
+  return isPublicMediaUrl(candidate.href) ? candidate.href : null;
 }
 
 /**
  * 解析单个 video_model JSON
  * 选流优先级：默认短边分辨率（无尺寸时用标签） > H.264 兼容性 > 像素 > 码率；preferH264 时先比较 H.264 兼容性
+ * 同一最佳清晰度层保留所有编码/备用 CDN 候选，供可达性探测切换。
  */
 function parseModelVideo(vm, { preferH264 = false } = {}) {
-  if (typeof vm !== 'string') return [null, null, null];
+  const empty = { url: null, spadeA: null, codec: null, quality: '', width: 0, height: 0, variants: [] };
   let vmj;
-  try {
-    vmj = JSON.parse(vm);
-  } catch (e) {
-    return [null, null, null];
+  if (typeof vm === 'string') {
+    try { vmj = JSON.parse(vm); } catch (_) { return empty; }
+  } else if (vm && typeof vm === 'object') {
+    vmj = vm;
+  } else {
+    return empty;
   }
   const vl = vmj.video_list || [];
   const rank = (codec) => {
@@ -912,30 +933,54 @@ function parseModelVideo(vm, { preferH264 = false } = {}) {
     if (a.pixels !== b.pixels) return a.pixels - b.pixels;
     return a.bitrate - b.bitrate;
   };
-  let best = null;
-  let bestScore = null;
+  const rows = [];
   for (const v of Object.values(vl)) {
-    let url;
-    for (const raw of [v.main_url, v.backup_url]) {
-      try {
-        const candidate = new URL(normalizeVideoUrl(raw));
-        if (['https:', 'http:'].includes(candidate.protocol) && !candidate.username && !candidate.password
-            && isPublicMediaUrl(candidate.href)) {
-          url = candidate.href;
-          break;
-        }
-      } catch (_) {}
-    }
-    if (!url) continue;
-    const codec = String(v.video_meta?.codec_type || '').toLowerCase();
+    if (!v || typeof v !== 'object') continue;
+    const codec = String(v.video_meta?.codec_type || v.codec_type || '').toLowerCase();
     const ei = v.encrypt_info || {};
-    const s = { ...streamScore(v), codecRank: rank(codec) };
-    if (!bestScore || cmp(s, bestScore) > 0) {
-      bestScore = s;
-      best = [url, ei.spade_a || null, codec];
+    const spadeA = ei.spade_a || v.spade_a || null;
+    const urls = [];
+    const seen = new Set();
+    for (const raw of [v.main_url, v.backup_url, v.backup_url_1,
+      ...(Array.isArray(v.backup_url_list) ? v.backup_url_list : [])]) {
+      const url = normalizeModelMediaUrl(raw);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      urls.push(url);
+    }
+    if (!urls.length) continue;
+    const score = { ...streamScore(v), codecRank: rank(codec) };
+    const quality = String(v.video_meta?.definition || v.quality_desc || v.definition || '').trim()
+      || (score.defNum ? `${score.defNum}p` : '');
+    rows.push({ v, codec, spadeA, urls, score, quality });
+  }
+  if (!rows.length) return empty;
+  rows.sort((a, b) => -cmp(a.score, b.score));
+  const best = rows[0];
+  const variants = [];
+  const seenVariant = new Set();
+  for (const row of rows) {
+    if (row.score.defNum !== best.score.defNum) continue;
+    for (const url of row.urls) {
+      const identity = `${url}:${row.spadeA || ''}`;
+      if (seenVariant.has(identity)) continue;
+      seenVariant.add(identity);
+      variants.push({
+        url, spadeA: row.spadeA, codec: row.codec, quality: row.quality,
+        width: row.score.width, height: row.score.height,
+      });
     }
   }
-  return best || [null, null, null];
+  if (!variants.length) return empty;
+  return {
+    url: variants[0].url,
+    spadeA: variants[0].spadeA,
+    codec: variants[0].codec,
+    quality: variants[0].quality,
+    width: variants[0].width,
+    height: variants[0].height,
+    variants,
+  };
 }
 
 /**
@@ -959,6 +1004,7 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     const contentType = ['1001', '1004'].includes(String(options.content_type || options.contentType)) ? String(options.content_type || options.contentType) : '1004';
     const sdkBatchVids = Array.isArray(options.sdkBatchVids) ? options.sdkBatchVids : undefined;
     const sdkFresh = options.sdkFresh === true;
+    const fresh = sdkFresh || options.force === true;
     const selectPlay = typeof options.selectPlay === 'function' ? options.selectPlay : null;
     let sourceOrder = options.sourceOrder
       ? (options.strictSourceOrder === true
@@ -970,13 +1016,19 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}${preferH264 ? ':h264' : ''}:order-${sourceOrder.join('-')}`;
     const loadFresh = signal => fetchPlayUrlFresh(
       vid, sid, skipWeb, signal, quality, allowLowerQuality, contentType,
-      options.sdkPriority === true, sdkBatchVids, sdkFresh, sourceOrder, selectPlay, preferH264,
+      options.sdkPriority === true, sdkBatchVids, fresh, sourceOrder, selectPlay, preferH264,
     );
     let fetchedFresh = false;
     let result;
     if (options.bypassCache === true) {
       fetchedFresh = true;
       result = await loadFresh(options.signal);
+      throwIfAborted(options.signal);
+    } else if (fresh) {
+      result = await cachedRequest(cacheKey, 30000, signal => {
+        fetchedFresh = true;
+        return loadFresh(signal);
+      }, { force: true, signal: options.signal });
       throwIfAborted(options.signal);
     } else {
       result = await cachedRequest(cacheKey, 30000, signal => {
@@ -1014,9 +1066,10 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
   } catch (error) {
     if (options.signal?.aborted) error = abortError(options.signal);
     if (error.code === 'ERR_CANCELED') return { url: null, spadeA: null, codec: null, error: '已取消 App 片源请求', code: 'ERR_CANCELED' };
+    const code = String(error?.code || '');
     return { url: null, spadeA: null, codec: null, error: error.message,
-      ...(error.code === 'ETIMEDOUT' ? { code: error.code } : {}),
-      ...(error.code === 'SOURCE_UNAVAILABLE' ? { code: error.code, sources: error.sources } : {}) };
+      ...(code ? { code } : {}),
+      ...(code === 'SOURCE_UNAVAILABLE' && Array.isArray(error.sources) ? { sources: error.sources } : {}) };
   }
 }
 
@@ -1200,8 +1253,14 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       const j = await apiCall('/novel/player/multi_video_model/preload/v1', body, 1, 6000, 0, attemptSignal);
       throwIfAborted(raceSignal);
       const item = j?.data?.[vid] || {};
-      const [url, spadeA, codec] = parseModelVideo(item.video_model, { preferH264 });
-      if (url) return { url, spadeA, codec, source: 'api', vid: String(vid), userAgent: UA };
+      const parsed = parseModelVideo(item.video_model, { preferH264 });
+      if (parsed.url) {
+        return {
+          url: parsed.url, spadeA: parsed.spadeA, codec: parsed.codec,
+          quality: parsed.quality, width: parsed.width, height: parsed.height,
+          variants: parsed.variants, source: 'api', vid: String(vid), userAgent: UA,
+        };
+      }
       record(sourceFailure('api'));
     } catch (e) {
       throwIfAborted(raceSignal);

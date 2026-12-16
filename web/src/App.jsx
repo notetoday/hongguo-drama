@@ -2457,8 +2457,9 @@ export default function App() {
       }
       const priorityQuery = priority && !prefetch ? '&priority=1' : '';
       const prefetchQuery = prefetch ? '&prefetch=1' : '';
+      const refreshQuery = force ? '&refresh=1' : '';
       const titleQuery = `&title=${encodeURIComponent(`${reel.title || '漫潮短剧'} 第${reel.epIndex}集`)}`;
-      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}${prefetchQuery}${titleQuery}`, { method: 'POST' });
+      const data = await api(`/api/play/${reel.sid}/${vid}?mode=${PLAY_MODE}${priorityQuery}${prefetchQuery}${refreshQuery}${titleQuery}`, { method: 'POST' });
       patchReel(key, { play: data.play });
       if (data.play.status !== 'ready' && data.play.status !== 'error') {
         pollPlay(key, reel.sid, vid);
