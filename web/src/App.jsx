@@ -2592,6 +2592,9 @@ export default function App() {
 
   const openBrowse = useCallback((categoryId) => {
     const label = CATEGORIES.find((item) => item.id === categoryId)?.label || '短剧';
+    setHistoryOpen(false);
+    setSearchOpen(false);
+    setSeriesSheet(null);
     setCategory(categoryId);
     setBrowse({ category: categoryId, label, items: [], page: 0, hasMore: true, loading: true, error: '', genres: [], genre: '' });
     fetchBrowsePage(categoryId, 1, '');
