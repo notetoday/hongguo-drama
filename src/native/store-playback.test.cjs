@@ -98,3 +98,86 @@ test('newer playback written by an older version is merged back after re-upgrade
     legacyOnly: { episode: 2, updatedAt: 100 },
   });
 });
+test('flush compacts forgotten and dismissed episode payloads and falls back to compact JSON near maxBytes', t => {
+  const bigEpisodes = Array.from({ length: 12 }, (_, index) => ({
+    vid: `v${index + 1}`,
+    vid_index: index + 1,
+    title: `Episode ${index + 1} ${'x'.repeat(30)}`,
+  }));
+  const f = fixture(t, 'compact-flush', {
+    settings: { root: '/keep' },
+    tasks: [],
+    series: [
+      { series_id: 'active', series_title: 'Active', episodes: [{ vid: 'a1', vid_index: 1 }], dismissed: false, forgotten: false },
+      { series_id: 'old-forgotten', series_title: 'Forgotten', episodes: bigEpisodes, dismissed: true, forgotten: true },
+      { series_id: 'old-dismissed', series_title: 'Dismissed', episodes: bigEpisodes, dismissed: true, forgotten: false },
+    ],
+  });
+  store.init(f.file, { maxBytes: 1200 });
+  store.saveSeries([
+    ...store.getSeries(),
+    { series_id: 'new-series', series_title: 'New', episodes: [{ vid: 'n1', vid_index: 1 }], dismissed: false, forgotten: false },
+  ]);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.equal(saved.series.find(item => item.series_id === 'active').episodes.length, 1);
+  assert.equal(saved.series.find(item => item.series_id === 'new-series').episodes.length, 1);
+  assert.deepEqual(saved.series.find(item => item.series_id === 'old-forgotten').episodes, []);
+  assert.ok(fs.statSync(f.file).size <= 1200);
+});
+
+test('init recovers a slightly oversized pretty-printed store instead of deadlocking writes', t => {
+  const bigEpisodes = Array.from({ length: 12 }, (_, index) => ({
+    vid: `v${index + 1}`,
+    vid_index: index + 1,
+    title: `Episode ${index + 1} ${'y'.repeat(30)}`,
+  }));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-store-oversized-init-'));
+  const file = path.join(directory, 'data.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const oversized = JSON.stringify({
+    settings: { root: '/keep' },
+    tasks: [],
+    series: [
+      { series_id: 'keep', series_title: 'Keep', episodes: [{ vid: 'k1', vid_index: 1 }], dismissed: false, forgotten: false },
+      { series_id: 'forgotten', series_title: 'Forgotten', episodes: bigEpisodes, dismissed: true, forgotten: true },
+    ],
+  }, null, 2);
+  fs.writeFileSync(file, oversized);
+  const initialSize = fs.statSync(file).size;
+  const maxBytes = Math.floor(initialSize * 0.75);
+  assert.ok(initialSize > maxBytes && initialSize <= maxBytes * 2);
+
+  store.init(file, { maxBytes });
+  assert.ok(fs.statSync(file).size <= maxBytes);
+  store.saveSettings({ root: '/recovered' });
+  assert.equal(store.getSettings().root, '/recovered');
+  assert.deepEqual(store.getSeries().find(item => item.series_id === 'forgotten').episodes, []);
+  assert.equal(store.getSeries().find(item => item.series_id === 'keep').episodes.length, 1);
+});
+
+test('flush compacts oldest active series episode caches while preserving total when compact JSON still exceeds maxBytes', t => {
+  const makeEpisodes = (prefix, count) => Array.from({ length: count }, (_, index) => ({
+    vid: `${prefix}-${index + 1}`,
+    vid_index: index + 1,
+    title: `Episode ${index + 1} ${'z'.repeat(28)}`,
+  }));
+  const f = fixture(t, 'compact-active', {
+    settings: { root: '/keep' },
+    tasks: [],
+    series: [
+      { series_id: 'oldest', series_title: 'Oldest', total: 8, updatedAt: 100, episodes: makeEpisodes('o', 8), dismissed: false, forgotten: false },
+      { series_id: 'middle', series_title: 'Middle', total: 8, updatedAt: 200, episodes: makeEpisodes('m', 8), dismissed: false, forgotten: false },
+      { series_id: 'newest', series_title: 'Newest', total: 2, updatedAt: 300, episodes: makeEpisodes('n', 2), dismissed: false, forgotten: false },
+    ],
+  });
+  store.init(f.file, { maxBytes: 1200 });
+  store.saveSeries(store.getSeries());
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const oldest = saved.series.find(item => item.series_id === 'oldest');
+  const newest = saved.series.find(item => item.series_id === 'newest');
+  assert.deepEqual(oldest.episodes, []);
+  assert.equal(oldest.total, 8);
+  assert.equal(newest.episodes.length, 2);
+  assert.ok(fs.statSync(f.file).size <= 1200);
+});
+
