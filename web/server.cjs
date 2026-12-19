@@ -505,15 +505,17 @@ function touchPresence(clientId, accountId) {
 
 function presenceStats() {
   prunePresence();
-  let signedIn = 0;
+  const signedInAccounts = new Set();
+  let guests = 0;
   for (const entry of onlineClients.values()) {
-    if (entry?.accountId) signedIn += 1;
+    if (entry?.accountId) signedInAccounts.add(String(entry.accountId));
+    else guests += 1;
   }
-  const total = onlineClients.size;
+  const signedIn = signedInAccounts.size;
   return {
-    total,
+    total: signedIn + guests,
     signedIn,
-    guests: Math.max(0, total - signedIn),
+    guests,
   };
 }
 
