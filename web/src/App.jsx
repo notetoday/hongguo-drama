@@ -1512,6 +1512,8 @@ export default function App() {
   const endedReels = useRef(new Set());
   const programmaticJumpRef = useRef(0);
   const feedAnimRef = useRef(0);
+  const pendingReelJumpRef = useRef('');
+  const openEpisodeSeqRef = useRef(0);
   const seriesPromises = useRef(new Map());
   const seriesCache = useRef(new Map());
   const seasonsCache = useRef(new Map());
@@ -2681,18 +2683,20 @@ export default function App() {
   const loadFeed = useCallback(async (reset) => {
     setFeedLoading(true);
     setFeedError('');
+    const navSeqAtStart = openEpisodeSeqRef.current;
     try {
       const page = reset ? 1 : feedPage + 1;
       const data = await api(`/api/feed?category=${encodeURIComponent(category)}&page=${page}`);
       const incoming = (data.results || []).map(makeSeedReel);
+      const keepExisting = reset && openEpisodeSeqRef.current !== navSeqAtStart;
       setReels((prev) => {
-        if (reset) return incoming;
+        if (reset && !keepExisting) return incoming;
         const known = new Set(prev.map((reel) => reel.key));
         return [...prev, ...incoming.filter((reel) => !known.has(reel.key))];
       });
       setFeedPage(page);
       setHasMore(data.hasMore === true);
-      if (reset) {
+      if (reset && !keepExisting) {
         setActiveIndex(0);
         requestAnimationFrame(() => {
           containerRef.current?.scrollTo({ top: 0 });
@@ -2949,12 +2953,35 @@ export default function App() {
       cancelAnimationFrame(feedAnimRef.current);
       feedAnimRef.current = 0;
     }
-    containerRef.current?.classList.remove('feed-transitioning');
     let attempts = 0;
+    const finish = (container) => {
+      container.classList.remove('feed-transitioning');
+      programmaticJumpRef.current = performance.now() + 260;
+    };
+    const enforce = (container, remaining) => {
+      const height = container.clientHeight || 1;
+      const target = index * height;
+      container.scrollTop = target;
+      if (remaining <= 0) {
+        finish(container);
+        return;
+      }
+      requestAnimationFrame(() => {
+        const current = containerRef.current;
+        if (!current) return;
+        const currentHeight = current.clientHeight || 1;
+        const currentTarget = index * currentHeight;
+        if (Math.abs(current.scrollTop - currentTarget) <= 2) {
+          finish(current);
+          return;
+        }
+        enforce(current, remaining - 1);
+      });
+    };
     const apply = () => {
       const container = containerRef.current;
       if (!container) {
-        if (attempts < 20) {
+        if (attempts < 30) {
           attempts += 1;
           requestAnimationFrame(apply);
         }
@@ -2962,15 +2989,16 @@ export default function App() {
       }
       const height = container.clientHeight || 1;
       const target = index * height;
-      if (container.scrollHeight < target + height - 2 && attempts < 20) {
+      if (container.scrollHeight < target + height - 2 && attempts < 30) {
         attempts += 1;
         requestAnimationFrame(apply);
         return;
       }
-      programmaticJumpRef.current = performance.now() + 500;
-      container.scrollTop = target;
+      container.classList.add('feed-transitioning');
+      programmaticJumpRef.current = performance.now() + 900;
       activeIndexRef.current = index;
-      setActiveIndex(index);
+      setActiveIndex((prev) => (prev === index ? prev : index));
+      enforce(container, 4);
     };
     apply();
   }, []);
@@ -3028,31 +3056,41 @@ export default function App() {
       if (reel.commentCount != null && current[existingIndex].commentCount !== reel.commentCount) {
         patchReel(reel.key, { commentCount: reel.commentCount });
       }
+      pendingReelJumpRef.current = '';
       jumpToIndex(existingIndex);
       return;
     }
     const insertAt = Math.min(current.length, activeIndexRef.current + 1);
+    pendingReelJumpRef.current = reel.key;
     setReels((prev) => {
       if (prev.some((item) => item.key === reel.key)) return prev;
       const copy = prev.slice();
       copy.splice(insertAt, 0, reel);
       return copy;
     });
-    requestAnimationFrame(() => {
-      setTimeout(() => jumpToIndex(insertAt), 40);
-    });
   }, [jumpToIndex, patchReel]);
 
+  useEffect(() => {
+    const pendingKey = pendingReelJumpRef.current;
+    if (!pendingKey) return;
+    const index = reels.findIndex((item) => item.key === pendingKey);
+    pendingReelJumpRef.current = '';
+    if (index < 0) return;
+    requestAnimationFrame(() => jumpToIndex(index));
+  }, [reels, jumpToIndex]);
+
   const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
+    const seq = ++openEpisodeSeqRef.current;
     closeOverlays();
     let series = seriesCache.current.get(sid);
     if (!series) {
       try {
         series = await loadSeries(sid);
       } catch (error) {
-        showToast(error.message);
+        if (seq === openEpisodeSeqRef.current) showToast(error.message);
         return;
       }
+      if (seq !== openEpisodeSeqRef.current) return;
     }
     const reel = makeSeriesReel(sid, series, epIndex, fallback);
     insertReel(reel);
@@ -3072,6 +3110,7 @@ export default function App() {
   }, [openEpisode]);
 
   const openItemReel = useCallback((item) => {
+    openEpisodeSeqRef.current += 1;
     closeOverlays();
     const reel = makeSeriesReel(item.sid, null, 1, {
       title: item.title,
