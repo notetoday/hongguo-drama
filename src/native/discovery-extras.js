@@ -173,42 +173,6 @@ async function fetchSearchSuggest(keyword, {
   return { success: true, items: parseSearchSuggestions(payload) };
 }
 
-async function generateShareLink({ seriesId, seriesTitle = '', vidIndex = 0 } = {}, {
-  identityRequest = getPlaybackDevice,
-  accountRequest = requestJson,
-} = {}) {
-  const sid = String(seriesId || '').trim();
-  if (!/^\d{6,30}$/.test(sid)) return { success: false, error: '剧集编号无效，无法生成分享链接' };
-  const ep = Number(vidIndex) > 0 ? Math.floor(Number(vidIndex)) : 0;
-  const fallbackUrl = `https://hongguoduanju.com/video/${sid}`;
-  const longUrl = `https://novelquickapp.com/hongguo/ug/pages/short-play?series_id=${sid}${ep > 0 ? `&vid_index=${ep}` : ''}`;
-  let shortUrl = fallbackUrl;
-  try {
-    const identity = await identityRequest(accountRequest);
-    const signed = signedAccountRequest('/reading/user/share/short_url/', {
-      url: longUrl,
-      series_id: sid,
-    }, identity, { host: 'api5-normal-lq.fqnovel.com' });
-    const payload = await accountRequest(signed.url, {
-      method: 'GET',
-      headers: signed.headers,
-    }, Date.now() + 8000);
-    const candidate = typeof payload?.data === 'string'
-      ? payload.data.trim()
-      : String(payload?.data?.short_url || payload?.data?.url || '').trim();
-    if (candidate.length <= 512 && !/[\x00-\x1f\x7f\s]/.test(candidate)
-        && /^https:\/\/(?:[a-z0-9-]+\.)?(?:novelquickapp\.com|hongguoduanju\.com)\/\S+$/i.test(candidate)) {
-      shortUrl = candidate;
-    }
-  } catch {
-    // 短链服务不可用时回退官方网页直达链接，保证复制分享始终可用。
-  }
-  const titlePart = cleanText(seriesTitle, 80);
-  const label = [titlePart ? `《${titlePart}》` : '', ep > 0 ? `第${ep}集` : ''].filter(Boolean).join('');
-  const shareText = `${label ? `${label} - ` : ''}免费好剧，尽在漫潮短剧 ${shortUrl} 复制后打开「漫潮短剧」即可观看`;
-  return { success: true, url: shortUrl, text: shareText };
-}
-
 function normalizeTagList(list) {
   const arr = Array.isArray(list)
     ? list
@@ -258,7 +222,6 @@ module.exports = {
   resolveShareLink,
   parseSearchSuggestions,
   fetchSearchSuggest,
-  generateShareLink,
   normalizeTagList,
   filterByTaste,
 };

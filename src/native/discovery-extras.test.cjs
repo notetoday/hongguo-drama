@@ -4,7 +4,6 @@ const {
   parseShareSeriesFromUrl,
   resolveShareLink,
   parseSearchSuggestions,
-  generateShareLink,
   normalizeTagList,
   filterByTaste,
 } = require('./discovery-extras');
@@ -86,33 +85,6 @@ test('parseSearchSuggestions extracts drama and keyword suggestions cleanly', ()
   assert.equal(v2[1].kind, 'keyword');
   assert.equal(v2[1].text, '贴地武夫');
   assert.equal(v2[2].text, '贴地武夫第二季');
-});
-
-test('generateShareLink returns official short URL when available and falls back safely', async () => {
-  const shortRes = await generateShareLink(
-    { seriesId: '7412345678901234567', seriesTitle: '好剧测试', vidIndex: 2 },
-    {
-      identityRequest: async () => ({
-        device_id: '7412345678901234567',
-        iid: '7412345678901234568',
-        cdid: '11111111-2222-3333-4444-555555555555',
-      }),
-      accountRequest: async () => ({ data: { short_url: 'https://novelquickapp.com/s/xyz999/' } }),
-    },
-  );
-  assert.equal(shortRes.success, true);
-  assert.equal(shortRes.url, 'https://novelquickapp.com/s/xyz999/');
-  assert.match(shortRes.text, /好剧测试/);
-
-  const fallbackRes = await generateShareLink(
-    { seriesId: '7412345678901234567', seriesTitle: '回退剧' },
-    {
-      identityRequest: async () => { throw new Error('network down'); },
-      accountRequest: async () => { throw new Error('network down'); },
-    },
-  );
-  assert.equal(fallbackRes.success, true);
-  assert.equal(fallbackRes.url, 'https://hongguoduanju.com/video/7412345678901234567');
 });
 
 test('normalizeTagList and filterByTaste prioritize preferred tags and drop blocked/disliked dramas', () => {

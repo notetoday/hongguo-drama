@@ -3279,22 +3279,6 @@ export default function App() {
       if (desc) params.set('desc', desc);
       params.set('share', '1');
       url = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
-      if (/^\d{6,30}$/.test(String(reel.sid))) {
-        try {
-          const data = await api('/api/share/link', {
-            method: 'POST',
-            body: JSON.stringify({
-              seriesId: reel.sid,
-              title: reel.title || '',
-              epIndex: reel.epIndex || 0,
-            }),
-          });
-          if (typeof data?.url === 'string' && /^https?:\/\//i.test(data.url)) url = data.url;
-          if (typeof data?.text === 'string' && data.text.trim()) text = data.text.trim();
-        } catch {
-          // 官方短链服务不可用时继续使用本地分享地址
-        }
-      }
     }
     try {
       if (navigator.share) {

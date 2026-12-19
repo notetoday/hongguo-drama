@@ -15,7 +15,7 @@ const { searchHongguo } = require('../src/native/hongguo-search');
 const { rankSearchResults } = require('../src/native/search-relevance');
 const { fetchEpisodeComments } = require('../src/native/episode-comments');
 const { fetchPublicDetails } = require('../src/native/public-details');
-const { fetchSearchSuggest, generateShareLink, resolveShareLink } = require('../src/native/discovery-extras');
+const { fetchSearchSuggest, resolveShareLink } = require('../src/native/discovery-extras');
 const { seasonTitle } = require('../src/native/watch-history');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('../src/native/web-media-guard');
 const { SESSION_COOKIE, SESSION_TTL_MS, createLocalAccountStore } = require('../src/native/local-account');
@@ -3550,19 +3550,6 @@ const server = http.createServer(async (request, response) => {
       } catch (error) {
         throw fail(safeMessage(error, '搜索联想加载失败'), 502, 'SEARCH_SUGGEST_FAILED');
       }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/share/link') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      const sid = String(body.seriesId || '').trim();
-      if (!/^\d{6,30}$/.test(sid)) throw fail('剧集编号无效，无法生成分享链接', 400, 'BAD_SERIES_ID');
-      const epIndex = Math.max(0, Math.min(10000, Math.floor(Number(body.epIndex) || 0)));
-      const seriesTitle = typeof body.title === 'string' ? body.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : '';
-      const key = `share-link:${sid}:${epIndex}:${normalizedTitle(seriesTitle)}`;
-      const data = await cached(key, 300000, () => generateShareLink({ seriesId: sid, seriesTitle, vidIndex: epIndex }));
-      if (data?.success === false) throw fail(data.error || '生成分享链接失败', 400, 'SHARE_LINK_FAILED');
-      return sendJson(response, 200, { success: true, url: data.url, text: data.text });
     }
 
     if (request.method === 'POST' && pathname === '/api/share/resolve') {
