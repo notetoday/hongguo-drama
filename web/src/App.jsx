@@ -967,15 +967,35 @@ const Reel = memo(function Reel({
     const video = videoRef.current;
     if (!video || !src || video.paused) return;
     clearPressTimer();
+    if (pressCleanupRef.current) {
+      pressCleanupRef.current();
+      pressCleanupRef.current = null;
+    }
     pressActiveRef.current = false;
     suppressTapRef.current = false;
     baseRateRef.current = video.playbackRate || 1;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
     const end = () => stopPress();
+    const move = (moveEvent) => {
+      if (pressActiveRef.current) return;
+      if (pointerId != null && moveEvent.pointerId != null && moveEvent.pointerId !== pointerId) return;
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) > 12) stopPress();
+    };
+    const blockScroll = (touchEvent) => {
+      if (!pressActiveRef.current) return;
+      if (touchEvent.cancelable) touchEvent.preventDefault();
+    };
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('touchmove', blockScroll, { passive: false });
     pressCleanupRef.current = () => {
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('touchmove', blockScroll);
     };
     pressTimerRef.current = window.setTimeout(() => {
       pressTimerRef.current = null;
