@@ -3219,12 +3219,7 @@ export default function App() {
       if (nextSeason) {
         openEpisode(String(nextSeason.sid), 1, reel);
       } else {
-        const current = reelsRef.current;
-        const familySids = new Set(ordered.map((season) => String(season.sid)));
-        const index = current.findIndex((item) => item.key === reel.key);
-        let next = index + 1;
-        while (next < current.length && familySids.has(String(current[next].sid))) next += 1;
-        if (index >= 0 && next < current.length) scrollToIndex(next);
+        showToast('本剧已播放完毕');
       }
     }
     setTimeout(() => { releaseEndedCaches(); }, 1500);
