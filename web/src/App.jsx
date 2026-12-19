@@ -326,25 +326,6 @@ function formatRate(rate) {
   return `${Number.isInteger(value) ? value.toFixed(1) : String(value)}x`;
 }
 
-const PURE_WATCH_MODE_STORAGE_KEY = 'hongguo:pure-watch-mode:v1';
-
-function readPureWatchMode() {
-  try {
-    return window.localStorage.getItem(PURE_WATCH_MODE_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writePureWatchMode(enabled) {
-  try {
-    if (enabled) window.localStorage.setItem(PURE_WATCH_MODE_STORAGE_KEY, '1');
-    else window.localStorage.removeItem(PURE_WATCH_MODE_STORAGE_KEY);
-  } catch {
-    // 隐私模式下忽略本地存储失败
-  }
-}
-
 function normalizeMetricText(value) {
   return String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}_]+/gu, '');
 }
@@ -519,7 +500,6 @@ const Reel = memo(function Reel({
   onPrefetch,
   playRate,
   onPlayRateChange,
-  pureWatch,
   seasons,
   onSelectSeason,
 }) {
@@ -1263,36 +1243,32 @@ const Reel = memo(function Reel({
           <span className="avatar-plus">+</span>
         </button>
 
-        {!pureWatch && (
-          <button
-            type="button"
-            className={`rail-btn ${liked ? 'liked' : ''}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleLike(reel);
-            }}
-            aria-pressed={liked}
-            aria-label="喜欢"
-          >
-            <HeartIcon filled={liked} />
-            <span>{reel.likeCount != null ? formatNumber(reel.likeCount + (liked ? 1 : 0)) : (liked ? '已喜欢' : '喜欢')}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          className={`rail-btn ${liked ? 'liked' : ''}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleLike(reel);
+          }}
+          aria-pressed={liked}
+          aria-label="喜欢"
+        >
+          <HeartIcon filled={liked} />
+          <span>{reel.likeCount != null ? formatNumber(reel.likeCount + (liked ? 1 : 0)) : (liked ? '已喜欢' : '喜欢')}</span>
+        </button>
 
-        {!pureWatch && (
-          <button
-            type="button"
-            className="rail-btn"
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenComments(reel);
-            }}
-            aria-label={reel.commentCount != null ? `评论 ${reel.commentCount}` : '评论'}
-          >
-            <CommentIcon />
-            <span>{reel.commentCount != null ? formatNumber(reel.commentCount) : '评论'}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenComments(reel);
+          }}
+          aria-label={reel.commentCount != null ? `评论 ${reel.commentCount}` : '评论'}
+        >
+          <CommentIcon />
+          <span>{reel.commentCount != null ? formatNumber(reel.commentCount) : '评论'}</span>
+        </button>
 
         <button
           type="button"
@@ -1357,20 +1333,18 @@ const Reel = memo(function Reel({
           <span>{fullscreen ? '退出' : '全屏'}</span>
         </button>
 
-        {!pureWatch && (
-          <button
-            type="button"
-            className="rail-btn"
-            onClick={(event) => {
-              event.stopPropagation();
-              onShare(reel);
-            }}
-            aria-label="分享"
-          >
-            <ShareIcon />
-            <span>分享</span>
-          </button>
-        )}
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onShare(reel);
+          }}
+          aria-label="分享"
+        >
+          <ShareIcon />
+          <span>分享</span>
+        </button>
 
         <div className="music-disc" aria-hidden="true">
           <img src={coverUrl(reel.cover)} alt="" />
@@ -1472,7 +1446,6 @@ export default function App() {
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState(() => readStore('hg-history', []));
-  const [pureWatchMode, setPureWatchMode] = useState(readPureWatchMode);
   const [activeSeasons, setActiveSeasons] = useState([]);
   const [account, setAccount] = useState(null);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -1739,7 +1712,7 @@ export default function App() {
     if (historyOpenRef.current) setHistory(trimmed);
 
     const hongguo = hongguoAccountRef.current;
-    if (!pureWatchMode && hongguo?.signedIn && hongguo.progress?.syncId && reel.vid
+    if (hongguo?.signedIn && hongguo.progress?.syncId && reel.vid
         && safeDuration > 0 && time <= safeDuration + 1
         && /^\d{6,30}$/.test(String(reel.sid)) && /^\d{1,30}$/.test(String(reel.vid))
         && Number.isInteger(Number(reel.epIndex)) && Number(reel.epIndex) >= 1) {
@@ -1764,7 +1737,7 @@ export default function App() {
       }
     }
 
-    if (!pureWatchMode && accountRef.current) {
+    if (accountRef.current) {
       api('/api/account/history/progress', {
         method: 'POST',
         keepalive: true,
@@ -1780,10 +1753,10 @@ export default function App() {
     }
     writeStore('hg-progress', progress);
     writeStore('hg-history', trimmed);
-  }, [pureWatchMode, showToast]);
+  }, [showToast]);
 
   const clearHistory = useCallback(async () => {
-    if (!pureWatchMode && accountRef.current) {
+    if (accountRef.current) {
       try {
         const data = await api('/api/account/history', { method: 'DELETE' });
         applyAccountData(data);
@@ -1802,7 +1775,7 @@ export default function App() {
     historyRef.current = [];
     progressRef.current = {};
     setHistory([]);
-  }, [applyAccountData, pureWatchMode, showToast]);
+  }, [applyAccountData, showToast]);
 
   const submitAccount = useCallback(async (event) => {
     event.preventDefault();
@@ -2387,7 +2360,7 @@ export default function App() {
   }, [showToast]);
 
   useEffect(() => {
-    if (pureWatchMode || !hongguoAccount.signedIn) return;
+    if (!hongguoAccount.signedIn) return;
     const accountId = String(hongguoAccount.account?.id || '');
     if (!accountId) return;
     const local = historyRef.current || [];
@@ -2396,7 +2369,7 @@ export default function App() {
     if (hongguoAutoUploadRef.current === signature) return;
     hongguoAutoUploadRef.current = signature;
     uploadLocalHistoryToHongguo(accountId);
-  }, [hongguoAccount.signedIn, hongguoAccount.account?.id, history, pureWatchMode, uploadLocalHistoryToHongguo]);
+  }, [hongguoAccount.signedIn, hongguoAccount.account?.id, history, uploadLocalHistoryToHongguo]);
 
   const toggleHongguoProgressSync = useCallback(async (enabled) => {
     if (hongguoBusy || !hongguoAccount.account?.id) return;
@@ -2418,7 +2391,6 @@ export default function App() {
   }, [hongguoAccount.account, hongguoBusy, showToast]);
 
   useEffect(() => {
-    if (pureWatchMode) return undefined;
     let cancelled = false;
     api('/api/account/me').then(async (data) => {
       if (cancelled || !data?.signedIn || !data.account) return;
@@ -2434,16 +2406,15 @@ export default function App() {
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [applyAccountData, pureWatchMode, syncGuestHistory]);
+  }, [applyAccountData, syncGuestHistory]);
 
   useEffect(() => {
-    if (pureWatchMode) return undefined;
     refreshHongguoStatus();
     return () => {
       hongguoLoginGenRef.current += 1;
       stopHongguoPoll();
     };
-  }, [pureWatchMode, refreshHongguoStatus, stopHongguoPoll]);
+  }, [refreshHongguoStatus, stopHongguoPoll]);
 
   useEffect(() => {
     const save = () => {
@@ -3341,7 +3312,6 @@ export default function App() {
   }, [showToast]);
 
   const openComments = useCallback((reel) => {
-    if (pureWatchMode) return;
     const stored = readStore(`hg-comments:${reel.key}`, []);
     setCommentsSheet({
       reel, comments: stored, draft: '', loading: true, loadingMore: false,
@@ -3374,7 +3344,7 @@ export default function App() {
       .catch(() => {
         setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false, loadingMore: false } : sheet));
       });
-  }, [patchReel, pureWatchMode]);
+  }, [patchReel]);
 
   const loadMoreComments = useCallback(() => {
     const sheet = commentsSheet;
@@ -3524,29 +3494,6 @@ export default function App() {
     }, 250);
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, searchKeyword]);
-
-  const togglePureWatchMode = useCallback(() => {
-    const next = !pureWatchMode;
-    writePureWatchMode(next);
-    setPureWatchMode(next);
-    if (next) {
-      writeStore('hg-history', historyRef.current || []);
-      writeStore('hg-progress', progressRef.current || {});
-      setCommentsSheet(null);
-      setAccountOpen(false);
-      setBrowse(null);
-      setSearchOpen(false);
-      showToast('已开启纯刷剧模式，仅保存本机观看记录');
-      return;
-    }
-    showToast('已退出纯刷剧模式');
-    if (accountRef.current) {
-      api('/api/account/history/sync', {
-        method: 'POST',
-        body: JSON.stringify({ history: historyRef.current || [], progress: progressRef.current || {} }),
-      }).then((data) => applyAccountData(data)).catch(() => {});
-    }
-  }, [applyAccountData, pureWatchMode, showToast]);
 
   const switchPlayerSeason = useCallback((season) => {
     const targetSid = String(season?.sid || '');
@@ -3941,7 +3888,7 @@ export default function App() {
           漫潮<span>短剧</span>
         </div>
         <nav className="desktop-nav">
-          {!pureWatchMode && CATEGORIES.map((item) => (
+          {CATEGORIES.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -3958,21 +3905,12 @@ export default function App() {
           >
             观看记录
           </button>
-          {!pureWatchMode && (
-            <button
-              type="button"
-              className={accountOpen ? 'active' : ''}
-              onClick={() => { setAccountError(''); setAccountOpen(true); }}
-            >
-              {account ? (account.nickname || account.username) : '登录账号'}
-            </button>
-          )}
           <button
             type="button"
-            className={pureWatchMode ? 'active' : ''}
-            onClick={togglePureWatchMode}
+            className={accountOpen ? 'active' : ''}
+            onClick={() => { setAccountError(''); setAccountOpen(true); }}
           >
-            {pureWatchMode ? '退出纯刷剧' : '纯刷剧模式'}
+            {account ? (account.nickname || account.username) : '登录账号'}
           </button>
         </nav>
         <p className="desktop-side-tip">漫潮短剧 · 网页版</p>
@@ -3983,48 +3921,34 @@ export default function App() {
           <SearchIcon size={18} />
           <span>搜索你感兴趣的短剧</span>
         </button>
-        {!pureWatchMode && (
-          <nav className="category-tabs" aria-label="内容分类">
-            {CATEGORIES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={item.id === (browse?.category || category) ? 'active' : ''}
-                onClick={() => openBrowse(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-        )}
+        <nav className="category-tabs" aria-label="内容分类">
+          {CATEGORIES.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={item.id === (browse?.category || category) ? 'active' : ''}
+              onClick={() => openBrowse(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
         <div className="topbar-actions">
           <button type="button" className="search-entry" aria-label="搜索" onClick={openSearch}>
             <SearchIcon />
           </button>
-          <button
-            type="button"
-            className={`search-entry pure-watch-toggle${pureWatchMode ? ' active' : ''}`}
-            aria-pressed={pureWatchMode}
-            aria-label={pureWatchMode ? '退出纯刷剧模式' : '开启纯刷剧模式'}
-            title={pureWatchMode ? '退出纯刷剧模式' : '开启纯刷剧模式'}
-            onClick={togglePureWatchMode}
-          >
-            <span className="pure-watch-label">纯刷剧</span>
-          </button>
           <button type="button" className="search-entry" aria-label="观看记录" onClick={() => { setBrowse(null); setHistoryOpen(true); }}>
             <HistoryIcon />
           </button>
-          {!pureWatchMode && (
-            <button
-              type="button"
-              className={`search-entry account-entry${account ? ' signed-in' : ''}`}
-              aria-label={account ? `账号 ${account.nickname || account.username}` : '登录账号'}
-              onClick={() => { setAccountError(''); setAccountOpen(true); }}
-            >
-              <UserIcon />
-              {account && <span className="account-dot" aria-hidden="true" />}
-            </button>
-          )}
+          <button
+            type="button"
+            className={`search-entry account-entry${account ? ' signed-in' : ''}`}
+            aria-label={account ? `账号 ${account.nickname || account.username}` : '登录账号'}
+            onClick={() => { setAccountError(''); setAccountOpen(true); }}
+          >
+            <UserIcon />
+            {account && <span className="account-dot" aria-hidden="true" />}
+          </button>
         </div>
       </header>
 
@@ -4082,7 +4006,6 @@ export default function App() {
             onPrefetch={prefetchNextEpisode}
             playRate={playRate}
             onPlayRateChange={changePlayRate}
-            pureWatch={pureWatchMode}
             seasons={index === activeIndex ? activeSeasons : undefined}
             onSelectSeason={switchPlayerSeason}
           />
@@ -4189,9 +4112,7 @@ export default function App() {
           </header>
           <div className="browse-scroll">
             <div className="history-account-bar">
-              {pureWatchMode ? (
-                <span>纯刷剧模式已开启：观看记录仅保存在本机，不会同步到账号或红果</span>
-              ) : account ? (
+              {account ? (
                 <>
                   <span>已登录 {account.nickname || account.username}，观看记录已同步到账号</span>
                   <button type="button" onClick={() => { setAccountError(''); setAccountOpen(true); }}>账号设置</button>
@@ -4394,7 +4315,6 @@ export default function App() {
                   <p className="account-tip">注册用户名仅支持英文、数字或下划线，登录后可在账号内设置中文昵称和头像；观看记录会保存到服务器并跨设备同步。</p>
                 </>
               )}
-              {!pureWatchMode && (
               <div className="hongguo-section">
                 <div className="hongguo-head">
                   <div>
@@ -4588,7 +4508,6 @@ export default function App() {
                   </div>
                 )}
               </div>
-              )}
             </div>
           </div>
         </div>
