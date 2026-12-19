@@ -2718,8 +2718,3 @@ img {
   background: var(--accent);
 }
 
-.hongguo-upload-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}

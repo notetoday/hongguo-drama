@@ -1537,6 +1537,7 @@ export default function App() {
   const hongguoPollRef = useRef(null);
   const hongguoLoginGenRef = useRef(0);
   const hongguoSyncRef = useRef(new Map());
+  const hongguoAutoUploadRef = useRef('');
 
   useEffect(() => {
     reelsRef.current = reels;
@@ -2332,41 +2333,48 @@ export default function App() {
     }
   }, [applyAccountData, hongguoBusy, showToast]);
 
-  const uploadLocalHistoryToHongguo = useCallback(async () => {
-    if (hongguoBusy || !hongguoAccount.account?.id) return;
+  const uploadLocalHistoryToHongguo = useCallback(async (accountId) => {
+    const id = String(accountId || '');
+    if (!id) return;
     setHongguoBusy(true);
-    setHongguoStatus('');
     try {
       const data = await api('/api/hongguo-account/upload-history', {
         method: 'POST',
         body: JSON.stringify({
-          accountId: hongguoAccount.account.id,
+          accountId: id,
           history: historyRef.current || [],
         }),
       });
       if (data?.progress) setHongguoAccount((prev) => ({ ...prev, progress: data.progress }));
-      if (!data?.total) {
-        const text = '本机暂无可上传到红果账号的红果剧集观看记录。';
-        setHongguoStatus(text);
-        showToast(text);
-        return;
-      }
+      if (!data?.total) return;
       const parts = [];
       if (data.uploaded > 0) parts.push(`已上传 ${data.uploaded} 部`);
       if (data.skipped > 0) parts.push(`跳过 ${data.skipped} 部云端已是最新`);
       if (data.failed > 0) parts.push(`${data.failed} 部上传失败`);
       if (data.unverified > 0) parts.push(`${data.unverified} 部云端校验未通过`);
-      const text = `本机观看记录同步完成：${parts.join('，') || '无需要更新的记录'}。`;
+      const text = `本机观看记录已自动同步到红果账号：${parts.join('，') || '无需要更新的记录'}。`;
       setHongguoStatus(text);
       showToast(text);
     } catch (error) {
-      const message = error.message || '上传本机观看记录失败，请重试';
+      const message = error.message || '自动上传本机观看记录失败，请重试';
       setHongguoStatus(message);
       showToast(message);
     } finally {
       setHongguoBusy(false);
     }
-  }, [hongguoAccount.account, hongguoBusy, showToast]);
+  }, [showToast]);
+
+  useEffect(() => {
+    if (pureWatchMode || !hongguoAccount.signedIn) return;
+    const accountId = String(hongguoAccount.account?.id || '');
+    if (!accountId) return;
+    const local = historyRef.current || [];
+    if (!local.length) return;
+    const signature = `${accountId}:${local.map((item) => `${item.sid}:${item.epIndex}:${item.updatedAt}`).join('|')}`;
+    if (hongguoAutoUploadRef.current === signature) return;
+    hongguoAutoUploadRef.current = signature;
+    uploadLocalHistoryToHongguo(accountId);
+  }, [hongguoAccount.signedIn, hongguoAccount.account?.id, history, pureWatchMode, uploadLocalHistoryToHongguo]);
 
   const toggleHongguoProgressSync = useCallback(async (enabled) => {
     if (hongguoBusy || !hongguoAccount.account?.id) return;
@@ -4497,7 +4505,7 @@ export default function App() {
                     </label>
                     <p className="hongguo-status">
                       {!hongguoAccount.progress?.syncId
-                        ? '开启后自动同步新播放的红果在线剧集；旧记录可点下方「上传本机记录」手动同步。'
+                        ? '开启后自动同步新播放的红果在线剧集；本机已有记录会在登录后自动上传。'
                         : hongguoAccount.progress.uploading
                           ? '正在上传观看进度…'
                           : hongguoAccount.progress.pending
@@ -4506,14 +4514,9 @@ export default function App() {
                               ? `最近上报成功：《${hongguoAccount.progress.lastUpload.title}》第${hongguoAccount.progress.lastUpload.index}集`
                               : '已开启，在线播放时每 4 秒及暂停时上报。'}
                     </p>
-                    <div className="hongguo-upload-actions">
-                      <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={uploadLocalHistoryToHongguo}>
-                        {hongguoBusy ? '正在处理…' : '上传本机记录'}
-                      </button>
-                      <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={importHongguoHistory}>
-                        {hongguoBusy ? '正在处理…' : '导入红果观看记录'}
-                      </button>
-                    </div>
+                    <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={importHongguoHistory}>
+                      {hongguoBusy ? '正在处理…' : '导入红果观看记录'}
+                    </button>
                   </div>
                 )}
                 {hongguoQr && (
