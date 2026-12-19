@@ -2064,6 +2064,10 @@ async function searchOnce(keyword, page) {
       description: item.description || '',
       tags: item.tags || [],
       title: item.series_title || '',
+      rating: item.rating,
+      heat: item.heat,
+      like_count: item.like_count,
+      favorite_count: item.favorite_count,
     });
   }
   const ordered = appList.length ? appList : webList;
@@ -2078,6 +2082,10 @@ async function searchOnce(keyword, page) {
     for (const tag of [...(item.tags || []), ...(extra.tags || [])]) {
       if (tag && !tags.includes(tag)) tags.push(tag);
     }
+    const rating = item.rating ?? extra.rating;
+    const heat = item.heat || extra.heat || '';
+    const likeCount = item.like_count ?? extra.like_count;
+    const favoriteCount = item.favorite_count ?? extra.favorite_count;
     results.push({
       sid,
       title: item.series_title || extra.title || '未命名短剧',
@@ -2085,6 +2093,10 @@ async function searchOnce(keyword, page) {
       description: extra.description || item.description || '',
       tags,
       episodes: Number(item.episode_count) || 0,
+      ...(rating != null ? { rating } : {}),
+      ...(heat ? { heat } : {}),
+      ...(likeCount != null ? { like_count: likeCount } : {}),
+      ...(favoriteCount != null ? { favorite_count: favoriteCount } : {}),
     });
   }
   const ranked = rankSearchResults(results, keyword).map(withSeason);
@@ -2163,6 +2175,63 @@ async function getSeasons(sid) {
   }
   const seasons = [...collected.values()].sort((left, right) => left.season - right.season);
   return { base: parsed.base, seasons };
+}
+
+function normalizeLocalHistoryForUpload(history) {
+  const deduped = new Map();
+  for (const raw of Array.isArray(history) ? history.slice(0, 200) : []) {
+    const sid = String(raw?.sid ?? raw?.series_id ?? '');
+    if (!/^\d{6,30}$/.test(sid)) continue;
+    const epIndex = Number(raw?.epIndex ?? raw?.vid_index);
+    const time = Number(raw?.time ?? raw?.currentTime);
+    const duration = Number(raw?.duration);
+    const updatedAt = Number(raw?.updatedAt);
+    if (!Number.isInteger(epIndex) || epIndex < 1 || !Number.isFinite(time) || time < 0 || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
+    const previous = deduped.get(sid);
+    if (previous && previous.updatedAt >= updatedAt) continue;
+    const vid = String(raw?.vid || '');
+    deduped.set(sid, {
+      sid,
+      epIndex,
+      time,
+      duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+      updatedAt,
+      title: typeof raw?.title === 'string' ? raw.title.trim().slice(0, 120) : '',
+      vid: /^\d{1,30}$/.test(vid) ? vid : '',
+      total: Number(raw?.total) || 0,
+    });
+  }
+  return [...deduped.values()].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, 50);
+}
+
+async function buildHongguoUploadItems(entries) {
+  const items = [];
+  for (const entry of entries) {
+    let series = null;
+    let vid = entry.vid;
+    if (!vid) {
+      try {
+        series = await cached(`series:${entry.sid}`, 600000, () => getSeries(entry.sid));
+      } catch {
+        continue;
+      }
+      const episode = (series?.episodes || []).find((item) => Number(item.index) === entry.epIndex)
+        || series?.episodes?.[entry.epIndex - 1];
+      vid = String(episode?.vid || '');
+    }
+    if (!/^\d{1,30}$/.test(vid)) continue;
+    items.push({
+      series_id: entry.sid,
+      series_title: entry.title || series?.title || `剧集 ${entry.sid}`,
+      item_id: vid,
+      vid_index: entry.epIndex,
+      currentTime: entry.time,
+      duration: entry.duration,
+      total: Math.max(entry.total, Number(series?.total) || 0, entry.epIndex),
+      updatedAt: entry.updatedAt,
+    });
+  }
+  return items;
 }
 
 const MIME = {
@@ -3362,6 +3431,22 @@ const server = http.createServer(async (request, response) => {
       }
     }
 
+    if (request.method === 'POST' && pathname === '/api/hongguo-account/upload-history') {
+      requireJson(request);
+      const body = await readJsonBody(request);
+      const accountId = String(body.accountId || '').trim();
+      if (!accountId) throw fail('请重新确认红果账号', 400, 'HONGGUO_ACCOUNT_REQUIRED');
+      const entries = normalizeLocalHistoryForUpload(body.history);
+      const items = await buildHongguoUploadItems(entries);
+      try {
+        const data = await hongguoAccount.uploadLocalHistory(accountId, items);
+        if (data?.success === false) throw new Error(data.error || '上传本机观看记录失败');
+        return sendJson(response, 200, { success: true, ...data });
+      } catch (error) {
+        throw fail(safeMessage(error, '上传本机观看记录失败'), 502, 'HONGGUO_UPLOAD_FAILED');
+      }
+    }
+
     if (request.method === 'POST' && pathname === '/api/hongguo-account/progress/sync') {
       requireJson(request);
       const body = await readJsonBody(request);
@@ -3497,6 +3582,26 @@ const server = http.createServer(async (request, response) => {
       const sid = numeric(seriesMatch[1]);
       const data = await cached(`series:${sid}`, 600000, () => getSeries(sid));
       return sendJson(response, 200, { success: true, series: data });
+    }
+
+    const detailsMatch = /^\/api\/details\/(\d{1,30})$/.exec(pathname);
+    if (request.method === 'GET' && detailsMatch) {
+      const sid = numeric(detailsMatch[1]);
+      const data = await cached(`details:${sid}`, 600000, async () => {
+        const details = await fetchPublicDetails(sid, '', { reviewsLimit: 1 });
+        if (!details?.success) throw fail(details?.error || '剧集详情加载失败', 502, 'DETAILS_FAILED');
+        return {
+          success: true,
+          series_id: sid,
+          rating: details.rating,
+          rating_count: details.rating_count,
+          like_count: details.like_count,
+          favorite_count: details.favorite_count,
+          description: details.description || '',
+          cover: details.cover || '',
+        };
+      });
+      return sendJson(response, 200, data);
     }
 
     const seasonsMatch = /^\/api\/seasons\/(\d{1,30})$/.exec(pathname);

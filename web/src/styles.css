@@ -2647,3 +2647,79 @@ img {
   font-weight: 700;
   text-decoration: none;
 }
+
+.result-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.metric-badge {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.metric-rating {
+  color: #ffd166;
+  background: rgba(255, 193, 7, 0.16);
+}
+
+.metric-heat {
+  color: #ff9aa9;
+  background: rgba(254, 44, 85, 0.16);
+}
+
+.reel-seasons {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  margin: 6px 0 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.reel-seasons::-webkit-scrollbar {
+  display: none;
+}
+
+.reel-season-pill {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 12px;
+}
+
+.reel-season-pill.active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.pure-watch-toggle {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 999px;
+}
+
+.pure-watch-toggle .pure-watch-label {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pure-watch-toggle.active {
+  background: var(--accent);
+}
+
+.hongguo-upload-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

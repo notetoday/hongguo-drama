@@ -326,6 +326,60 @@ function formatRate(rate) {
   return `${Number.isInteger(value) ? value.toFixed(1) : String(value)}x`;
 }
 
+const PURE_WATCH_MODE_STORAGE_KEY = 'hongguo:pure-watch-mode:v1';
+
+function readPureWatchMode() {
+  try {
+    return window.localStorage.getItem(PURE_WATCH_MODE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePureWatchMode(enabled) {
+  try {
+    if (enabled) window.localStorage.setItem(PURE_WATCH_MODE_STORAGE_KEY, '1');
+    else window.localStorage.removeItem(PURE_WATCH_MODE_STORAGE_KEY);
+  } catch {
+    // 隐私模式下忽略本地存储失败
+  }
+}
+
+function normalizeMetricText(value) {
+  return String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}_]+/gu, '');
+}
+
+function metricTitleRelevance(item, keyword) {
+  const title = normalizeMetricText(item?.title);
+  const query = normalizeMetricText(keyword);
+  if (!title || !query) return 9;
+  if (title === query) return 0;
+  if (title.startsWith(query)) return 1;
+  if (title.includes(query)) return 2;
+  return 9;
+}
+
+function formatSearchRating(value) {
+  if (value == null || value === '') return '';
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0 || num > 10) return '';
+  return `${Math.round(num * 10) / 10}分`;
+}
+
+function formatSearchHeat(item) {
+  const raw = typeof item?.heat === 'string' ? item.heat.trim() : '';
+  if (raw) return /热度/.test(raw) ? raw : `${raw}热度`;
+  const likes = Number(item?.like_count);
+  const favorites = Number(item?.favorite_count);
+  let count = 0;
+  if (Number.isFinite(likes) && likes > 0) count += likes;
+  if (Number.isFinite(favorites) && favorites > 0) count += favorites * 2;
+  if (!count) return '';
+  if (count >= 1e8) return `${(count / 1e8).toFixed(1).replace(/\.0$/, '')}亿热度`;
+  if (count >= 1e4) return `${(count / 1e4).toFixed(1).replace(/\.0$/, '')}万热度`;
+  return `${Math.round(count)}热度`;
+}
+
 function makeSeedReel(item) {
   return {
     key: `${item.sid}:1`,
@@ -465,6 +519,9 @@ const Reel = memo(function Reel({
   onPrefetch,
   playRate,
   onPlayRateChange,
+  pureWatch,
+  seasons,
+  onSelectSeason,
 }) {
   const videoRef = useRef(null);
   const progressRef = useRef(null);
@@ -1186,32 +1243,36 @@ const Reel = memo(function Reel({
           <span className="avatar-plus">+</span>
         </button>
 
-        <button
-          type="button"
-          className={`rail-btn ${liked ? 'liked' : ''}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggleLike(reel);
-          }}
-          aria-pressed={liked}
-          aria-label="喜欢"
-        >
-          <HeartIcon filled={liked} />
-          <span>{reel.likeCount != null ? formatNumber(reel.likeCount + (liked ? 1 : 0)) : (liked ? '已喜欢' : '喜欢')}</span>
-        </button>
+        {!pureWatch && (
+          <button
+            type="button"
+            className={`rail-btn ${liked ? 'liked' : ''}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleLike(reel);
+            }}
+            aria-pressed={liked}
+            aria-label="喜欢"
+          >
+            <HeartIcon filled={liked} />
+            <span>{reel.likeCount != null ? formatNumber(reel.likeCount + (liked ? 1 : 0)) : (liked ? '已喜欢' : '喜欢')}</span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          className="rail-btn"
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpenComments(reel);
-          }}
-          aria-label={reel.commentCount != null ? `评论 ${reel.commentCount}` : '评论'}
-        >
-          <CommentIcon />
-          <span>{reel.commentCount != null ? formatNumber(reel.commentCount) : '评论'}</span>
-        </button>
+        {!pureWatch && (
+          <button
+            type="button"
+            className="rail-btn"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenComments(reel);
+            }}
+            aria-label={reel.commentCount != null ? `评论 ${reel.commentCount}` : '评论'}
+          >
+            <CommentIcon />
+            <span>{reel.commentCount != null ? formatNumber(reel.commentCount) : '评论'}</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -1276,18 +1337,20 @@ const Reel = memo(function Reel({
           <span>{fullscreen ? '退出' : '全屏'}</span>
         </button>
 
-        <button
-          type="button"
-          className="rail-btn"
-          onClick={(event) => {
-            event.stopPropagation();
-            onShare(reel);
-          }}
-          aria-label="分享"
-        >
-          <ShareIcon />
-          <span>分享</span>
-        </button>
+        {!pureWatch && (
+          <button
+            type="button"
+            className="rail-btn"
+            onClick={(event) => {
+              event.stopPropagation();
+              onShare(reel);
+            }}
+            aria-label="分享"
+          >
+            <ShareIcon />
+            <span>分享</span>
+          </button>
+        )}
 
         <div className="music-disc" aria-hidden="true">
           <img src={coverUrl(reel.cover)} alt="" />
@@ -1314,6 +1377,27 @@ const Reel = memo(function Reel({
             </button>
           )}
         </div>
+        {seasons && seasons.length > 1 && (
+          <div className="reel-seasons" role="navigation" aria-label="多季切换">
+            {seasons.map((season) => {
+              const current = String(season.sid) === String(reel.sid);
+              return (
+                <button
+                  key={season.sid}
+                  type="button"
+                  className={`reel-season-pill${current ? ' active' : ''}`}
+                  disabled={current}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!current) onSelectSeason?.(season);
+                  }}
+                >
+                  第{season.season || 1}季
+                </button>
+              );
+            })}
+          </div>
+        )}
         <p className={`desc ${expanded ? 'expanded' : ''}`} onClick={() => setExpanded((value) => !value)}>
           {reel.description || '这部漫潮短剧正在热播，下滑继续发现更多好剧。'}
         </p>
@@ -1368,6 +1452,8 @@ export default function App() {
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState(() => readStore('hg-history', []));
+  const [pureWatchMode, setPureWatchMode] = useState(readPureWatchMode);
+  const [activeSeasons, setActiveSeasons] = useState([]);
   const [account, setAccount] = useState(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountMode, setAccountMode] = useState('login');
@@ -1402,6 +1488,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchSuggestions, setSearchSuggestions] = useState([]);
   const [searchResults, setSearchResults] = useState([]);
+  const [searchMetrics, setSearchMetrics] = useState({});
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchLoadingMore, setSearchLoadingMore] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -1416,6 +1503,8 @@ export default function App() {
   const searchSeqRef = useRef(0);
   const searchSuggestSeqRef = useRef(0);
   const searchAutoFillRef = useRef({ keyword: '', count: 0 });
+  const searchMetricsSeqRef = useRef(0);
+  const searchMetricsAttemptedRef = useRef(new Set());
   const reelRefs = useRef(new Map());
   const videoRefs = useRef(new Map());
   const reelsRef = useRef([]);
@@ -1627,7 +1716,7 @@ export default function App() {
     if (historyOpenRef.current) setHistory(trimmed);
 
     const hongguo = hongguoAccountRef.current;
-    if (hongguo?.signedIn && hongguo.progress?.syncId && reel.vid
+    if (!pureWatchMode && hongguo?.signedIn && hongguo.progress?.syncId && reel.vid
         && safeDuration > 0 && time <= safeDuration + 1
         && /^\d{6,30}$/.test(String(reel.sid)) && /^\d{1,30}$/.test(String(reel.vid))
         && Number.isInteger(Number(reel.epIndex)) && Number(reel.epIndex) >= 1) {
@@ -1652,7 +1741,7 @@ export default function App() {
       }
     }
 
-    if (accountRef.current) {
+    if (!pureWatchMode && accountRef.current) {
       api('/api/account/history/progress', {
         method: 'POST',
         keepalive: true,
@@ -1668,10 +1757,10 @@ export default function App() {
     }
     writeStore('hg-progress', progress);
     writeStore('hg-history', trimmed);
-  }, [showToast]);
+  }, [pureWatchMode, showToast]);
 
   const clearHistory = useCallback(async () => {
-    if (accountRef.current) {
+    if (!pureWatchMode && accountRef.current) {
       try {
         const data = await api('/api/account/history', { method: 'DELETE' });
         applyAccountData(data);
@@ -1690,7 +1779,7 @@ export default function App() {
     historyRef.current = [];
     progressRef.current = {};
     setHistory([]);
-  }, [applyAccountData, showToast]);
+  }, [applyAccountData, pureWatchMode, showToast]);
 
   const submitAccount = useCallback(async (event) => {
     event.preventDefault();
@@ -2243,6 +2332,42 @@ export default function App() {
     }
   }, [applyAccountData, hongguoBusy, showToast]);
 
+  const uploadLocalHistoryToHongguo = useCallback(async () => {
+    if (hongguoBusy || !hongguoAccount.account?.id) return;
+    setHongguoBusy(true);
+    setHongguoStatus('');
+    try {
+      const data = await api('/api/hongguo-account/upload-history', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountId: hongguoAccount.account.id,
+          history: historyRef.current || [],
+        }),
+      });
+      if (data?.progress) setHongguoAccount((prev) => ({ ...prev, progress: data.progress }));
+      if (!data?.total) {
+        const text = '本机暂无可上传到红果账号的红果剧集观看记录。';
+        setHongguoStatus(text);
+        showToast(text);
+        return;
+      }
+      const parts = [];
+      if (data.uploaded > 0) parts.push(`已上传 ${data.uploaded} 部`);
+      if (data.skipped > 0) parts.push(`跳过 ${data.skipped} 部云端已是最新`);
+      if (data.failed > 0) parts.push(`${data.failed} 部上传失败`);
+      if (data.unverified > 0) parts.push(`${data.unverified} 部云端校验未通过`);
+      const text = `本机观看记录同步完成：${parts.join('，') || '无需要更新的记录'}。`;
+      setHongguoStatus(text);
+      showToast(text);
+    } catch (error) {
+      const message = error.message || '上传本机观看记录失败，请重试';
+      setHongguoStatus(message);
+      showToast(message);
+    } finally {
+      setHongguoBusy(false);
+    }
+  }, [hongguoAccount.account, hongguoBusy, showToast]);
+
   const toggleHongguoProgressSync = useCallback(async (enabled) => {
     if (hongguoBusy || !hongguoAccount.account?.id) return;
     setHongguoBusy(true);
@@ -2263,6 +2388,7 @@ export default function App() {
   }, [hongguoAccount.account, hongguoBusy, showToast]);
 
   useEffect(() => {
+    if (pureWatchMode) return undefined;
     let cancelled = false;
     api('/api/account/me').then(async (data) => {
       if (cancelled || !data?.signedIn || !data.account) return;
@@ -2278,15 +2404,16 @@ export default function App() {
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [applyAccountData, syncGuestHistory]);
+  }, [applyAccountData, pureWatchMode, syncGuestHistory]);
 
   useEffect(() => {
+    if (pureWatchMode) return undefined;
     refreshHongguoStatus();
     return () => {
       hongguoLoginGenRef.current += 1;
       stopHongguoPoll();
     };
-  }, [refreshHongguoStatus, stopHongguoPoll]);
+  }, [pureWatchMode, refreshHongguoStatus, stopHongguoPoll]);
 
   useEffect(() => {
     const save = () => {
@@ -2731,6 +2858,23 @@ export default function App() {
   }, [activeKey, isSuspended, activeReel?.sid, loadSeasons, prefetchSeasons]);
 
   useEffect(() => {
+    const sid = activeReel?.sid ? String(activeReel.sid) : '';
+    if (!sid || isSuspended) {
+      setActiveSeasons([]);
+      return undefined;
+    }
+    let cancelled = false;
+    loadSeasons(sid).then((seasons) => {
+      if (cancelled) return;
+      const ordered = Array.isArray(seasons) ? [...seasons].sort((left, right) => (left.season || 1) - (right.season || 1)) : [];
+      setActiveSeasons(ordered);
+    }).catch(() => {
+      if (!cancelled) setActiveSeasons([]);
+    });
+    return () => { cancelled = true; };
+  }, [activeKey, isSuspended, activeReel?.sid, loadSeasons]);
+
+  useEffect(() => {
     if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return undefined;
     let lock = null;
     let disposed = false;
@@ -3130,6 +3274,7 @@ export default function App() {
   }, [showToast]);
 
   const openComments = useCallback((reel) => {
+    if (pureWatchMode) return;
     const stored = readStore(`hg-comments:${reel.key}`, []);
     setCommentsSheet({
       reel, comments: stored, draft: '', loading: true, loadingMore: false,
@@ -3162,7 +3307,7 @@ export default function App() {
       .catch(() => {
         setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false, loadingMore: false } : sheet));
       });
-  }, [patchReel]);
+  }, [patchReel, pureWatchMode]);
 
   const loadMoreComments = useCallback(() => {
     const sheet = commentsSheet;
@@ -3313,9 +3458,86 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, searchKeyword]);
 
+  const togglePureWatchMode = useCallback(() => {
+    const next = !pureWatchMode;
+    writePureWatchMode(next);
+    setPureWatchMode(next);
+    if (next) {
+      writeStore('hg-history', historyRef.current || []);
+      writeStore('hg-progress', progressRef.current || {});
+      setCommentsSheet(null);
+      setAccountOpen(false);
+      setBrowse(null);
+      setSearchOpen(false);
+      showToast('已开启纯刷剧模式，仅保存本机观看记录');
+      return;
+    }
+    showToast('已退出纯刷剧模式');
+    if (accountRef.current) {
+      api('/api/account/history/sync', {
+        method: 'POST',
+        body: JSON.stringify({ history: historyRef.current || [], progress: progressRef.current || {} }),
+      }).then((data) => applyAccountData(data)).catch(() => {});
+    }
+  }, [applyAccountData, pureWatchMode, showToast]);
+
+  const switchPlayerSeason = useCallback((season) => {
+    const targetSid = String(season?.sid || '');
+    if (!targetSid || targetSid === String(activeReel?.sid || '')) return;
+    openEpisode(targetSid, 1, {
+      title: season.title || '',
+      cover: season.cover || '',
+      total: Number(season.total) || 0,
+    });
+  }, [activeReel?.sid, openEpisode]);
+
+  useEffect(() => {
+    if (!searchOpen || !searchResults.length) return undefined;
+    const matched = searchResults.filter((item) => (
+      /^\d{6,30}$/.test(String(item.sid || '')) && metricTitleRelevance(item, searchKeyword) <= 1
+    ));
+    if (matched.length < 2) return undefined;
+    const targets = matched.filter((item) => (
+      !formatSearchRating(item.rating)
+      && !formatSearchHeat(item)
+      && !searchMetricsAttemptedRef.current.has(String(item.sid))
+    )).slice(0, 8);
+    if (!targets.length) return undefined;
+    const version = ++searchMetricsSeqRef.current;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < targets.length && version === searchMetricsSeqRef.current) {
+        const item = targets[cursor];
+        cursor += 1;
+        const sid = String(item.sid);
+        if (searchMetricsAttemptedRef.current.has(sid)) continue;
+        searchMetricsAttemptedRef.current.add(sid);
+        try {
+          const data = await api(`/api/details/${sid}`);
+          if (version !== searchMetricsSeqRef.current || !data?.success) continue;
+          const patch = {};
+          if (formatSearchRating(data.rating)) patch.rating = data.rating;
+          if (Number.isFinite(Number(data.like_count)) && Number(data.like_count) > 0) patch.like_count = Number(data.like_count);
+          if (Number.isFinite(Number(data.favorite_count)) && Number(data.favorite_count) > 0) patch.favorite_count = Number(data.favorite_count);
+          if (Object.keys(patch).length) {
+            setSearchMetrics((prev) => ({ ...prev, [sid]: { ...(prev[sid] || {}), ...patch } }));
+          }
+        } catch {
+          // 单个详情失败不影响其余搜索结果
+        }
+      }
+    };
+    const concurrency = Math.min(2, targets.length);
+    for (let i = 0; i < concurrency; i += 1) void worker();
+    return () => { searchMetricsSeqRef.current += 1; };
+  }, [searchOpen, searchKeyword, searchResults]);
+
   const openSearch = useCallback(() => {
     searchSeqRef.current += 1;
     searchSuggestSeqRef.current += 1;
+    searchMetricsSeqRef.current += 1;
+    searchMetricsAttemptedRef.current = new Set();
+    setSearchMetrics({});
     setSearchQuery('');
     setSearchSuggestions([]);
     setSearchResults([]);
@@ -3652,7 +3874,7 @@ export default function App() {
           漫潮<span>短剧</span>
         </div>
         <nav className="desktop-nav">
-          {CATEGORIES.map((item) => (
+          {!pureWatchMode && CATEGORIES.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -3669,12 +3891,21 @@ export default function App() {
           >
             观看记录
           </button>
+          {!pureWatchMode && (
+            <button
+              type="button"
+              className={accountOpen ? 'active' : ''}
+              onClick={() => { setAccountError(''); setAccountOpen(true); }}
+            >
+              {account ? (account.nickname || account.username) : '登录账号'}
+            </button>
+          )}
           <button
             type="button"
-            className={accountOpen ? 'active' : ''}
-            onClick={() => { setAccountError(''); setAccountOpen(true); }}
+            className={pureWatchMode ? 'active' : ''}
+            onClick={togglePureWatchMode}
           >
-            {account ? (account.nickname || account.username) : '登录账号'}
+            {pureWatchMode ? '退出纯刷剧' : '纯刷剧模式'}
           </button>
         </nav>
         <p className="desktop-side-tip">漫潮短剧 · 网页版</p>
@@ -3685,34 +3916,48 @@ export default function App() {
           <SearchIcon size={18} />
           <span>搜索你感兴趣的短剧</span>
         </button>
-        <nav className="category-tabs" aria-label="内容分类">
-          {CATEGORIES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={item.id === (browse?.category || category) ? 'active' : ''}
-              onClick={() => openBrowse(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
+        {!pureWatchMode && (
+          <nav className="category-tabs" aria-label="内容分类">
+            {CATEGORIES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={item.id === (browse?.category || category) ? 'active' : ''}
+                onClick={() => openBrowse(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
         <div className="topbar-actions">
           <button type="button" className="search-entry" aria-label="搜索" onClick={openSearch}>
             <SearchIcon />
           </button>
+          <button
+            type="button"
+            className={`search-entry pure-watch-toggle${pureWatchMode ? ' active' : ''}`}
+            aria-pressed={pureWatchMode}
+            aria-label={pureWatchMode ? '退出纯刷剧模式' : '开启纯刷剧模式'}
+            title={pureWatchMode ? '退出纯刷剧模式' : '开启纯刷剧模式'}
+            onClick={togglePureWatchMode}
+          >
+            <span className="pure-watch-label">纯刷剧</span>
+          </button>
           <button type="button" className="search-entry" aria-label="观看记录" onClick={() => { setBrowse(null); setHistoryOpen(true); }}>
             <HistoryIcon />
           </button>
-          <button
-            type="button"
-            className={`search-entry account-entry${account ? ' signed-in' : ''}`}
-            aria-label={account ? `账号 ${account.nickname || account.username}` : '登录账号'}
-            onClick={() => { setAccountError(''); setAccountOpen(true); }}
-          >
-            <UserIcon />
-            {account && <span className="account-dot" aria-hidden="true" />}
-          </button>
+          {!pureWatchMode && (
+            <button
+              type="button"
+              className={`search-entry account-entry${account ? ' signed-in' : ''}`}
+              aria-label={account ? `账号 ${account.nickname || account.username}` : '登录账号'}
+              onClick={() => { setAccountError(''); setAccountOpen(true); }}
+            >
+              <UserIcon />
+              {account && <span className="account-dot" aria-hidden="true" />}
+            </button>
+          )}
         </div>
       </header>
 
@@ -3770,6 +4015,9 @@ export default function App() {
             onPrefetch={prefetchNextEpisode}
             playRate={playRate}
             onPlayRateChange={changePlayRate}
+            pureWatch={pureWatchMode}
+            seasons={index === activeIndex ? activeSeasons : undefined}
+            onSelectSeason={switchPlayerSeason}
           />
         ))}
         {feedLoading && reels.length === 0 && (
@@ -3874,7 +4122,9 @@ export default function App() {
           </header>
           <div className="browse-scroll">
             <div className="history-account-bar">
-              {account ? (
+              {pureWatchMode ? (
+                <span>纯刷剧模式已开启：观看记录仅保存在本机，不会同步到账号或红果</span>
+              ) : account ? (
                 <>
                   <span>已登录 {account.nickname || account.username}，观看记录已同步到账号</span>
                   <button type="button" onClick={() => { setAccountError(''); setAccountOpen(true); }}>账号设置</button>
@@ -4077,6 +4327,7 @@ export default function App() {
                   <p className="account-tip">注册用户名仅支持英文、数字或下划线，登录后可在账号内设置中文昵称和头像；观看记录会保存到服务器并跨设备同步。</p>
                 </>
               )}
+              {!pureWatchMode && (
               <div className="hongguo-section">
                 <div className="hongguo-head">
                   <div>
@@ -4246,7 +4497,7 @@ export default function App() {
                     </label>
                     <p className="hongguo-status">
                       {!hongguoAccount.progress?.syncId
-                        ? '仅同步开启后新播放的红果在线剧集，不上传旧记录。'
+                        ? '开启后自动同步新播放的红果在线剧集；旧记录可点下方「上传本机记录」手动同步。'
                         : hongguoAccount.progress.uploading
                           ? '正在上传观看进度…'
                           : hongguoAccount.progress.pending
@@ -4255,9 +4506,14 @@ export default function App() {
                               ? `最近上报成功：《${hongguoAccount.progress.lastUpload.title}》第${hongguoAccount.progress.lastUpload.index}集`
                               : '已开启，在线播放时每 4 秒及暂停时上报。'}
                     </p>
-                    <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={importHongguoHistory}>
-                      {hongguoBusy ? '正在处理…' : '导入红果观看记录'}
-                    </button>
+                    <div className="hongguo-upload-actions">
+                      <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={uploadLocalHistoryToHongguo}>
+                        {hongguoBusy ? '正在处理…' : '上传本机记录'}
+                      </button>
+                      <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={importHongguoHistory}>
+                        {hongguoBusy ? '正在处理…' : '导入红果观看记录'}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {hongguoQr && (
@@ -4270,6 +4526,7 @@ export default function App() {
                   </div>
                 )}
               </div>
+              )}
             </div>
           </div>
         </div>
@@ -4352,26 +4609,38 @@ export default function App() {
               </div>
             )}
             <div className="result-grid">
-              {searchGroups.map((item) => (
-                <button
-                  key={item.family || item.sid}
-                  type="button"
-                  className="result-card"
-                  onClick={() => (item.seasons.length > 1 || item.seasonExplicit ? openCollectionCard(item) : openItemReel(item))}
-                >
-                  <div className="result-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
-                    {item.seasons.length > 1
-                      ? <span className="result-ep collection">{item.seasons.length}季合集</span>
-                      : item.seasonExplicit
-                        ? <span className="result-ep collection">查看合集</span>
-                        : item.episodes ? <span className="result-ep">{item.episodes}集</span> : null}
-                  </div>
-                  <p className="result-title">{item.title}</p>
-                  {(item.description || (item.tags || []).length > 0) && (
-                    <p className="result-desc">{item.description || (item.tags || []).slice(0, 2).join(' · ')}</p>
-                  )}
-                </button>
-              ))}
+              {searchGroups.map((item) => {
+                const metrics = searchMetrics[String(item.sid)] || {};
+                const enriched = { ...metrics, ...item };
+                const ratingText = formatSearchRating(enriched.rating);
+                const heatText = formatSearchHeat(enriched);
+                return (
+                  <button
+                    key={item.family || item.sid}
+                    type="button"
+                    className="result-card"
+                    onClick={() => (item.seasons.length > 1 || item.seasonExplicit ? openCollectionCard(item) : openItemReel(item))}
+                  >
+                    <div className="result-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
+                      {item.seasons.length > 1
+                        ? <span className="result-ep collection">{item.seasons.length}季合集</span>
+                        : item.seasonExplicit
+                          ? <span className="result-ep collection">查看合集</span>
+                          : item.episodes ? <span className="result-ep">{item.episodes}集</span> : null}
+                    </div>
+                    <p className="result-title">{item.title}</p>
+                    {(ratingText || heatText) && (
+                      <div className="result-metrics">
+                        {ratingText && <span className="metric-badge metric-rating">{ratingText}</span>}
+                        {heatText && <span className="metric-badge metric-heat">{heatText}</span>}
+                      </div>
+                    )}
+                    {(item.description || (item.tags || []).length > 0) && (
+                      <p className="result-desc">{item.description || (item.tags || []).slice(0, 2).join(' · ')}</p>
+                    )}
+                  </button>
+                );
+              })}
             </div>
             {searchLoadingMore && (
               <div className="search-loading"><div className="spinner small" /><span>正在加载更多</span></div>

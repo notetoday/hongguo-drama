@@ -204,8 +204,15 @@ async function reportProgress({ session, series, index, seconds, duration } = {}
   return { success: true, progress: latestProgress };
 }
 
+async function uploadLocalHistory(accountId, items = []) {
+  await ready();
+  const result = await service.uploadLocalHistory(String(accountId || ''), items);
+  if (result?.progress) latestProgress = result.progress;
+  return result;
+}
+
 module.exports = {
   init, ready, status, startLogin, pollLogin, completeWebLogin, cancelLogin, logout,
   getLoginRegions, sendSmsCode, loginWithSms, verifySmsMfa, cancelSmsLogin,
-  history, setProgressSync, reportProgress,
+  history, setProgressSync, reportProgress, uploadLocalHistory,
 };
