@@ -281,7 +281,6 @@ const settings = () => settingsStore.get();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
-const SOURCE_TIMEOUT_MS = 30000;
 const SOURCE_PROBE_TIMEOUT_MS = 2500;
 const SOURCE_BUDGET_MS = Number(process.env.WEB_SOURCE_BUDGET_MS || DEFAULT_SOURCE_BUDGET_MS);
 const DOWNLOAD_TIMEOUT_MS = 120000;
