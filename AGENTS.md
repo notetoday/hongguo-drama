@@ -15,7 +15,7 @@
 - 标签版本号与上游保持同步一致；打标签时沿用上游的版本号与标签命名（如 `v9.3`），不得自行改号。
 - 每次提交并推送前，必须将 `web/package.json` 与 `web/package-lock.json` 的版本号加 1（补丁号 +1），并随本次改动一并提交推送；同步上游版本时再更新根目录版本号。
 - 管理后台通过远端 `web/package.json` 检查更新，并读取远端 `web/package-lock.json` 校验名称与版本一致（不一致返回 `UPDATE_SOURCE_INCONSISTENT`）；配置项为 `UPDATE_REPO`（默认 `notetoday/hongguo-drama`）、`UPDATE_BRANCH`（默认 `main`）、`UPDATE_REMOTE`（默认 `origin`）与可选 `UPDATE_TOKEN`（兼容 `GITHUB_UPDATE_TOKEN`、`GITHUB_TOKEN`），Token 仅在服务端使用。
-- 在线升级同时支持 Git 部署与非 Git 部署：Git 部署要求位于 `UPDATE_BRANCH` 分支且工作区干净，执行 `git fetch`、校验远端根目录与 `web/` 的 `package.json`／`package-lock.json` 名称与版本一致、快进合并、合并后与构建后校验工作区文件（含文件 mode）与更新一致；非 Git 部署下载 `UPDATE_BRANCH` 的 GitHub 压缩包，解压并校验同样的四个清单文件后覆盖同步代码，保留 `web/.data`、`web/.cache`、`web/dist`、`node_modules`、`.env*` 等运行数据与本地配置；两种方式均执行根目录与 `web/` 的 `npm ci`、`npm run build:web` 后自动重启（`WEB_UPDATE_AUTO_RESTART=0` 可关闭自动重启）；升级前后写入审计日志。
+- 在线升级同时支持 Git 部署与非 Git 部署：Git 部署要求位于 `UPDATE_BRANCH` 分支且工作区干净，执行 `git fetch`、校验远端根目录与 `web/` 的 `package.json`／`package-lock.json` 名称与版本一致、快进合并、合并后与构建后校验工作区文件（含文件 mode）与更新一致；非 Git 部署下载 `UPDATE_BRANCH` 的 GitHub 压缩包，解压并校验同样的四个清单文件后覆盖同步代码，保留 `web/.data`、`web/.cache`、`web/dist`、`node_modules`、`.env*` 等运行数据与本地配置；两种方式均执行根目录与 `web/` 的 `npm ci`、`npm run build:web` 后自动重启（`WEB_UPDATE_AUTO_RESTART=0` 可关闭自动重启）；重启优先采用无感交接：新进程以 `reusePort` 监听并写入就绪标记后，旧进程停止接收新连接、等待在途请求结束后退出，新进程启动失败时保留旧服务并记录重启失败；仅当旧进程不支持端口复用导致 `EADDRINUSE` 时回退为关闭后重启；升级前后写入审计日志。
 
 ## 运行与验证
 

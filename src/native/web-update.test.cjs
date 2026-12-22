@@ -213,6 +213,14 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
   assert.equal(completions.length, 1);
   assert.equal(completions[0].ok, true);
   assert.equal(completions[0].restarting, true);
+  updater.failRestart('新服务启动失败');
+  const failed = updater.getState();
+  assert.equal(failed.job.status, 'error');
+  assert.equal(failed.job.code, 'UPDATE_RESTART_FAILED');
+  assert.equal(failed.job.step, '重启失败');
+  assert.equal(failed.job.error, '新服务启动失败');
+  assert.equal(completions.length, 2);
+  assert.equal(completions[1].ok, false);
   const npmWeb = calls.find(call => call.command === 'npm' && call.args[0] === 'ci' && call.options.cwd === path.join(root, 'web'));
   assert.ok(npmWeb);
   const build = calls.find(call => call.args.join(' ') === 'run build:web');

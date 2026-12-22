@@ -26,6 +26,7 @@ const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
 const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
+const { waitForHandoffChild, cleanupHandoffFiles } = require('../src/native/update-handoff');
 const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
 const { isLockedEpisodeFailure, isRetryableSourceFetchFailure } = require('../src/native/source-failure-policy');
@@ -3712,8 +3713,40 @@ const server = http.createServer(async (request, response) => {
 server.requestTimeout = 180000;
 server.headersTimeout = 30000;
 
-server.listen(PORT, HOST, () => {
+const REUSE_PORT_SUPPORTED = ['linux', 'freebsd', 'dragonfly', 'netbsd', 'openbsd', 'sunos'].includes(process.platform);
+const LISTEN_OPTIONS = { port: PORT, host: HOST };
+if (REUSE_PORT_SUPPORTED) LISTEN_OPTIONS.reusePort = true;
+const HANDOFF_READY_FILE = String(process.env.WEB_HANDOFF_READY_FILE || '');
+const HANDOFF_TIMEOUT_MS = Math.max(1000, Number(process.env.WEB_UPDATE_HANDOFF_TIMEOUT_MS) || 20000);
+const UPDATE_DRAIN_TIMEOUT_MS = Math.max(1000, Number(process.env.WEB_UPDATE_DRAIN_TIMEOUT_MS) || 10 * 60 * 1000);
+let handoffReady = false;
+
+function writeHandoffError(error) {
+  if (!HANDOFF_READY_FILE || handoffReady) return;
+  try {
+    fs.writeFileSync(`${HANDOFF_READY_FILE}.error`, JSON.stringify({
+      code: String(error?.code || ''),
+      message: safeMessage(error),
+    }));
+  } catch {}
+}
+
+server.on('error', (error) => {
+  writeHandoffError(error);
+  console.error(`[server] 服务监听异常：${safeMessage(error)}`);
+  if (HANDOFF_READY_FILE && !handoffReady) process.exit(1);
+});
+
+server.listen(LISTEN_OPTIONS, () => {
   console.log(`漫潮短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
+  if (!HANDOFF_READY_FILE) return;
+  handoffReady = true;
+  try {
+    fs.mkdirSync(path.dirname(HANDOFF_READY_FILE), { recursive: true });
+    fs.writeFileSync(HANDOFF_READY_FILE, JSON.stringify({ pid: process.pid, port: PORT, at: Date.now() }));
+  } catch (error) {
+    console.error(`[update] 写入升级就绪标记失败：${safeMessage(error)}`);
+  }
 });
 
 const maintenance = setInterval(() => {
@@ -3726,34 +3759,105 @@ setTimeout(() => sweepCache(), 5000).unref();
 
 let updateRestarting = false;
 
-function restartForUpdate() {
-  if (updateRestarting) return;
-  updateRestarting = true;
+function spawnServiceProcess(extraEnv = null) {
+  const env = { ...process.env };
+  if (extraEnv) Object.assign(env, extraEnv);
+  else delete env.WEB_HANDOFF_READY_FILE;
+  return spawn(process.execPath, [__filename], {
+    cwd: ROOT_DIR,
+    env,
+    detached: true,
+    stdio: 'ignore',
+  });
+}
+
+function stopAcceptingAndExit() {
   let exited = false;
+  let drainTimer = null;
   const finish = () => {
     if (exited) return;
     exited = true;
+    if (drainTimer) clearInterval(drainTimer);
     try { metricsStore.flush(); } catch {}
     try { db.close(); } catch {}
-    try {
-      const child = spawn(process.execPath, [__filename], {
-        cwd: ROOT_DIR,
-        env: process.env,
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.unref();
-    } catch (error) {
-      console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
-    }
     process.exit(0);
   };
   try {
     server.close(finish);
+    server.closeIdleConnections?.();
   } catch {
     finish();
+    return;
+  }
+  drainTimer = setInterval(() => {
+    try { server.closeIdleConnections?.(); } catch {}
+  }, 1000);
+  drainTimer.unref();
+  setTimeout(() => {
+    try { server.closeAllConnections?.(); } catch {}
+    finish();
+  }, UPDATE_DRAIN_TIMEOUT_MS).unref();
+}
+
+function legacyRestart() {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    try { metricsStore.flush(); } catch {}
+    try { db.close(); } catch {}
+    try {
+      const child = spawnServiceProcess();
+      child.unref();
+      process.exit(0);
+    } catch (error) {
+      console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
+      try { server.listen(LISTEN_OPTIONS); } catch {}
+      updateRestarting = false;
+      try { webUpdater.failRestart?.(`启动新服务进程失败：${safeMessage(error)}`); } catch {}
+    }
+  };
+  try {
+    server.close(finish);
+    server.closeIdleConnections?.();
+  } catch {
+    finish();
+    return;
   }
   setTimeout(finish, 4000).unref();
+}
+
+function restartForUpdate() {
+  if (updateRestarting) return;
+  updateRestarting = true;
+  const readyFile = path.resolve(CACHE, `.update-handoff-${process.pid}-${Date.now()}.ready`);
+  try { fs.mkdirSync(path.dirname(readyFile), { recursive: true }); } catch {}
+  let child;
+  try {
+    child = spawnServiceProcess({ WEB_HANDOFF_READY_FILE: readyFile });
+  } catch (error) {
+    updateRestarting = false;
+    try { webUpdater.failRestart?.(`启动新服务进程失败：${safeMessage(error)}`); } catch {}
+    console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
+    return;
+  }
+  waitForHandoffChild(child, readyFile, { timeoutMs: HANDOFF_TIMEOUT_MS }).then((result) => {
+    cleanupHandoffFiles(readyFile);
+    if (result.ok) {
+      try { child.unref(); } catch {}
+      stopAcceptingAndExit();
+      return;
+    }
+    if (result.code === 'EADDRINUSE') {
+      legacyRestart();
+      return;
+    }
+    try { child.kill(); } catch {}
+    updateRestarting = false;
+    const message = '新服务启动失败，已保留当前服务';
+    console.error(`[update] ${message}`);
+    try { webUpdater.failRestart?.(message); } catch {}
+  });
 }
 
 function shutdown() {

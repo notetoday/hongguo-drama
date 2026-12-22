@@ -630,10 +630,22 @@ function createWebUpdater({
     return snapshot();
   }
 
+  function failRestart(message) {
+    if (job.status !== 'restarting') return;
+    const text = String(message || '新服务启动失败').replace(/https?:\/\/\S+/gi, '[地址]').slice(0, 240);
+    job.status = 'error';
+    job.code = 'UPDATE_RESTART_FAILED';
+    job.step = '重启失败';
+    job.error = text;
+    job.finishedAt = now();
+    notifyComplete({ ok: false, job: { ...job }, latestVersion: job.latestVersion, error: text });
+  }
+
   return {
     check,
     startUpgrade,
     waitForCompletion,
+    failRestart,
     getState: snapshot,
     get gitSupported() {
       return gitSupported();
