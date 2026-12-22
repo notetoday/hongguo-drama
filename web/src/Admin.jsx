@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import './admin.css';
 
 const TABS = [
@@ -13,6 +13,7 @@ const TABS = [
 ];
 
 const ADMIN_USERNAME_PATTERN = /^[A-Za-z0-9_\u4e00-\u9fff]{3,24}$/;
+const AUTO_UPDATE_CHECK_MS = 5 * 60 * 1000;
 
 const JOB_STATUS_LABELS = {
   queued: '排队中',
@@ -279,6 +280,7 @@ export default function AdminApp() {
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [usernameForm, setUsernameForm] = useState({ currentPassword: '', newUsername: '' });
   const [updateData, setUpdateData] = useState(null);
+  const lastAutoUpdateCheckRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -960,6 +962,16 @@ export default function AdminApp() {
       })
       .finally(() => setActionBusy(''));
   };
+
+  useEffect(() => {
+    if (!session.authenticated || tab !== 'settings' || !updateData || actionBusy) return;
+    const checkedAt = Number(updateData.check?.checkedAt) || 0;
+    const now = Date.now();
+    if (checkedAt && now - checkedAt < AUTO_UPDATE_CHECK_MS) return;
+    if (now - lastAutoUpdateCheckRef.current < 10000) return;
+    lastAutoUpdateCheckRef.current = now;
+    checkUpdate();
+  }, [session.authenticated, tab, updateData, actionBusy]);
 
   const upgradeWeb = () => {
     if (actionBusy) return;
