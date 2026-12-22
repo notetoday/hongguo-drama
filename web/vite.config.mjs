@@ -1,11 +1,13 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const buildOutDir = process.env.WEB_BUILD_OUT_DIR || 'dist';
+
 export default defineConfig({
   plugins: [react()],
   base: './',
   build: {
-    outDir: 'dist',
+    outDir: buildOutDir,
     emptyOutDir: true,
   },
   server: {

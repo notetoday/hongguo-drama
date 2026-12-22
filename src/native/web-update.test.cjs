@@ -64,6 +64,14 @@ function archiveExtractor(files) {
   };
 }
 
+
+function writeBuildOutput(options) {
+  const dir = options?.env?.WEB_BUILD_OUT_DIR;
+  assert.ok(dir, 'build output dir should be provided');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'index.html'), '<html></html>');
+}
+
 test('update version helpers and config sanitize values', () => {
   assert.equal(normalizeVersion('v9.5'), '9.5.0');
   assert.equal(normalizeVersion('bad'), '');
@@ -158,6 +166,8 @@ test('checkForUpdate rejects missing source and invalid remote version', async (
 
 test('web updater pulls, installs, builds and schedules restart', async () => {
   const root = tempRepo();
+  fs.mkdirSync(path.join(root, 'web', 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'web', 'dist', 'index.html'), 'old-build');
   const calls = [];
   const completions = [];
   let restarted = 0;
@@ -173,7 +183,7 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
     if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
     if (key === 'git merge --ff-only FETCH_HEAD') return '';
     if (key === 'npm ci --no-audit --no-fund') return '';
-    if (key === 'npm run build:web') return '';
+    if (key === 'npm run build:web') { writeBuildOutput(options); return ''; }
     throw new Error(`unexpected command ${key}`);
   };
   const updater = createWebUpdater({
@@ -211,11 +221,13 @@ test('web updater pulls, installs, builds and schedules restart', async () => {
   assert.equal(calls.filter(call => [call.command, ...call.args].join(' ') === STATUS_CMD).length, 3);
   assert.ok(calls.some(call => [call.command, ...call.args].join(' ') === 'git show FETCH_HEAD:web/package-lock.json'));
   assert.ok(calls.some(call => [call.command, ...call.args].join(' ') === 'git show FETCH_HEAD:package-lock.json'));
+  assert.equal(fs.readFileSync(path.join(root, 'web', 'dist', 'index.html'), 'utf8'), '<html></html>');
+  assert.ok(!fs.readdirSync(path.join(root, 'web', '.cache')).some(name => name.startsWith('dist-')));
 });
 
 test('web updater can finish without automatic restart', async () => {
   const root = tempRepo();
-  const run = async (command, args) => {
+  const run = async (command, args, options) => {
     const key = [command, ...args].join(' ');
     if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
     if (key === STATUS_CMD) return '';
@@ -224,6 +236,7 @@ test('web updater can finish without automatic restart', async () => {
     if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
     if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
     if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
+    if (key === 'npm run build:web') writeBuildOutput(options);
     return '';
   };
   let restarted = 0;
@@ -368,7 +381,7 @@ test('web updater rejects dirty worktree after merge and build', async () => {
   const built = createWebUpdater({
     rootDir: tempRepo(),
     currentVersion: '9.4.0',
-    run: async (command, args) => {
+    run: async (command, args, options) => {
       const key = [command, ...args].join(' ');
       builtCalls.push(key);
       if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
@@ -382,6 +395,7 @@ test('web updater rejects dirty worktree after merge and build', async () => {
       if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
       if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
       if (key === 'git merge --ff-only FETCH_HEAD') return '';
+      if (key === 'npm run build:web') writeBuildOutput(options);
       return '';
     },
     restart: () => { restarted += 1; },
@@ -421,7 +435,8 @@ test('web updater upgrades non-git deployment from archive and preserves local d
     run: async (command, args, options) => {
       calls.push({ command, args, options });
       const key = [command, ...args].join(' ');
-      if (key === 'npm ci --no-audit --no-fund' || key === 'npm run build:web') return '';
+      if (key === 'npm ci --no-audit --no-fund') return '';
+      if (key === 'npm run build:web') { writeBuildOutput(options); return ''; }
       throw new Error(`unexpected command ${key}`);
     },
     restart: () => { restarted += 1; },
@@ -502,4 +517,33 @@ test('web updater reports archive download failures', async () => {
   const state = await updater.waitForCompletion();
   assert.equal(state.job.status, 'error');
   assert.equal(state.job.code, 'UPDATE_DOWNLOAD_FAILED');
+});
+
+test('web updater keeps existing frontend build when staged build fails', async () => {
+  const root = tempRepo();
+  fs.mkdirSync(path.join(root, 'web', 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'web', 'dist', 'index.html'), 'old-build');
+  const updater = createWebUpdater({
+    rootDir: root,
+    currentVersion: '9.4.0',
+    run: async (command, args) => {
+      const key = [command, ...args].join(' ');
+      if (key === 'git rev-parse --abbrev-ref HEAD') return 'main';
+      if (key === STATUS_CMD) return '';
+      if (key === 'git fetch --no-tags origin main') return '';
+      if (key === 'git show FETCH_HEAD:web/package.json') return packageJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:web/package-lock.json') return lockJson('9.5.0');
+      if (key === 'git show FETCH_HEAD:package.json') return packageJson('9.5.0', ROOT_NAME);
+      if (key === 'git show FETCH_HEAD:package-lock.json') return lockJson('9.5.0', ROOT_NAME);
+      if (key === 'git merge --ff-only FETCH_HEAD') return '';
+      if (key === 'npm run build:web') throw new Error('build failed');
+      return '';
+    },
+  });
+  updater.startUpgrade();
+  const state = await updater.waitForCompletion();
+  assert.equal(state.job.status, 'error');
+  assert.equal(state.job.code, 'UPDATE_BUILD_FAILED');
+  assert.equal(fs.readFileSync(path.join(root, 'web', 'dist', 'index.html'), 'utf8'), 'old-build');
+  assert.ok(!fs.readdirSync(path.join(root, 'web', '.cache')).some(name => name.startsWith('dist-')));
 });

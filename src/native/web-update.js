@@ -216,7 +216,7 @@ async function downloadUpdateArchive({ repo, branch, token = '' }) {
   return buffer;
 }
 
-function defaultRun(command, args, { cwd, timeout = 120000 } = {}) {
+function defaultRun(command, args, { cwd, timeout = 120000, env = {} } = {}) {
   return new Promise((resolve, reject) => {
     execFile(command, args, {
       cwd,
@@ -224,6 +224,7 @@ function defaultRun(command, args, { cwd, timeout = 120000 } = {}) {
       maxBuffer: 4 * 1024 * 1024,
       env: {
         ...process.env,
+        ...env,
         GIT_TERMINAL_PROMPT: '0',
         GIT_ASKPASS: 'echo',
         NPM_CONFIG_UPDATE_NOTIFIER: 'false',
@@ -306,9 +307,9 @@ function createWebUpdater({
     return result;
   }
 
-  async function runStep(command, args, { cwd = root, timeout = 120000, code, message }) {
+  async function runStep(command, args, { cwd = root, timeout = 120000, code, message, env }) {
     try {
-      return await run(command, args, { cwd, timeout });
+      return await run(command, args, env ? { cwd, timeout, env } : { cwd, timeout });
     } catch {
       throw updateError(message || '升级命令执行失败', code || 'UPDATE_COMMAND_FAILED', 502);
     }
@@ -357,11 +358,42 @@ function createWebUpdater({
     });
 
     job.step = '构建前端';
-    await runStep(npm, ['run', 'build:web'], {
-      timeout: 300000,
-      code: 'UPDATE_BUILD_FAILED',
-      message: '前端构建失败',
-    });
+    const webRoot = path.join(root, 'web');
+    const cacheRoot = path.join(webRoot, '.cache');
+    const buildToken = `${process.pid}-${Date.now()}`;
+    const stagingDir = path.join(cacheRoot, `dist-update-${buildToken}`);
+    const backupDir = path.join(cacheRoot, `dist-backup-${buildToken}`);
+    const distDir = path.join(webRoot, 'dist');
+    fs.mkdirSync(stagingDir, { recursive: true });
+    try {
+      await runStep(npm, ['run', 'build:web'], {
+        timeout: 300000,
+        code: 'UPDATE_BUILD_FAILED',
+        message: '前端构建失败',
+        env: { WEB_BUILD_OUT_DIR: stagingDir },
+      });
+      if (!fs.existsSync(path.join(stagingDir, 'index.html'))) {
+        throw updateError('前端构建产物不完整', 'UPDATE_BUILD_FAILED', 502);
+      }
+      let movedOld = false;
+      try {
+        if (fs.existsSync(distDir)) {
+          fs.renameSync(distDir, backupDir);
+          movedOld = true;
+        }
+        fs.renameSync(stagingDir, distDir);
+      } catch {
+        if (movedOld && !fs.existsSync(distDir)) {
+          try { fs.renameSync(backupDir, distDir); } catch {}
+        }
+        throw updateError('替换前端构建产物失败', 'UPDATE_BUILD_FAILED', 502);
+      }
+      if (movedOld) {
+        try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
+      }
+    } finally {
+      try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+    }
   }
 
   function finishUpgrade(latest) {
