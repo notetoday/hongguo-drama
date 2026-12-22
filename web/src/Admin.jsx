@@ -1873,7 +1873,7 @@ export default function AdminApp() {
                     <div><dt>上游同步版本</dt><dd>v{updateData?.upstreamVersion || settingsData.runtime?.upstreamVersion || '-'}</dd></div>
                     <div><dt>远端最新版本</dt><dd>{updateData?.check ? `v${updateData.check.latestVersion}` : '尚未检查'}</dd></div>
                     <div><dt>最近检查</dt><dd>{updateData?.check?.checkedAt ? formatDate(updateData.check.checkedAt) : '-'}</dd></div>
-                    <div><dt>部署方式</dt><dd>{updateData?.gitSupported === false ? '非 Git 仓库，需手动升级' : 'Git 仓库，支持在线升级'}</dd></div>
+                    <div><dt>部署方式</dt><dd>{updateData?.gitSupported === false ? '非 Git 仓库，支持在线升级（压缩包方式）' : 'Git 仓库，支持在线升级'}</dd></div>
                     {updateJobText && <div><dt>升级任务</dt><dd>{updateJobText}</dd></div>}
                   </dl>
                   {updateData?.check && (
@@ -1897,7 +1897,7 @@ export default function AdminApp() {
                       <button
                         type="button"
                         className="admin-primary"
-                        disabled={!!actionBusy || updating || updateData?.gitSupported === false}
+                        disabled={!!actionBusy || updating}
                         onClick={upgradeWeb}
                       >
                         {actionBusy === 'update-upgrade' ? '升级中…' : `立即升级到 v${updateData.check.latestVersion}`}

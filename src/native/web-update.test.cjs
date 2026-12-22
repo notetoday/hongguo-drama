@@ -36,6 +36,34 @@ function remoteGet(packageVersion, lockVersion = packageVersion, packageName = W
   };
 }
 
+
+function writeRemoteTree(targetDir, files) {
+  for (const [relative, content] of Object.entries(files)) {
+    const target = path.join(targetDir, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  }
+}
+
+function remoteArchiveFiles(version) {
+  return {
+    'package.json': packageJson(version, ROOT_NAME),
+    'package-lock.json': lockJson(version, ROOT_NAME),
+    'web/package.json': packageJson(version),
+    'web/package-lock.json': lockJson(version),
+    'web/server.cjs': `// remote ${version}\n`,
+  };
+}
+
+function archiveExtractor(files) {
+  return async (buffer, targetDir) => {
+    assert.equal(buffer.toString(), 'archive');
+    const sourceRoot = path.join(targetDir, 'owner-repo-main');
+    writeRemoteTree(sourceRoot, files);
+    return sourceRoot;
+  };
+}
+
 test('update version helpers and config sanitize values', () => {
   assert.equal(normalizeVersion('v9.5'), '9.5.0');
   assert.equal(normalizeVersion('bad'), '');
@@ -214,13 +242,6 @@ test('web updater can finish without automatic restart', async () => {
 });
 
 test('web updater guards repository state and unavailable versions', async () => {
-  const missingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-web-update-nogit-'));
-  const missing = createWebUpdater({ rootDir: missingRoot, currentVersion: '9.4.0', run: async () => '' });
-  missing.startUpgrade();
-  const missingState = await missing.waitForCompletion();
-  assert.equal(missingState.job.status, 'error');
-  assert.equal(missingState.job.code, 'UPDATE_NOT_GIT');
-
   const dirtyRoot = tempRepo();
   const dirty = createWebUpdater({
     rootDir: dirtyRoot,
@@ -371,4 +392,114 @@ test('web updater rejects dirty worktree after merge and build', async () => {
   assert.equal(builtState.job.code, 'UPDATE_WORKTREE_INCONSISTENT');
   assert.ok(builtCalls.includes('npm run build:web'));
   assert.equal(restarted, 0);
+});
+
+test('web updater upgrades non-git deployment from archive and preserves local data', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-web-update-archive-'));
+  fs.mkdirSync(path.join(root, 'web', '.data'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'web', '.data', 'keep.txt'), 'local-data');
+  fs.writeFileSync(path.join(root, 'web', '.env'), 'LOCAL=1');
+  const calls = [];
+  const completions = [];
+  let restarted = 0;
+  const files = remoteArchiveFiles('9.5.0');
+  files['web/.data/keep.txt'] = 'remote-data';
+  files['web/.env'] = 'REMOTE=1';
+  const updater = createWebUpdater({
+    rootDir: root,
+    currentVersion: '9.4.0',
+    repo: 'owner/repo',
+    branch: 'main',
+    token: 'secret-token',
+    download: async ({ repo, branch, token }) => {
+      assert.equal(repo, 'owner/repo');
+      assert.equal(branch, 'main');
+      assert.equal(token, 'secret-token');
+      return Buffer.from('archive');
+    },
+    extract: archiveExtractor(files),
+    run: async (command, args, options) => {
+      calls.push({ command, args, options });
+      const key = [command, ...args].join(' ');
+      if (key === 'npm ci --no-audit --no-fund' || key === 'npm run build:web') return '';
+      throw new Error(`unexpected command ${key}`);
+    },
+    restart: () => { restarted += 1; },
+    schedule: (callback) => callback(),
+    onComplete: (result) => completions.push(result),
+  });
+  assert.equal(updater.gitSupported, false);
+  updater.startUpgrade();
+  const state = await updater.waitForCompletion();
+  assert.equal(state.job.status, 'restarting');
+  assert.equal(state.job.latestVersion, '9.5.0');
+  assert.equal(state.check.updateAvailable, true);
+  assert.equal(restarted, 1);
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].ok, true);
+  assert.equal(fs.readFileSync(path.join(root, 'web', 'server.cjs'), 'utf8'), '// remote 9.5.0\n');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'web', 'package.json'), 'utf8')).version, '9.5.0');
+  assert.equal(fs.readFileSync(path.join(root, 'web', '.data', 'keep.txt'), 'utf8'), 'local-data');
+  assert.equal(fs.readFileSync(path.join(root, 'web', '.env'), 'utf8'), 'LOCAL=1');
+  assert.ok(!calls.some(call => call.command === 'git'));
+  assert.equal(calls.filter(call => call.command === 'npm' && call.args[0] === 'ci').length, 2);
+  assert.ok(calls.some(call => call.command === 'npm' && call.args.join(' ') === 'run build:web'));
+});
+
+test('web updater rejects inconsistent archive manifests before syncing files', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-web-update-archive-bad-'));
+  const calls = [];
+  const files = remoteArchiveFiles('9.5.0');
+  files['package-lock.json'] = lockJson('9.4.9', ROOT_NAME);
+  const updater = createWebUpdater({
+    rootDir: root,
+    currentVersion: '9.4.0',
+    download: async () => Buffer.from('archive'),
+    extract: archiveExtractor(files),
+    run: async (command, args) => {
+      calls.push([command, ...args].join(' '));
+      return '';
+    },
+  });
+  updater.startUpgrade();
+  const state = await updater.waitForCompletion();
+  assert.equal(state.job.status, 'error');
+  assert.equal(state.job.code, 'UPDATE_SOURCE_INCONSISTENT');
+  assert.ok(!fs.existsSync(path.join(root, 'web', 'server.cjs')));
+  assert.ok(!calls.some(call => call.startsWith('npm ')));
+});
+
+test('web updater skips archive upgrade when remote version is not newer', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-web-update-archive-same-'));
+  const calls = [];
+  const updater = createWebUpdater({
+    rootDir: root,
+    currentVersion: '9.5.0',
+    download: async () => Buffer.from('archive'),
+    extract: archiveExtractor(remoteArchiveFiles('9.5.0')),
+    run: async (command, args) => {
+      calls.push([command, ...args].join(' '));
+      return '';
+    },
+  });
+  updater.startUpgrade();
+  const state = await updater.waitForCompletion();
+  assert.equal(state.job.status, 'error');
+  assert.equal(state.job.code, 'UPDATE_NOT_AVAILABLE');
+  assert.ok(!fs.existsSync(path.join(root, 'web', 'server.cjs')));
+  assert.ok(!calls.some(call => call.startsWith('npm ')));
+});
+
+test('web updater reports archive download failures', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-web-update-archive-net-'));
+  const updater = createWebUpdater({
+    rootDir: root,
+    currentVersion: '9.4.0',
+    download: async () => { throw new Error('network down'); },
+    run: async () => '',
+  });
+  updater.startUpgrade();
+  const state = await updater.waitForCompletion();
+  assert.equal(state.job.status, 'error');
+  assert.equal(state.job.code, 'UPDATE_DOWNLOAD_FAILED');
 });

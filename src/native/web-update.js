@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const axios = require('axios');
@@ -138,6 +139,83 @@ async function checkForUpdate({ currentVersion, repo, branch, token = '', get, n
   };
 }
 
+
+const PROTECTED_UPDATE_PATHS = [
+  '.git',
+  'node_modules',
+  'web/node_modules',
+  'web/.data',
+  'web/.cache',
+  'web/dist',
+  '.cache',
+  'data',
+  'downloads',
+  'logs',
+  'outputs',
+  'config.json',
+  'settings.json',
+  'data.json',
+];
+
+function isProtectedUpdatePath(relativePath) {
+  const normalized = String(relativePath || '').split(path.sep).join('/').replace(/^\/+/, '');
+  if (!normalized) return true;
+  const base = normalized.split('/').pop() || '';
+  if (base === '.env' || base.startsWith('.env.')) return true;
+  return PROTECTED_UPDATE_PATHS.some((entry) => normalized === entry || normalized.startsWith(`${entry}/`));
+}
+
+function copyUpdateTree(sourceRoot, targetRoot, relativePath = '') {
+  const sourceDir = relativePath ? path.join(sourceRoot, relativePath) : sourceRoot;
+  for (const entry of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+    const relative = relativePath ? path.join(relativePath, entry.name) : entry.name;
+    if (isProtectedUpdatePath(relative)) continue;
+    const source = path.join(sourceRoot, relative);
+    const target = path.join(targetRoot, relative);
+    if (entry.isDirectory()) {
+      fs.mkdirSync(target, { recursive: true });
+      copyUpdateTree(sourceRoot, targetRoot, relative);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const temp = `${target}.update-${process.pid}-${Date.now()}`;
+    fs.copyFileSync(source, temp);
+    try {
+      const mode = fs.statSync(source).mode & 0o777;
+      fs.chmodSync(temp, mode);
+    } catch {}
+    fs.renameSync(temp, target);
+  }
+}
+
+async function downloadUpdateArchive({ repo, branch, token = '' }) {
+  const url = `https://api.github.com/repos/${repo}/tarball/${encodeURIComponent(branch)}`;
+  let response;
+  try {
+    response = await axios.get(url, {
+      timeout: 60000,
+      responseType: 'arraybuffer',
+      maxContentLength: 256 * 1024 * 1024,
+      maxRedirects: 5,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'hongguo-reels-web',
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  } catch (error) {
+    const status = Number(error?.response?.status) || 0;
+    if (status === 404) throw updateError('未找到远端更新包或分支', 'UPDATE_SOURCE_NOT_FOUND', 502);
+    throw updateError('下载远端更新包失败，请检查网络或更新源配置', 'UPDATE_DOWNLOAD_FAILED', 502);
+  }
+  const data = response?.data;
+  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data || []);
+  if (!buffer.length) throw updateError('远端更新包为空', 'UPDATE_SOURCE_INVALID', 502);
+  return buffer;
+}
+
 function defaultRun(command, args, { cwd, timeout = 120000 } = {}) {
   return new Promise((resolve, reject) => {
     execFile(command, args, {
@@ -174,6 +252,8 @@ function createWebUpdater({
   autoRestart = true,
   run = defaultRun,
   get,
+  download = downloadUpdateArchive,
+  extract,
   now = Date.now,
   restart = () => {},
   schedule = (callback, delay) => setTimeout(callback, delay),
@@ -234,10 +314,81 @@ function createWebUpdater({
     }
   }
 
-  async function performUpgrade() {
-    if (!gitSupported()) {
-      throw updateError('当前部署不是 Git 仓库，无法在线升级，请手动更新', 'UPDATE_NOT_GIT', 409);
+  async function extractUpdateArchive(buffer, tempDir) {
+    if (extract) return extract(buffer, tempDir);
+    const archivePath = path.join(tempDir, 'update.tar.gz');
+    await fs.promises.writeFile(archivePath, buffer);
+    await runStep('tar', ['-xzf', archivePath, '-C', tempDir], {
+      timeout: 60000,
+      code: 'UPDATE_EXTRACT_FAILED',
+      message: '解压远端更新包失败',
+    });
+    try { fs.rmSync(archivePath, { force: true }); } catch {}
+    const directories = fs.readdirSync(tempDir, { withFileTypes: true }).filter(entry => entry.isDirectory());
+    if (directories.length !== 1) throw updateError('远端更新包结构无效', 'UPDATE_SOURCE_INVALID', 502);
+    return path.join(tempDir, directories[0].name);
+  }
+
+  function readExtractedPackage(sourceRoot, relative, label) {
+    let raw;
+    try {
+      raw = fs.readFileSync(path.join(sourceRoot, relative), 'utf8');
+    } catch {
+      throw updateError(`无法读取远端${label}`, 'UPDATE_SOURCE_INVALID', 502);
     }
+    return parseRemotePackageJson(raw, label);
+  }
+
+  async function installDependenciesAndBuild() {
+    job.step = '安装项目依赖';
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    await runStep(npm, ['ci', '--no-audit', '--no-fund'], {
+      timeout: 300000,
+      code: 'UPDATE_INSTALL_FAILED',
+      message: '项目依赖安装失败',
+    });
+
+    job.step = '安装前端依赖';
+    await runStep(npm, ['ci', '--no-audit', '--no-fund'], {
+      cwd: path.join(root, 'web'),
+      timeout: 300000,
+      code: 'UPDATE_INSTALL_FAILED',
+      message: '前端依赖安装失败',
+    });
+
+    job.step = '构建前端';
+    await runStep(npm, ['run', 'build:web'], {
+      timeout: 300000,
+      code: 'UPDATE_BUILD_FAILED',
+      message: '前端构建失败',
+    });
+  }
+
+  function finishUpgrade(latest) {
+    if (autoRestart) {
+      job.status = 'restarting';
+      job.step = '重启服务';
+      job.message = '升级完成，服务正在重启';
+      job.finishedAt = now();
+      notifyComplete({ ok: true, job: { ...job }, latestVersion: latest, restarting: true });
+      schedule(() => {
+        try {
+          restart();
+        } catch (error) {
+          console.warn(`[update] 重启服务失败：${String(error?.message || error).slice(0, 120)}`);
+        }
+      }, 1200);
+      return;
+    }
+
+    job.status = 'done';
+    job.step = '升级完成';
+    job.message = '升级完成，请手动重启服务';
+    job.finishedAt = now();
+    notifyComplete({ ok: true, job: { ...job }, latestVersion: latest, restarting: false });
+  }
+
+  async function performGitUpgrade() {
     job.step = '检查本地仓库';
     const branchName = await runStep('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
       code: 'UPDATE_BRANCH_FAILED',
@@ -325,28 +476,7 @@ function createWebUpdater({
       throw updateError('合并后工作区文件与远端更新不一致，请手动检查', 'UPDATE_WORKTREE_INCONSISTENT', 409);
     }
 
-    job.step = '安装项目依赖';
-    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    await runStep(npm, ['ci', '--no-audit', '--no-fund'], {
-      timeout: 300000,
-      code: 'UPDATE_INSTALL_FAILED',
-      message: '项目依赖安装失败',
-    });
-
-    job.step = '安装前端依赖';
-    await runStep(npm, ['ci', '--no-audit', '--no-fund'], {
-      cwd: path.join(root, 'web'),
-      timeout: 300000,
-      code: 'UPDATE_INSTALL_FAILED',
-      message: '前端依赖安装失败',
-    });
-
-    job.step = '构建前端';
-    await runStep(npm, ['run', 'build:web'], {
-      timeout: 300000,
-      code: 'UPDATE_BUILD_FAILED',
-      message: '前端构建失败',
-    });
+    await installDependenciesAndBuild();
 
     job.step = '校验构建后文件';
     const builtDirty = await runStep('git', ['-c', 'core.filemode=true', 'status', '--porcelain'], {
@@ -357,27 +487,84 @@ function createWebUpdater({
       throw updateError('构建后工作区文件发生变更，请手动检查', 'UPDATE_WORKTREE_INCONSISTENT', 409);
     }
 
-    if (autoRestart) {
-      job.status = 'restarting';
-      job.step = '重启服务';
-      job.message = '升级完成，服务正在重启';
-      job.finishedAt = now();
-      notifyComplete({ ok: true, job: { ...job }, latestVersion: latest, restarting: true });
-      schedule(() => {
-        try {
-          restart();
-        } catch (error) {
-          console.warn(`[update] 重启服务失败：${String(error?.message || error).slice(0, 120)}`);
-        }
-      }, 1200);
-      return;
+    finishUpgrade(latest);
+  }
+
+  async function performArchiveUpgrade() {
+    job.step = '下载远端更新';
+    let archive;
+    try {
+      archive = await download({ repo, branch, token });
+    } catch (error) {
+      if (error?.code) throw error;
+      throw updateError('下载远端更新包失败，请检查网络或更新源配置', 'UPDATE_DOWNLOAD_FAILED', 502);
+    }
+    if (!Buffer.isBuffer(archive) || !archive.length) {
+      throw updateError('远端更新包为空', 'UPDATE_SOURCE_INVALID', 502);
+    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-web-update-'));
+    let latest = '';
+    try {
+      job.step = '解压并校验远端版本';
+      let sourceRoot;
+      try {
+        sourceRoot = await extractUpdateArchive(archive, tempDir);
+      } catch (error) {
+        if (error?.code) throw error;
+        throw updateError('解压远端更新包失败', 'UPDATE_EXTRACT_FAILED', 502);
+      }
+      const webPackage = readExtractedPackage(sourceRoot, 'web/package.json', ' Web 版本文件');
+      latest = normalizeVersion(webPackage?.version);
+      if (!latest) throw updateError('远端版本号无效', 'UPDATE_SOURCE_INVALID', 502);
+      if (compareVersions(latest, current) <= 0) {
+        lastCheck = {
+          currentVersion: current,
+          latestVersion: latest,
+          updateAvailable: false,
+          checkedAt: now(),
+          repo,
+          branch,
+        };
+        throw updateError('当前已是最新版本', 'UPDATE_NOT_AVAILABLE', 409);
+      }
+      job.latestVersion = latest;
+      lastCheck = {
+        currentVersion: current,
+        latestVersion: latest,
+        updateAvailable: true,
+        checkedAt: now(),
+        repo,
+        branch,
+      };
+
+      job.step = '校验更新文件一致性';
+      const webLock = readExtractedPackage(sourceRoot, 'web/package-lock.json', ' Web 依赖锁文件');
+      const rootPackage = readExtractedPackage(sourceRoot, 'package.json', '项目版本文件');
+      const rootLock = readExtractedPackage(sourceRoot, 'package-lock.json', '项目依赖锁文件');
+      assertManifestConsistency(webPackage, webLock, 'web/package.json', 'web/package-lock.json');
+      assertManifestConsistency(rootPackage, rootLock, 'package.json', 'package-lock.json');
+
+      job.step = '同步远端代码';
+      try {
+        copyUpdateTree(sourceRoot, root);
+      } catch {
+        throw updateError('同步远端更新文件失败，请检查目录写入权限', 'UPDATE_SYNC_FAILED', 502);
+      }
+      const applied = readExtractedPackage(root, 'web/package.json', ' Web 版本文件');
+      if (normalizeVersion(applied?.version) !== latest) {
+        throw updateError('同步后 Web 版本校验失败', 'UPDATE_SYNC_FAILED', 502);
+      }
+    } finally {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
     }
 
-    job.status = 'done';
-    job.step = '升级完成';
-    job.message = '升级完成，请手动重启服务';
-    job.finishedAt = now();
-    notifyComplete({ ok: true, job: { ...job }, latestVersion: latest, restarting: false });
+    await installDependenciesAndBuild();
+    finishUpgrade(latest);
+  }
+
+  async function performUpgrade() {
+    if (!gitSupported()) return performArchiveUpgrade();
+    return performGitUpgrade();
   }
 
   function startUpgrade() {
