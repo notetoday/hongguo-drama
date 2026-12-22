@@ -99,6 +99,12 @@ img {
   inset: 0;
 }
 
+.reel-video-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .reel-video,
 .reel-poster {
   position: absolute;

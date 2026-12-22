@@ -27,6 +27,26 @@ const LOCKED_PLAY_ERROR_RE = /官方暂未开放|需在官方 App 观看|不在�
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
 
+const SHARED_VIDEO = (() => {
+  if (typeof document === 'undefined') return null;
+  const video = document.createElement('video');
+  video.className = 'reel-video';
+  video.setAttribute('playsinline', 'true');
+  video.setAttribute('webkit-playsinline', 'true');
+  video.setAttribute('x5-playsinline', 'true');
+  video.setAttribute('x5-video-player-type', 'h5');
+  video.setAttribute('x5-video-player-fullscreen', 'false');
+  video.setAttribute('x5-video-orientation', 'portrait');
+  video.setAttribute('referrerpolicy', 'no-referrer');
+  video.setAttribute('controlslist', 'nodownload noplaybackrate noremoteplayback nofullscreen');
+  video.playsInline = true;
+  video.webkitPlaysInline = true;
+  video.controls = false;
+  video.disablePictureInPicture = true;
+  video.disableRemotePlayback = true;
+  return video;
+})();
+
 const CLIENT_ID = (() => {
   try {
     const saved = localStorage.getItem('hg-client-id');
@@ -504,6 +524,8 @@ const Reel = memo(function Reel({
   onSelectSeason,
 }) {
   const videoRef = useRef(null);
+  const mediaHostRef = useRef(null);
+  const videoHandlersRef = useRef({});
   const progressRef = useRef(null);
   const [paused, setPaused] = useState(true);
   const [boostSpeed, setBoostSpeed] = useState(false);
@@ -545,6 +567,53 @@ const Reel = memo(function Reel({
     setFailedDirect('');
     setFailedStream('');
   }, [reel.key, directUrl, streamUrl]);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const host = mediaHostRef.current;
+    const video = SHARED_VIDEO;
+    if (!host || !video) return undefined;
+    videoRef.current = video;
+    registerVideo(reel.key, video);
+    if (video.parentNode !== host) host.appendChild(video);
+    const listeners = [
+      ['contextmenu', (event) => videoHandlersRef.current.contextmenu?.(event)],
+      ['play', (event) => videoHandlersRef.current.play?.(event)],
+      ['playing', (event) => videoHandlersRef.current.playing?.(event)],
+      ['volumechange', (event) => videoHandlersRef.current.volumechange?.(event)],
+      ['pause', (event) => videoHandlersRef.current.pause?.(event)],
+      ['timeupdate', (event) => videoHandlersRef.current.timeupdate?.(event)],
+      ['loadedmetadata', (event) => videoHandlersRef.current.loadedmetadata?.(event)],
+      ['ended', (event) => videoHandlersRef.current.ended?.(event)],
+      ['ratechange', (event) => videoHandlersRef.current.ratechange?.(event)],
+      ['error', (event) => videoHandlersRef.current.error?.(event)],
+    ];
+    for (const [name, listener] of listeners) video.addEventListener(name, listener);
+    return () => {
+      for (const [name, listener] of listeners) video.removeEventListener(name, listener);
+      if (video.parentNode === host) host.removeChild(video);
+      registerVideo(reel.key, null);
+      if (videoRef.current === video) videoRef.current = null;
+    };
+  }, [active, reel.key, registerVideo]);
+
+  useEffect(() => {
+    if (!active) return;
+    const video = SHARED_VIDEO;
+    if (!video) return;
+    video.className = `reel-video${landscape ? ' landscape' : ''}`;
+    video.preload = preload || 'auto';
+    if (reel.cover) video.poster = coverUrl(reel.cover);
+    else video.removeAttribute('poster');
+    if (!src) {
+      if (video.hasAttribute('src')) {
+        video.removeAttribute('src');
+        video.load();
+      }
+      return;
+    }
+    if (video.getAttribute('src') !== src) video.src = src;
+  }, [active, src, reel.cover, preload, landscape]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1042,6 +1111,86 @@ const Reel = memo(function Reel({
     }
   }
 
+  function handleVideoPlay() {
+    hasStartedPlayback = true;
+    setPaused(false);
+    setNeedsTap(false);
+    const video = videoRef.current;
+    const state = stallRef.current;
+    state.lastTime = video?.currentTime || 0;
+    state.lastAt = Date.now();
+    state.stuckSince = 0;
+    state.attempts = 0;
+    state.lastBuffered = 0;
+    syncSoundState(video);
+  }
+
+  function handleVideoPlaying() {
+    hasStartedPlayback = true;
+    errorRef.current = 0;
+    setPaused(false);
+    setFrameReady(true);
+    syncSoundState(videoRef.current);
+    triggerPrefetch();
+  }
+
+  function handleVideoVolumeChange(event) {
+    syncSoundState(event.currentTarget);
+  }
+
+  function handleVideoPause() {
+    stopPress();
+    setPaused(true);
+    const video = videoRef.current;
+    if (active && video) onProgress?.(reel, video.currentTime || 0, video.duration || 0);
+  }
+
+  function handleVideoLoadedMetadata(event) {
+    const video = event.currentTarget;
+    setLandscape(video.videoWidth > video.videoHeight);
+    if (!resumedRef.current) {
+      resumedRef.current = true;
+      const resume = Number(getResumeTime?.(reel)) || 0;
+      const total = video.duration || 0;
+      if (resume > 2 && (!total || resume < total - 8)) {
+        try {
+          video.currentTime = resume;
+        } catch {
+          // 部分浏览器在元数据阶段拒绝定位，忽略即可
+        }
+      }
+    }
+    handleTimeUpdate();
+  }
+
+  function handleVideoEnded() {
+    stopPress();
+    autoplayRef.current = false;
+    setPaused(true);
+    onEnded(reel);
+  }
+
+  function handleVideoRateChange(event) {
+    if (pressActiveRef.current && event.currentTarget.playbackRate !== 2) {
+      pressActiveRef.current = false;
+      setBoostSpeed(false);
+      event.currentTarget.playbackRate = baseRateRef.current || 1;
+    }
+  }
+
+  videoHandlersRef.current = {
+    contextmenu: (event) => event.preventDefault(),
+    play: handleVideoPlay,
+    playing: handleVideoPlaying,
+    volumechange: handleVideoVolumeChange,
+    pause: handleVideoPause,
+    timeupdate: handleTimeUpdate,
+    loadedmetadata: handleVideoLoadedMetadata,
+    ended: handleVideoEnded,
+    ratechange: handleVideoRateChange,
+    error: handleVideoError,
+  };
+
   return (
     <section
       className="reel"
@@ -1061,111 +1210,17 @@ const Reel = memo(function Reel({
         onPointerCancel={stopPress}
         onLostPointerCapture={stopPress}
       >
-        {src ? (
-          <>
-            <video
-              ref={(node) => {
-              videoRef.current = node;
-              registerVideo(reel.key, node);
-              if (node) {
-                node.setAttribute('playsinline', 'true');
-                node.setAttribute('webkit-playsinline', 'true');
-                node.setAttribute('x5-playsinline', 'true');
-                node.setAttribute('x5-video-player-type', 'h5');
-                node.playsInline = true;
-                node.webkitPlaysInline = true;
-                node.disableRemotePlayback = true;
-              }
-            }}
-            className={`reel-video${landscape ? ' landscape' : ''}`}
-            src={src}
-            poster={reel.cover ? coverUrl(reel.cover) : undefined}
-            referrerPolicy="no-referrer"
-            playsInline
-            controls={false}
-            disablePictureInPicture
-            controlsList="nodownload noplaybackrate noremoteplayback nofullscreen"
-            preload={preload || (active ? 'auto' : 'metadata')}
-            onContextMenu={(event) => event.preventDefault()}
-            onPlay={() => {
-              hasStartedPlayback = true;
-              setPaused(false);
-              setNeedsTap(false);
-              const video = videoRef.current;
-              const state = stallRef.current;
-              state.lastTime = video?.currentTime || 0;
-              state.lastAt = Date.now();
-              state.stuckSince = 0;
-              state.attempts = 0;
-              state.lastBuffered = 0;
-              syncSoundState(videoRef.current);
-            }}
-            onPlaying={() => {
-              hasStartedPlayback = true;
-              errorRef.current = 0;
-              setPaused(false);
-              setFrameReady(true);
-              syncSoundState(videoRef.current);
-              triggerPrefetch();
-            }}
-            onVolumeChange={(event) => syncSoundState(event.currentTarget)}
-            onPause={() => {
-              stopPress();
-              setPaused(true);
-              const video = videoRef.current;
-              if (active && video) onProgress?.(reel, video.currentTime || 0, video.duration || 0);
-            }}
-            onTimeUpdate={handleTimeUpdate}
-            onLoadedMetadata={(event) => {
-              const video = event.currentTarget;
-              setLandscape(video.videoWidth > video.videoHeight);
-              if (!resumedRef.current) {
-                resumedRef.current = true;
-                const resume = Number(getResumeTime?.(reel)) || 0;
-                const total = video.duration || 0;
-                if (resume > 2 && (!total || resume < total - 8)) {
-                  try {
-                    video.currentTime = resume;
-                  } catch {
-                    // 部分浏览器在元数据阶段拒绝定位，忽略即可
-                  }
-                }
-              }
-              handleTimeUpdate();
-            }}
-            onEnded={() => {
-              stopPress();
-              autoplayRef.current = false;
-              setPaused(true);
-              onEnded(reel);
-            }}
-            onRateChange={(event) => {
-              if (pressActiveRef.current && event.currentTarget.playbackRate !== 2) {
-                pressActiveRef.current = false;
-                setBoostSpeed(false);
-                event.currentTarget.playbackRate = baseRateRef.current || 1;
-              }
-            }}
-            onError={handleVideoError}
-            {...{
-              'webkit-playsinline': 'true',
-              'x5-playsinline': 'true',
-              'x5-video-player-type': 'h5',
-              'x5-video-player-fullscreen': 'false',
-              'x5-video-orientation': 'portrait',
-            }}
-            />
-            {reel.cover && !frameReady && (
-              <div
-                className="reel-cover-overlay"
-                style={{ backgroundImage: `url("${coverUrl(reel.cover)}")` }}
-              />
-            )}
-          </>
-        ) : (
+        <div className="reel-video-host" ref={mediaHostRef} />
+        {!src && (
           <div
             className="reel-poster"
             style={reel.cover ? { backgroundImage: `url("${coverUrl(reel.cover)}")` } : undefined}
+          />
+        )}
+        {src && reel.cover && !frameReady && (
+          <div
+            className="reel-cover-overlay"
+            style={{ backgroundImage: `url("${coverUrl(reel.cover)}")` }}
           />
         )}
 
