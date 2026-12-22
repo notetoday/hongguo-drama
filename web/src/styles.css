@@ -130,6 +130,17 @@ img {
   background: #000 center/cover no-repeat;
 }
 
+.reel-preload-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+  pointer-events: none;
+  z-index: 2;
+}
+
 .reel-video.landscape {
   object-fit: contain;
 }

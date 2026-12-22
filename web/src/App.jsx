@@ -47,6 +47,31 @@ const SHARED_VIDEO = (() => {
   return video;
 })();
 
+const PRELOAD_VIDEO = (() => {
+  if (typeof document === 'undefined') return null;
+  const video = document.createElement('video');
+  video.className = 'reel-preload-video';
+  video.muted = true;
+  video.defaultMuted = true;
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', 'true');
+  video.setAttribute('webkit-playsinline', 'true');
+  video.setAttribute('aria-hidden', 'true');
+  video.playsInline = true;
+  video.webkitPlaysInline = true;
+  video.controls = false;
+  video.disablePictureInPicture = true;
+  video.disableRemotePlayback = true;
+  return video;
+})();
+
+function playSourceUrl(play) {
+  if (!play) return '';
+  if (play.directUrl) return play.directUrl;
+  if (play.streamUrl) return play.streamUrl;
+  return play.status === 'ready' ? (play.url || '') : '';
+}
+
 const CLIENT_ID = (() => {
   try {
     const saved = localStorage.getItem('hg-client-id');
@@ -502,6 +527,8 @@ const Reel = memo(function Reel({
   active,
   suspended,
   preload,
+  preloadFrameReady,
+  onFrameReady,
   liked,
   fullscreen,
   onToggleFullscreen,
@@ -596,6 +623,18 @@ const Reel = memo(function Reel({
       if (videoRef.current === video) videoRef.current = null;
     };
   }, [active, reel.key, registerVideo]);
+
+  useEffect(() => {
+    if (!active || !preloadFrameReady || frameReady || !PRELOAD_VIDEO) return undefined;
+    const host = mediaHostRef.current;
+    if (!host) return undefined;
+    const video = PRELOAD_VIDEO;
+    video.className = 'reel-preload-video';
+    if (video.parentNode !== host) host.appendChild(video);
+    return () => {
+      if (video.parentNode === host) host.removeChild(video);
+    };
+  }, [active, preloadFrameReady, frameReady, reel.key]);
 
   useEffect(() => {
     if (!active) return;
@@ -1130,6 +1169,7 @@ const Reel = memo(function Reel({
     errorRef.current = 0;
     setPaused(false);
     setFrameReady(true);
+    onFrameReady?.(reel.key);
     syncSoundState(videoRef.current);
     triggerPrefetch();
   }
@@ -1471,6 +1511,8 @@ export default function App() {
     return [makeSeriesReel(sid, null, epIndex, { title, cover, description })];
   });
   const [activeIndex, setActiveIndex] = useState(0);
+  const [videoFrameKey, setVideoFrameKey] = useState('');
+  const [preloadFrame, setPreloadFrame] = useState({ key: '', src: '' });
   const [feedPage, setFeedPage] = useState(1);
   const [hasMore, setHasMore] = useState(() => !standaloneRef.current);
   const [feedLoading, setFeedLoading] = useState(false);
@@ -1680,7 +1722,47 @@ export default function App() {
   const activeNextPlayStatus = activeNextReel?.play?.status;
   const activeNextPlayError = activeNextReel?.play?.error;
   const activeNextVid = activeNextReel?.vid;
+  const activeNextSrc = playSourceUrl(activeNextReel?.play);
   const previousActiveReelRef = useRef(null);
+
+  const handleVideoFrameReady = useCallback((key) => {
+    setVideoFrameKey(key);
+    setPreloadFrame((prev) => (prev.key === key ? { key: '', src: '' } : prev));
+  }, []);
+
+  useEffect(() => {
+    const video = PRELOAD_VIDEO;
+    if (!video || !activeKey || !activeNextReel?.key || !activeNextSrc) return undefined;
+    if (videoFrameKey !== activeKey) return undefined;
+    if (preloadFrame.key === activeNextReel.key && preloadFrame.src === activeNextSrc) return undefined;
+    if (video.dataset.preloadKey === activeNextReel.key && video.dataset.preloadSrc === activeNextSrc) return undefined;
+    let cancelled = false;
+    const onReady = () => {
+      if (cancelled) return;
+      try { video.pause(); } catch {}
+      video.preload = 'none';
+      setPreloadFrame({ key: activeNextReel.key, src: activeNextSrc });
+    };
+    const onError = () => {
+      if (cancelled) return;
+      video.removeAttribute('src');
+      try { video.load(); } catch {}
+    };
+    video.addEventListener('loadeddata', onReady, { once: true });
+    video.addEventListener('error', onError, { once: true });
+    video.dataset.preloadKey = activeNextReel.key;
+    video.dataset.preloadSrc = activeNextSrc;
+    video.muted = true;
+    video.defaultMuted = true;
+    video.preload = 'auto';
+    video.src = activeNextSrc;
+    try { video.load(); } catch {}
+    return () => {
+      cancelled = true;
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('error', onError);
+    };
+  }, [activeKey, activeNextReel?.key, activeNextSrc, videoFrameKey, preloadFrame.key, preloadFrame.src]);
 
   const primePlayback = useCallback((targetKey, sourceKey) => {
     const target = videoRefs.current.get(targetKey);
@@ -4022,6 +4104,8 @@ export default function App() {
             active={index === activeIndex}
             suspended={isSuspended}
             preload={index <= activeIndex + 1 ? 'auto' : 'metadata'}
+            preloadFrameReady={preloadFrame.key === reel.key}
+            onFrameReady={handleVideoFrameReady}
             liked={likes.has(reel.key)}
             fullscreen={isFullscreen || pseudoFullscreen}
             onToggleFullscreen={toggleFullscreen}
