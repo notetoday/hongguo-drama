@@ -603,7 +603,7 @@ const Reel = memo(function Reel({
     if (!video) return;
     video.className = `reel-video${landscape ? ' landscape' : ''}`;
     video.preload = preload || 'auto';
-    if (reel.cover) video.poster = coverUrl(reel.cover);
+    if (reel.cover && !hasStartedPlayback) video.poster = coverUrl(reel.cover);
     else video.removeAttribute('poster');
     if (!src) {
       if (video.hasAttribute('src')) {
@@ -1217,7 +1217,7 @@ const Reel = memo(function Reel({
             style={reel.cover ? { backgroundImage: `url("${coverUrl(reel.cover)}")` } : undefined}
           />
         )}
-        {src && reel.cover && !frameReady && (
+        {src && reel.cover && !frameReady && !hasStartedPlayback && (
           <div
             className="reel-cover-overlay"
             style={{ backgroundImage: `url("${coverUrl(reel.cover)}")` }}
