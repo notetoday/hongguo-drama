@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 const CATEGORIES = [
   { id: 'real-drama', label: '推荐' },
@@ -23,14 +23,15 @@ function detectDirectPlayback() {
 
 let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
 const AUTO_RETRY_PLAY_DELAYS = [1200, 2500, 4500, 7000, 10000, 14000];
+const BUFFER_RELEASE_DELAY_MS = 450;
 const LOCKED_PLAY_ERROR_RE = /官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/;
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
 
-const SHARED_VIDEO = (() => {
+function createVideoElement(className) {
   if (typeof document === 'undefined') return null;
   const video = document.createElement('video');
-  video.className = 'reel-video';
+  video.className = className;
   video.setAttribute('playsinline', 'true');
   video.setAttribute('webkit-playsinline', 'true');
   video.setAttribute('x5-playsinline', 'true');
@@ -45,25 +46,49 @@ const SHARED_VIDEO = (() => {
   video.disablePictureInPicture = true;
   video.disableRemotePlayback = true;
   return video;
-})();
+}
 
-const PRELOAD_VIDEO = (() => {
-  if (typeof document === 'undefined') return null;
-  const video = document.createElement('video');
-  video.className = 'reel-preload-video';
-  video.muted = true;
-  video.defaultMuted = true;
-  video.setAttribute('muted', '');
-  video.setAttribute('playsinline', 'true');
-  video.setAttribute('webkit-playsinline', 'true');
-  video.setAttribute('aria-hidden', 'true');
-  video.playsInline = true;
-  video.webkitPlaysInline = true;
-  video.controls = false;
-  video.disablePictureInPicture = true;
-  video.disableRemotePlayback = true;
-  return video;
-})();
+// 双缓冲：主播放器负责出声播放，备用元素静音预加载下一集；切集时两者互换并直接起播，避免黑屏与首帧占位。
+const PRIMARY_VIDEO = createVideoElement('reel-video');
+const STANDBY_VIDEO = createVideoElement('reel-video');
+let ACTIVE_VIDEO = PRIMARY_VIDEO;
+let BUFFER_VIDEO = STANDBY_VIDEO;
+
+function getActiveVideo() {
+  return ACTIVE_VIDEO;
+}
+
+function getBufferVideo() {
+  return BUFFER_VIDEO;
+}
+
+function swapVideoElements() {
+  const previous = ACTIVE_VIDEO;
+  ACTIVE_VIDEO = BUFFER_VIDEO;
+  BUFFER_VIDEO = previous;
+  if (previous) {
+    try { previous.pause(); } catch {}
+    previous.muted = true;
+    previous.defaultMuted = true;
+    previous.setAttribute('muted', '');
+  }
+  if (ACTIVE_VIDEO) {
+    ACTIVE_VIDEO.className = 'reel-video';
+    ACTIVE_VIDEO.removeAttribute('aria-hidden');
+    ACTIVE_VIDEO.muted = false;
+    ACTIVE_VIDEO.defaultMuted = false;
+    ACTIVE_VIDEO.removeAttribute('muted');
+  }
+  return ACTIVE_VIDEO;
+}
+
+function adoptPreloadedVideo(reelKey, src) {
+  const standby = BUFFER_VIDEO;
+  if (!standby || !src) return null;
+  if (standby.dataset.preloadKey !== reelKey || standby.dataset.preloadSrc !== src) return null;
+  if (standby.dataset.preloadReady !== '1') return null;
+  return swapVideoElements();
+}
 
 function playSourceUrl(play) {
   if (!play) return '';
@@ -527,8 +552,6 @@ const Reel = memo(function Reel({
   active,
   suspended,
   preload,
-  preloadFrameReady,
-  onFrameReady,
   liked,
   fullscreen,
   onToggleFullscreen,
@@ -554,6 +577,7 @@ const Reel = memo(function Reel({
   const mediaHostRef = useRef(null);
   const videoHandlersRef = useRef({});
   const progressRef = useRef(null);
+  const srcRef = useRef('');
   const [paused, setPaused] = useState(true);
   const [boostSpeed, setBoostSpeed] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -587,6 +611,7 @@ const Reel = memo(function Reel({
   const streamSrc = streamUrl && failedStream !== streamUrl ? streamUrl : '';
   const localSrc = reel.play?.status === 'ready' ? reel.play.url : null;
   const src = directSrc || streamSrc || localSrc;
+  srcRef.current = src;
   const loading = !src && reel.play?.status !== 'error';
   const error = !src && reel.play?.status === 'error' ? reel.play.error : null;
 
@@ -595,10 +620,10 @@ const Reel = memo(function Reel({
     setFailedStream('');
   }, [reel.key, directUrl, streamUrl]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return undefined;
     const host = mediaHostRef.current;
-    const video = SHARED_VIDEO;
+    const video = adoptPreloadedVideo(reel.key, srcRef.current) || getActiveVideo();
     if (!host || !video) return undefined;
     videoRef.current = video;
     registerVideo(reel.key, video);
@@ -618,27 +643,14 @@ const Reel = memo(function Reel({
     for (const [name, listener] of listeners) video.addEventListener(name, listener);
     return () => {
       for (const [name, listener] of listeners) video.removeEventListener(name, listener);
-      if (video.parentNode === host) host.removeChild(video);
       registerVideo(reel.key, null);
       if (videoRef.current === video) videoRef.current = null;
     };
   }, [active, reel.key, registerVideo]);
 
-  useEffect(() => {
-    if (!active || !preloadFrameReady || frameReady || !PRELOAD_VIDEO) return undefined;
-    const host = mediaHostRef.current;
-    if (!host) return undefined;
-    const video = PRELOAD_VIDEO;
-    video.className = 'reel-preload-video';
-    if (video.parentNode !== host) host.appendChild(video);
-    return () => {
-      if (video.parentNode === host) host.removeChild(video);
-    };
-  }, [active, preloadFrameReady, frameReady, reel.key]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
-    const video = SHARED_VIDEO;
+    const video = getActiveVideo();
     if (!video) return;
     video.className = `reel-video${landscape ? ' landscape' : ''}`;
     video.preload = preload || 'auto';
@@ -646,13 +658,25 @@ const Reel = memo(function Reel({
     else video.removeAttribute('poster');
     if (!src) {
       if (video.hasAttribute('src')) {
+        video.dataset.preloadKey = '';
+        video.dataset.preloadSrc = '';
+        video.dataset.preloadReady = '';
         video.removeAttribute('src');
         video.load();
       }
       return;
     }
-    if (video.getAttribute('src') !== src) video.src = src;
-  }, [active, src, reel.cover, preload, landscape]);
+    if (video.getAttribute('src') !== src) {
+      video.dataset.preloadKey = reel.key;
+      video.dataset.preloadSrc = src;
+      video.dataset.preloadReady = video.readyState >= 2 ? '1' : '';
+      video.src = src;
+    } else {
+      video.dataset.preloadKey = reel.key;
+      video.dataset.preloadSrc = src;
+      if (video.readyState >= 2) video.dataset.preloadReady = '1';
+    }
+  }, [active, src, reel.key, reel.cover, preload, landscape]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -697,6 +721,20 @@ const Reel = memo(function Reel({
   }, [src]);
 
   useEffect(() => {
+    if (!active || !src) return;
+    const video = videoRef.current;
+    if (!video || video.readyState < 1) return;
+    if (video.videoWidth && video.videoHeight) setLandscape(video.videoWidth > video.videoHeight);
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    const resume = Number(getResumeTime?.(reel)) || 0;
+    const total = video.duration || 0;
+    if (resume > 2 && (!total || resume < total - 8)) {
+      try { video.currentTime = resume; } catch {}
+    }
+  }, [active, src, getResumeTime, reel]);
+
+  useEffect(() => {
     if (!active) setSpeedOpen(false);
   }, [active]);
 
@@ -711,8 +749,18 @@ const Reel = memo(function Reel({
       setFrameReady(false);
       return undefined;
     }
+    const markReady = () => {
+      if (video.dataset.preloadKey === reel.key && video.dataset.preloadSrc === src) {
+        video.dataset.preloadReady = '1';
+      }
+      if (video.videoWidth && video.videoHeight) setLandscape(video.videoWidth > video.videoHeight);
+      setFrameReady(true);
+    };
+    if (video.readyState >= 2) {
+      markReady();
+      return undefined;
+    }
     setFrameReady(false);
-    const markReady = () => setFrameReady(true);
     let frameId;
     if (typeof video.requestVideoFrameCallback === 'function') {
       frameId = video.requestVideoFrameCallback(markReady);
@@ -724,7 +772,7 @@ const Reel = memo(function Reel({
       }
       video.removeEventListener('loadeddata', markReady);
     };
-  }, [src]);
+  }, [src, reel.key]);
 
   function clearAutoplayTimers() {
     for (const id of autoplayTimersRef.current) window.clearTimeout(id);
@@ -1172,7 +1220,6 @@ const Reel = memo(function Reel({
     errorRef.current = 0;
     setPaused(false);
     setFrameReady(true);
-    onFrameReady?.(reel.key);
     const video = videoRef.current;
     if (video && !mutedByAutoplayRef.current && video.muted) {
       try { video.muted = false; } catch {}
@@ -1323,7 +1370,7 @@ const Reel = memo(function Reel({
           </div>
         )}
 
-        {src && paused && (
+        {active && src && paused && (
           <div className="tap-play">
             <PlayIcon />
             {needsTap && <span className="tap-play-hint">点击继续播放</span>}
@@ -1518,8 +1565,6 @@ export default function App() {
     return [makeSeriesReel(sid, null, epIndex, { title, cover, description })];
   });
   const [activeIndex, setActiveIndex] = useState(0);
-  const [videoFrameKey, setVideoFrameKey] = useState('');
-  const [preloadFrame, setPreloadFrame] = useState({ key: '', src: '' });
   const [feedPage, setFeedPage] = useState(1);
   const [hasMore, setHasMore] = useState(() => !standaloneRef.current);
   const [feedLoading, setFeedLoading] = useState(false);
@@ -1732,44 +1777,54 @@ export default function App() {
   const activeNextSrc = playSourceUrl(activeNextReel?.play);
   const previousActiveReelRef = useRef(null);
 
-  const handleVideoFrameReady = useCallback((key) => {
-    setVideoFrameKey(key);
-    setPreloadFrame((prev) => (prev.key === key ? { key: '', src: '' } : prev));
-  }, []);
-
   useEffect(() => {
-    const video = PRELOAD_VIDEO;
+    const video = getBufferVideo();
     if (!video || !activeKey || !activeNextReel?.key || !activeNextSrc) return undefined;
-    if (videoFrameKey !== activeKey) return undefined;
-    if (preloadFrame.key === activeNextReel.key && preloadFrame.src === activeNextSrc) return undefined;
-    if (video.dataset.preloadKey === activeNextReel.key && video.dataset.preloadSrc === activeNextSrc) return undefined;
+    const same = video.dataset.preloadKey === activeNextReel.key && video.dataset.preloadSrc === activeNextSrc;
+    if (same && video.dataset.preloadReady === '1') return undefined;
     let cancelled = false;
+    let timer = null;
     const onReady = () => {
       if (cancelled) return;
-      try { video.pause(); } catch {}
-      video.preload = 'none';
-      setPreloadFrame({ key: activeNextReel.key, src: activeNextSrc });
+      video.dataset.preloadKey = activeNextReel.key;
+      video.dataset.preloadSrc = activeNextSrc;
+      video.dataset.preloadReady = '1';
     };
     const onError = () => {
       if (cancelled) return;
+      video.dataset.preloadReady = '';
       video.removeAttribute('src');
       try { video.load(); } catch {}
     };
-    video.addEventListener('loadeddata', onReady, { once: true });
-    video.addEventListener('error', onError, { once: true });
-    video.dataset.preloadKey = activeNextReel.key;
-    video.dataset.preloadSrc = activeNextSrc;
-    video.muted = true;
-    video.defaultMuted = true;
-    video.preload = 'auto';
-    video.src = activeNextSrc;
-    try { video.load(); } catch {}
+    const start = () => {
+      if (cancelled) return;
+      if (video.parentNode) video.parentNode.removeChild(video);
+      video.addEventListener('loadeddata', onReady, { once: true });
+      video.addEventListener('error', onError, { once: true });
+      if (!same) {
+        try { video.pause(); } catch {}
+        video.dataset.preloadKey = activeNextReel.key;
+        video.dataset.preloadSrc = activeNextSrc;
+        video.dataset.preloadReady = '';
+        video.muted = true;
+        video.defaultMuted = true;
+        video.setAttribute('muted', '');
+        video.preload = 'auto';
+        video.src = activeNextSrc;
+        try { video.load(); } catch {}
+      } else if (video.readyState >= 2) {
+        onReady();
+      }
+    };
+    if (video.parentNode) timer = window.setTimeout(start, BUFFER_RELEASE_DELAY_MS);
+    else start();
     return () => {
       cancelled = true;
+      if (timer) window.clearTimeout(timer);
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('error', onError);
     };
-  }, [activeKey, activeNextReel?.key, activeNextSrc, videoFrameKey, preloadFrame.key, preloadFrame.src]);
+  }, [activeKey, activeNextReel?.key, activeNextSrc]);
 
   const primePlayback = useCallback((targetKey, sourceKey) => {
     const target = videoRefs.current.get(targetKey);
@@ -4111,8 +4166,6 @@ export default function App() {
             active={index === activeIndex}
             suspended={isSuspended}
             preload={index <= activeIndex + 1 ? 'auto' : 'metadata'}
-            preloadFrameReady={preloadFrame.key === reel.key}
-            onFrameReady={handleVideoFrameReady}
             liked={likes.has(reel.key)}
             fullscreen={isFullscreen || pseudoFullscreen}
             onToggleFullscreen={toggleFullscreen}
