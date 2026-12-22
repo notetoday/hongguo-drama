@@ -58,7 +58,7 @@
 ## 持久化与账号
 
 - 本地账号、登录会话、系统设置、审计日志、运行指标与红果加密登录态统一持久化到 `web/.data/hongguo.db`（SQLite，WAL；`WEB_DB_PATH` 可覆盖，`WEB_DATA_DIR` 控制数据目录）。首次启动从旧 JSON／`account-session.bin` 导入并保留旧文件备份。
-- 修改表结构时同步更新 `ensureSchema` 的增量迁移，并为迁移与读写补充 `node:test` 测试。
+- 修改表结构时在 `src/native/sqlite-store.js` 的 `SCHEMA_MIGRATIONS` 追加新的 `PRAGMA user_version` 版本迁移（旧版本数据库启动时按版本顺序事务执行），并为迁移与读写补充 `node:test` 测试。
 - 普通用户注册用户名只能是 3–24 位英文字母、数字或下划线，禁止中文；同时禁止实际管理员账号名及 admin、administrator、root、system、official、support、管理员、官方、客服、系统、站长、版主、后台、超管等保留词（忽略大小写、空格与符号变体）。既有中文用户名仍应允许登录。
 - 登录后可设置 1–24 位中文昵称（允许中文、字母、数字、下划线、短横线，可留空恢复用户名）。
 
