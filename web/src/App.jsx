@@ -1155,6 +1155,9 @@ const Reel = memo(function Reel({
     setPaused(false);
     setNeedsTap(false);
     const video = videoRef.current;
+    if (video && !mutedByAutoplayRef.current && video.muted) {
+      try { video.muted = false; } catch {}
+    }
     const state = stallRef.current;
     state.lastTime = video?.currentTime || 0;
     state.lastAt = Date.now();
@@ -1170,7 +1173,11 @@ const Reel = memo(function Reel({
     setPaused(false);
     setFrameReady(true);
     onFrameReady?.(reel.key);
-    syncSoundState(videoRef.current);
+    const video = videoRef.current;
+    if (video && !mutedByAutoplayRef.current && video.muted) {
+      try { video.muted = false; } catch {}
+    }
+    syncSoundState(video);
     triggerPrefetch();
   }
 
