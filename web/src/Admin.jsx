@@ -368,7 +368,12 @@ export default function AdminApp() {
           ]);
           if (!cancelled) {
             setSettingsData(data);
-            setUpdateData(updateInfo);
+            setUpdateData((previous) => {
+              const previousAt = Number(previous?.check?.checkedAt) || 0;
+              const nextAt = Number(updateInfo?.check?.checkedAt) || 0;
+              if (previousAt > nextAt) return { ...updateInfo, check: previous.check };
+              return updateInfo;
+            });
             setSettingsForm({
               cacheMaxGB: (Number(data.settings?.cacheMaxBytes || 0) / 1024 / 1024 / 1024).toFixed(2),
               maxJobs: data.settings?.maxJobs ?? 2,
