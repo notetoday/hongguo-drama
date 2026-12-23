@@ -593,8 +593,6 @@ const Reel = memo(function Reel({
   onPrefetch,
   playRate,
   onPlayRateChange,
-  seasons,
-  onSelectSeason,
 }) {
   const videoRef = useRef(null);
   const mediaHostRef = useRef(null);
@@ -1560,27 +1558,6 @@ const Reel = memo(function Reel({
             </button>
           )}
         </div>
-        {seasons && seasons.length > 1 && (
-          <div className="reel-seasons" role="navigation" aria-label="多季切换">
-            {seasons.map((season) => {
-              const current = String(season.sid) === String(reel.sid);
-              return (
-                <button
-                  key={season.sid}
-                  type="button"
-                  className={`reel-season-pill${current ? ' active' : ''}`}
-                  disabled={current}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (!current) onSelectSeason?.(season);
-                  }}
-                >
-                  第{season.season || 1}季
-                </button>
-              );
-            })}
-          </div>
-        )}
         <p className={`desc ${expanded ? 'expanded' : ''}`} onClick={() => setExpanded((value) => !value)}>
           {reel.description || '这部漫潮短剧正在热播，下滑继续发现更多好剧。'}
         </p>
@@ -3738,16 +3715,6 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, searchKeyword]);
 
-  const switchPlayerSeason = useCallback((season) => {
-    const targetSid = String(season?.sid || '');
-    if (!targetSid || targetSid === String(activeReel?.sid || '')) return;
-    openEpisode(targetSid, 1, {
-      title: season.title || '',
-      cover: season.cover || '',
-      total: Number(season.total) || 0,
-    });
-  }, [activeReel?.sid, openEpisode]);
-
   useEffect(() => {
     if (!searchOpen || !searchResults.length) return undefined;
     const matched = searchResults.filter((item) => (
@@ -4263,8 +4230,6 @@ export default function App() {
             onPrefetch={prefetchNextEpisode}
             playRate={playRate}
             onPlayRateChange={changePlayRate}
-            seasons={index === activeIndex ? activeSeasons : undefined}
-            onSelectSeason={switchPlayerSeason}
           />
         ))}
         {feedLoading && reels.length === 0 && (

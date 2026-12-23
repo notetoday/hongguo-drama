@@ -2680,31 +2680,3 @@ img {
   background: rgba(254, 44, 85, 0.16);
 }
 
-.reel-seasons {
-  display: flex;
-  gap: 6px;
-  max-width: 100%;
-  margin: 6px 0 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.reel-seasons::-webkit-scrollbar {
-  display: none;
-}
-
-.reel-season-pill {
-  flex: none;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-  font-size: 12px;
-}
-
-.reel-season-pill.active {
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
-}
-
