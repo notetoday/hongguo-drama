@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const {
   createAccountService, secureSessionStore, parseQr, parseHistory, parseFavorites,
   parseBookshelfFolders, parseBookshelfFolderItem, mergeFavorites,
-  favoriteUpdatePayload, folderMovePayload, folderRemovePayload, safeMessage,
+  favoriteUpdatePayload, folderMovePayload, folderRemovePayload, historyDeletePayload, safeMessage,
 } = require('./account-session');
 const { preserveLargeJsonIntegers } = require('./app-source');
 
@@ -719,6 +719,11 @@ test('playback upload is opt-in, preserves IDs and milliseconds, and isolates se
       if (url.includes('/read_progress/list/')) return { code: 0, data: { video_data: [
         { series_id: series.series_id, vid: series.episodes[0].vid, vid_index: 1, current_play_time: 8000, last_watch_time: 1700000001 },
       ] } };
+      if (url.includes('/read_history/update/')) {
+        assert.equal(request.method, 'POST');
+        assert.match(String(request.data || ''), /"is_delete":false/);
+        return { code: accept ? 0 : 7, data: null };
+      }
       assert.equal(new URL(url).pathname, '/reading/bookapi/read_progress/upload/v1/');
       assert.equal(request.method, 'POST');
       uploads.push(JSON.parse(request.data));
@@ -1152,6 +1157,10 @@ test('uploadLocalHistory uploads newer Hongguo records, skips newer cloud record
           uploadedPayloads.push(JSON.parse(Buffer.from(options.data).toString('utf8')));
           return { code: 0, data: null };
         }
+        if (url.includes('/read_history/update/')) {
+          assert.match(Buffer.from(options.data).toString('utf8'), /"is_delete":false/);
+          return { code: 0, data: null };
+        }
         throw new Error(`Unexpected account request: ${url}`);
       },
     });
@@ -1259,6 +1268,10 @@ test('uploadLocalHistory skips unverified records when cloud progress hits 50-it
           uploadedPayloads.push(JSON.parse(Buffer.from(options.data).toString('utf8')));
           return { code: 0, data: null };
         }
+        if (url.includes('/read_history/update/')) {
+          assert.match(Buffer.from(options.data).toString('utf8'), /"is_delete":false/);
+          return { code: 0, data: null };
+        }
         throw new Error(`Unexpected account request: ${url}`);
       },
     });
@@ -1281,5 +1294,308 @@ test('uploadLocalHistory skips unverified records when cloud progress hits 50-it
     assert.equal(result.failed, 0);
     assert.equal(uploadedPayloads.length, 1);
     assert.deepEqual(uploadedPayloads[0].books.map(b => b.book_id), ['7000000000000001000']);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('parseHistory filters soft-deleted variants without dropping string zero flags', () => {
+  const rows = parseHistory({
+    code: 0,
+    data: {
+      data_list: [
+        { book_id: '7001', book_name: '保留剧', vid: '8001', vid_index: 2, is_delete: '0', read_timestamp_ms: 1700000002000 },
+        { book_id: '7002', book_name: '数字软删', vid: '8002', vid_index: 1, is_delete: 1, read_timestamp_ms: 1700000003000 },
+        { book_id: '7003', book_name: '布尔软删', vid: '8003', vid_index: 1, is_deleted: true, read_timestamp_ms: 1700000004000 },
+        { book_id: '7004', book_name: '状态软删', vid: '8004', vid_index: 1, delete_status: 1, read_timestamp_ms: 1700000005000 },
+      ],
+    },
+  });
+  assert.deepEqual(rows.map(row => row.series_id), ['7001']);
+});
+
+test('refreshHistory does not resurrect App-deleted series lingering in read_progress', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-history-deleted-'));
+  try {
+    const service = createAccountService({
+      filePath: path.join(root, 'session.bin'), safeStorage: fakeEncryption(),
+      webRequest: async () => webPayload({ user_id_str: '42', name: '测试账号' }),
+      identityRequest: async () => ({ device_id: '1', iid: '2', cdid: '00000000-0000-4000-8000-000000000003' }),
+      accountRequest: async url => {
+        if (url.includes('/read_history/list/')) {
+          return {
+            code: 0,
+            data: {
+              data_list: [
+                { book_id: '7000000000000000011', book_name: '仍在观看', vid: '7000000000000000111', vid_index: 1, current_play_position: 5000, read_timestamp_ms: 1700000000000 },
+              ],
+            },
+          };
+        }
+        if (url.includes('/read_progress/list/')) {
+          return {
+            code: 0,
+            data: {
+              video_data: [
+                { series_id: '7000000000000000011', vid: '7000000000000000112', vid_index: 3, current_play_time: 18000, last_watch_time: 1700000005 },
+                { series_id: '7000000000000000099', vid: '7000000000000000199', vid_index: 8, current_play_time: 42000, last_watch_time: 1700000009 },
+              ],
+            },
+          };
+        }
+        throw new Error(`Unexpected account request: ${url}`);
+      },
+    });
+    await service.completeWebLogin('sessionid=fixture');
+    const result = await service.history({ refresh: true });
+    assert.equal(result.success, true);
+    assert.deepEqual(result.results.map(row => row.series_id), ['7000000000000000011']);
+    assert.equal(result.results[0].series_title, '仍在观看');
+    assert.equal(result.results[0].vid_index, 3);
+    assert.equal(result.results[0].currentTime, 18);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('historyDeletePayload preserves 19-digit IDs and deleteHistory verifies readback and clears pending', async () => {
+  const payload = historyDeletePayload([
+    { series_id: '7491234567890123457', episode_id: '7491234567890123499', vid_index: 4, currentTime: 12.5, updatedAt: 1700000000000 },
+  ], 1700000009999);
+  assert.match(payload, /"book_id":7491234567890123457,/);
+  assert.match(payload, /"vid":7491234567890123499,/);
+  assert.match(payload, /"is_delete":true,"use_soft_delete":true/);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-history-delete-'));
+  try {
+    let cloudRows = [
+      { book_id: '7491234567890123457', book_name: '待删剧集', vid: '7491234567890123499', vid_index: 4, current_play_position: 12500, read_timestamp_ms: 1700000000000 },
+      { book_id: '7491234567890123458', book_name: '保留剧集', vid: '7491234567890123500', vid_index: 2, current_play_position: 6000, read_timestamp_ms: 1699999999000 },
+    ];
+    let rejectRemoval = false;
+    const rawBodies = [];
+    const service = createAccountService({
+      filePath: path.join(root, 'session.bin'), safeStorage: fakeEncryption(), now: () => 1700000010000,
+      webRequest: async () => webPayload({ user_id_str: '42', name: '测试账号' }),
+      identityRequest: async () => ({ device_id: '1', iid: '2', cdid: '00000000-0000-4000-8000-000000000003' }),
+      accountRequest: async (url, req) => {
+        if (url.includes('/read_history/list/')) return { code: 0, data: { data_list: cloudRows } };
+        if (url.includes('/read_progress/list/')) return { code: 0, data: { video_data: [
+          { series_id: '7491234567890123457', vid: '7491234567890123499', vid_index: 4, current_play_time: 12500, last_watch_time: 1700000000 },
+        ] } };
+        if (url.includes('/read_progress/upload/')) return { code: 7, data: null };
+        if (url.includes('/read_history/update/')) {
+          const text = Buffer.from(req.data).toString('utf8');
+          rawBodies.push(text);
+          if (!rejectRemoval) {
+            const ids = [...text.matchAll(/"book_id":(\d+)/g)].map(match => match[1]);
+            cloudRows = cloudRows.filter(row => !ids.includes(row.book_id));
+          }
+          return { code: 0, data: null };
+        }
+        throw new Error(`Unexpected account request: ${url}`);
+      },
+    });
+    await service.completeWebLogin('sessionid=fixture');
+    const { syncId } = service.setProgressSync('42', true).progress;
+    await service.reportProgress(syncId, {
+      series_id: '7491234567890123457',
+      series_title: '待删剧集',
+      episodes: [{ vid_index: 4, vid: '7491234567890123499' }],
+    }, 4, 15, 60);
+    assert.equal((await service.status()).progress.pending, 1);
+
+    const deleted = await service.deleteHistory(['7491234567890123457']);
+    assert.equal(deleted.success, true);
+    assert.equal(deleted.confirmed, true);
+    assert.deepEqual(deleted.deletedIds, ['7491234567890123457']);
+    assert.deepEqual(deleted.results.map(row => row.series_id), ['7491234567890123458']);
+    assert.equal((await service.status()).progress.pending, 0);
+    assert.match(rawBodies[0], /"book_id":7491234567890123457/);
+
+    rejectRemoval = true;
+    const unconfirmed = await service.deleteHistory(['7491234567890123458']);
+    assert.equal(unconfirmed.success, false);
+    assert.equal(unconfirmed.confirmed, false);
+    assert.deepEqual(unconfirmed.remainingIds, ['7491234567890123458']);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('deleteHistory verifies against untruncated cloud history (>50 rows) and rejects partial reads', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-history-delete-51-'));
+  try {
+    const makeRow = (idx) => ({
+      book_id: String(7491234567890120000n + BigInt(idx)),
+      book_name: `剧集 ${idx}`,
+      vid: String(7491234567890220000n + BigInt(idx)),
+      vid_index: 1,
+      current_play_position: 5000,
+      read_timestamp_ms: 1700000000000 - idx * 1000,
+    });
+    let cloudRows = Array.from({ length: 51 }, (_, idx) => makeRow(idx));
+    const target51 = cloudRows[50].book_id;
+    let actuallyDelete = false;
+    let historyHasMore = false;
+    let failHistoryRead = false;
+
+    const service = createAccountService({
+      filePath: path.join(root, 'session.bin'), safeStorage: fakeEncryption(), now: () => 1700000010000,
+      webRequest: async () => webPayload({ user_id_str: '42', name: '测试账号' }),
+      identityRequest: async () => ({ device_id: '1', iid: '2', cdid: '00000000-0000-4000-8000-000000000003' }),
+      accountRequest: async (url, req) => {
+        if (url.includes('/read_history/list/')) {
+          if (failHistoryRead) throw new Error('history temporarily unavailable');
+          return { code: 0, data: { data_list: cloudRows, has_more: historyHasMore } };
+        }
+        if (url.includes('/read_progress/list/')) return { code: 0, data: { video_data: [] } };
+        if (url.includes('/read_history/update/')) {
+          if (actuallyDelete) {
+            const text = Buffer.from(req.data).toString('utf8');
+            const ids = [...text.matchAll(/"book_id":(\d+)/g)].map(match => match[1]);
+            cloudRows = cloudRows.filter(row => !ids.includes(row.book_id));
+          }
+          return { code: 0, data: null };
+        }
+        throw new Error(`Unexpected account request: ${url}`);
+      },
+    });
+    await service.completeWebLogin('sessionid=fixture');
+
+    // 1. 目标记录排在第 51 位（掉出界面前 50），服务端未真正删除：绝不能误报已删除
+    const stillThere = await service.deleteHistory([target51]);
+    assert.equal(stillThere.results.length, 50);
+    assert.equal(stillThere.success, false);
+    assert.equal(stillThere.confirmed, false);
+    assert.equal(stillThere.deleted, 0);
+    assert.deepEqual(stillThere.deletedIds, []);
+    assert.deepEqual(stillThere.remainingIds, [target51]);
+    assert.match(stillThere.error, /未确认删除/);
+
+    // 2. 服务端真正删除了第 51 条：完整历史中已消失，确认删除成功
+    actuallyDelete = true;
+    const confirmed = await service.deleteHistory([target51]);
+    assert.equal(confirmed.results.length, 50);
+    assert.equal(confirmed.success, true);
+    assert.equal(confirmed.confirmed, true);
+    assert.equal(confirmed.deleted, 1);
+    assert.deepEqual(confirmed.deletedIds, [target51]);
+    assert.deepEqual(confirmed.remainingIds, []);
+
+    // 3. 只读到部分云端记录（has_more=true）：即便目标不在当前页里，也必须返回未确认删除
+    historyHasMore = true;
+    const partialHasMore = await service.deleteHistory([cloudRows[0].book_id]);
+    assert.equal(partialHasMore.success, false);
+    assert.equal(partialHasMore.confirmed, false);
+    assert.equal(partialHasMore.deleted, 0);
+    assert.deepEqual(partialHasMore.deletedIds, []);
+    assert.match(partialHasMore.error, /未确认删除/);
+
+    // 4. read_history 接口失败（仅读到 read_progress）：必须返回未确认删除
+    historyHasMore = false;
+    failHistoryRead = true;
+    const historyUnavailable = await service.deleteHistory([cloudRows[0].book_id]);
+    assert.equal(historyUnavailable.success, false);
+    assert.equal(historyUnavailable.confirmed, false);
+    assert.equal(historyUnavailable.deleted, 0);
+    assert.deepEqual(historyUnavailable.deletedIds, []);
+    assert.match(historyUnavailable.error, /未确认删除/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('parsers reject all-zero series IDs so invalid rows cannot linger undeletable', () => {
+  const historyRows = parseHistory({
+    code: 0,
+    data: {
+      data_list: [
+        { book_id: '0', book_name: '坏记录', vid: '9001', vid_index: 1, read_timestamp_ms: 1700000000000 },
+        { book_id: '1001', book_name: '正常剧集', vid: '9002', vid_index: 1, read_timestamp_ms: 1700000000000 },
+      ],
+    },
+  });
+  assert.deepEqual(historyRows.map(row => row.series_id), ['1001']);
+
+  const favRows = parseFavorites({
+    code: 0,
+    data: {
+      video_shelf_info: [
+        { series_id: '0', series_title: '坏收藏' },
+        { series_id: '2001', series_title: '正常收藏' },
+      ],
+    },
+  });
+  assert.deepEqual(favRows.map(row => row.series_id), ['2001']);
+});
+
+test('parsePassportProfile prefers screen_name and enriches placeholder nicknames from App profile', async () => {
+  const { parsePassportProfile, historyUpsertPayload } = require('./account-session');
+  const parsed = parsePassportProfile({ message: 'success', data: { user_id_str: '9988', name: '用户2827905767718', screen_name: '真实昵称' } });
+  assert.equal(parsed.nickname, '真实昵称');
+
+  const upsert = historyUpsertPayload([{
+    book_id: '7000000000000000123',
+    item_id: '7000000000000000456',
+    vid_index: 3,
+    current_play_time: 12000,
+    read_timestamp_ms: 1700000001000,
+  }], 1700000002000);
+  assert.match(upsert, /"book_id":7000000000000000123/);
+  assert.match(upsert, /"vid":7000000000000000456/);
+  assert.match(upsert, /"is_delete":false/);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-profile-enrich-'));
+  try {
+    let identityCalls = 0;
+    const service = createAccountService({
+      filePath: path.join(root, 'session.bin'), safeStorage: fakeEncryption(),
+      webRequest: async () => webPayload({ user_id_str: '42', name: '用户2827905767718' }),
+      identityRequest: async () => { identityCalls++; return { device_id: '1', iid: '2', cdid: '00000000-0000-4000-8000-000000000003' }; },
+      accountRequest: async (url) => {
+        if (url.includes('/read_history/list/')) return { code: 0, data: { data_list: [] } };
+        if (url.includes('/read_progress/list/')) return { code: 0, data: { video_data: [] } };
+        if (url.includes('/reading/user/profile/get/v')) {
+          return { code: 0, data: { user_info: { user_id_str: '42', screen_name: '红果官方昵称' } } };
+        }
+        throw new Error(`Unexpected account request: ${url}`);
+      },
+    });
+    const signedIn = await service.completeWebLogin('sessionid=fixture');
+    assert.equal(identityCalls, 0);
+    assert.equal(signedIn.account.nickname, '用户2827905767718');
+    const refreshed = await service.history({ refresh: true });
+    assert.equal(refreshed.account.nickname, '红果官方昵称');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('uploadLocalHistory retries only read_history/update without duplicating read_progress/upload', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-upload-split-'));
+  try {
+    let progressUploads = 0;
+    let historyUpdates = 0;
+    const service = createAccountService({
+      filePath: path.join(root, 'session.bin'), safeStorage: fakeEncryption(), now: () => 1700000005000,
+      webRequest: async () => webPayload({ user_id_str: '42', name: '测试账号' }),
+      identityRequest: async () => ({ device_id: '1', iid: '2', cdid: '00000000-0000-4000-8000-000000000003' }),
+      accountRequest: async (url, options) => {
+        if (url.includes('/read_history/list/')) return { code: 0, data: { data_list: [] } };
+        if (url.includes('/read_progress/list/')) return { code: 0, data: { video_data: [] } };
+        if (url.includes('/read_progress/upload/')) {
+          progressUploads++;
+          return { code: 0, data: null };
+        }
+        if (url.includes('/read_history/update/')) {
+          historyUpdates++;
+          const body = Buffer.from(options.data).toString('utf8');
+          if (historyUpdates === 1) return { code: 7, data: null };
+          if (body.includes('7000000000000000022')) return { code: 7, data: null };
+          return { code: 0, data: null };
+        }
+        throw new Error(`Unexpected account request: ${url}`);
+      },
+    });
+    await service.completeWebLogin('sessionid=fixture');
+    const result = await service.uploadLocalHistory('42', [
+      { series_id: '7000000000000000021', series_title: '剧一', item_id: '7000000000000000121', vid_index: 1, currentTime: 10, duration: 60, total: 10, updatedAt: 1700000001000 },
+      { series_id: '7000000000000000022', series_title: '剧二', item_id: '7000000000000000122', vid_index: 2, currentTime: 20, duration: 60, total: 10, updatedAt: 1700000002000 },
+    ]);
+    assert.equal(progressUploads, 1);
+    assert.equal(historyUpdates, 3);
+    assert.equal(result.uploaded, 1);
+    assert.equal(result.failed, 1);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
