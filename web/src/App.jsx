@@ -490,6 +490,28 @@ function mapRemoteComments(comments) {
   })).filter((item) => item.text);
 }
 
+function mergeSeasons(local, remote) {
+  const map = new Map();
+  for (const item of [...(local || []), ...(remote || [])]) {
+    const sid = String(item?.sid || '');
+    if (!sid) continue;
+    const existing = map.get(sid);
+    if (!existing) {
+      map.set(sid, item);
+    } else {
+      map.set(sid, {
+        ...existing,
+        ...item,
+        title: item.title || existing.title,
+        season: item.season || existing.season,
+        total: item.total || existing.total,
+        cover: item.cover || existing.cover,
+      });
+    }
+  }
+  return [...map.values()].sort((left, right) => (left.season || 1) - (right.season || 1));
+}
+
 function groupByFamily(items, { collectionsFirst = false } = {}) {
   const map = new Map();
   const groups = [];
@@ -3350,7 +3372,7 @@ export default function App() {
     const sid = reel.sid;
     setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: [] });
     loadSeasons(sid).then((seasons) => {
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons } : sheet));
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
       prefetchSeasons(seasons, sid);
     });
     try {
@@ -3374,7 +3396,7 @@ export default function App() {
     setSearchOpen(false);
     setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons });
     loadSeasons(sid).then((seasons) => {
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons } : sheet));
+      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
       prefetchSeasons(seasons, sid);
     });
     try {
