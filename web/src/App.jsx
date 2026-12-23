@@ -3032,7 +3032,7 @@ export default function App() {
     fetchBrowsePage(CATEGORIES[0].id, 1, '');
   }, [fetchBrowsePage]);
 
-  const isSuspended = !!browse || searchOpen || historyOpen || !!seriesSheet || !!commentsSheet;
+  const isSuspended = !!browse || searchOpen || historyOpen || (!!seriesSheet && seriesSheet.suspendBackground === true);
 
   useEffect(() => {
     if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
@@ -3379,7 +3379,7 @@ export default function App() {
   const openSeries = useCallback(async (reel) => {
     const sid = reel.sid;
     const localSeasons = activeReel && String(activeReel.sid) === String(sid) ? activeSeasons : [];
-    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons });
+    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons, suspendBackground: false });
     loadSeasons(sid, { fresh: true }).then((seasons) => {
       setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
       prefetchSeasons(seasons, sid);
@@ -3403,7 +3403,7 @@ export default function App() {
     }));
     setBrowse(null);
     setSearchOpen(false);
-    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons });
+    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons, suspendBackground: true });
     loadSeasons(sid, { fresh: true }).then((seasons) => {
       setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
       prefetchSeasons(seasons, sid);
