@@ -2137,61 +2137,72 @@ async function getSeasons(sid) {
   if (!parsed.base || parsed.invalid) {
     return { base: '', seasons: [{ sid, title: series.title, season: 1, total: series.total, cover: series.cover }] };
   }
-  const collected = new Map();
-  const add = (item) => {
-    const id = String(item?.sid || '');
-    if (!/^\d{1,30}$/.test(id)) return;
-    const info = webSeason(item.title || '');
-    if (!info.base || info.invalid || info.base !== parsed.base) return;
-    if (collected.has(id)) return;
-    collected.set(id, {
-      sid: id,
-      title: item.title || series.title,
-      season: info.season,
-      total: Number(item.episodes ?? item.total) || 0,
-      cover: item.cover || '',
-    });
-  };
-  add({ sid, title: series.title, total: series.total, cover: series.cover });
-  // App 搜索对「完整剧名」往往只返回同名词条，带「第N季」的续季要用剧名片段才搜得到；
-  // 这里用去标点后的各个片段分别搜索，再按完整族名过滤，避免漏季。
-  const terms = [...new Set(parsed.base.split(/[^\p{L}\p{N}]+/u).filter((term) => term.length >= 2))];
-  terms.sort((left, right) => right.length - left.length);
-  const collect = async (query, maxPages) => {
-    let misses = 0;
-    for (let page = 1; page <= maxPages; page += 1) {
-      let data;
-      try {
-        data = await cached(`season-search:${query}:${page}`, 300000, () => searchAppPaged(query, page));
-      } catch {
-        break;
+  // 同一族剧的季列表按完整族名共享缓存，避免从不同季进入时重复搜索。
+  const familySeasons = await cached(`seasons-family:${parsed.base}`, 600000, async () => {
+    const collected = new Map();
+    const add = (item) => {
+      const id = String(item?.sid || '');
+      if (!/^\d{1,30}$/.test(id)) return;
+      const info = webSeason(item.title || '');
+      if (!info.base || info.invalid || info.base !== parsed.base) return;
+      if (collected.has(id)) return;
+      collected.set(id, {
+        sid: id,
+        title: item.title || series.title,
+        season: info.season,
+        total: Number(item.episodes ?? item.total) || 0,
+        cover: item.cover || '',
+      });
+    };
+    add({ sid, title: series.title, total: series.total, cover: series.cover });
+    // App 搜索对「完整剧名」往往只返回同名词条，带「第N季」的续季要用剧名片段才搜得到；
+    // 这里用去标点后的各个片段分别搜索，再按完整族名过滤，避免漏季。
+    const terms = [...new Set(parsed.base.split(/[^\p{L}\p{N}]+/u).filter((term) => term.length >= 2))];
+    terms.sort((left, right) => right.length - left.length);
+    const collect = async (query, maxPages) => {
+      let misses = 0;
+      for (let page = 1; page <= maxPages; page += 1) {
+        let data;
+        try {
+          data = await cached(`season-search:${query}:${page}`, 300000, () => searchAppPaged(query, page));
+        } catch {
+          break;
+        }
+        const before = collected.size;
+        for (const item of data.results || []) {
+          add({
+            sid: item.series_id,
+            title: item.series_title,
+            cover: item.cover,
+            episodes: item.episode_count,
+          });
+        }
+        // 搜索结果按相关度排序，同族续季集中在前面几页；连续两页没有新季才停止翻页，
+        // 避免第一页恰好被同名词条占满而漏掉第二页的续季。
+        misses = collected.size > before ? 0 : misses + 1;
+        if (misses >= 2 || data.hasMore !== true) break;
       }
-      const before = collected.size;
-      for (const item of data.results || []) {
-        add({
-          sid: item.series_id,
-          title: item.series_title,
-          cover: item.cover,
-          episodes: item.episode_count,
-        });
-      }
-      // 搜索结果按相关度排序，同族续季集中在前面几页；连续两页没有新季才停止翻页，
-      // 避免第一页恰好被同名词条占满而漏掉第二页的续季。
-      misses = collected.size > before ? 0 : misses + 1;
-      if (misses >= 2 || data.hasMore !== true) break;
+    };
+    for (const term of terms.slice(0, 3)) {
+      await collect(term, 4);
+      // 完整剧名往往只命中正片，续季标题带「第N季」，需补搜带「第」或「季」的查询。
+      // 当前条目本身可能是第二季及以后，不能只按已收集数量判断是否还需要补搜。
+      await collect(`${term}第`, 3);
+      if (collected.size <= 1) await collect(`${term} 季`, 2);
+      // 已找到同族续季就不必再用其它片段重复搜索。
+      if (collected.size > 1) break;
     }
-  };
-  for (const term of terms.slice(0, 3)) {
-    await collect(term, 4);
-    // 完整剧名往往只命中正片，续季标题带「第N季」，需补搜带「第」或「季」的查询。
-    // 当前条目本身可能是第二季及以后，不能只按已收集数量判断是否还需要补搜。
-    await collect(`${term}第`, 3);
-    if (collected.size <= 1) await collect(`${term} 季`, 2);
-    // 已找到同族续季就不必再用其它片段重复搜索。
-    if (collected.size > 1) break;
-  }
-  const seasons = [...collected.values()].sort((left, right) => left.season - right.season);
-  return { base: parsed.base, seasons };
+    return [...collected.values()].sort((left, right) => left.season - right.season);
+  });
+  const merged = new Map(familySeasons.map((item) => [String(item.sid), item]));
+  merged.set(String(sid), {
+    sid: String(sid),
+    title: series.title,
+    season: parsed.season,
+    total: series.total,
+    cover: series.cover,
+  });
+  return { base: parsed.base, seasons: [...merged.values()].sort((left, right) => left.season - right.season) };
 }
 
 function normalizeLocalHistoryForUpload(history) {

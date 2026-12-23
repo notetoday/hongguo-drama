@@ -2722,7 +2722,21 @@ export default function App() {
     promise.then((seasons) => {
       if (seasonsCache.current.get(key) !== next) return;
       next.value = seasons;
-      if (!seasons.length) seasonsCache.current.delete(key);
+      if (!seasons.length) {
+        seasonsCache.current.delete(key);
+        return;
+      }
+      for (const season of seasons) {
+        const otherSid = String(season?.sid || '');
+        if (!otherSid || otherSid === key) continue;
+        const existing = seasonsCache.current.get(otherSid);
+        if (existing && existing.expires > Date.now()) continue;
+        seasonsCache.current.set(otherSid, {
+          promise: Promise.resolve(seasons),
+          expires: next.expires,
+          value: seasons,
+        });
+      }
     });
     return promise;
   }, []);
@@ -3313,6 +3327,7 @@ export default function App() {
   const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
     const seq = ++openEpisodeSeqRef.current;
     closeOverlays();
+    loadSeasons(sid).catch(() => {});
     let series = seriesCache.current.get(sid);
     if (!series) {
       try {
@@ -3325,7 +3340,7 @@ export default function App() {
     }
     const reel = makeSeriesReel(sid, series, epIndex, fallback);
     insertReel(reel);
-  }, [closeOverlays, insertReel, loadSeries, showToast]);
+  }, [closeOverlays, insertReel, loadSeasons, loadSeries, showToast]);
 
   const resumeFromHistory = useCallback((item) => {
     setHistoryOpen(false);
@@ -3355,9 +3370,14 @@ export default function App() {
 
   const openSeries = useCallback(async (reel) => {
     const sid = reel.sid;
-    const localSeasons = activeReel && String(activeReel.sid) === String(sid) ? activeSeasons : [];
+    const cachedEntry = seasonsCache.current.get(String(sid));
+    const cachedSeasons = Array.isArray(cachedEntry?.value) ? cachedEntry.value : [];
+    const localSeasons = mergeSeasons(
+      activeReel && String(activeReel.sid) === String(sid) ? activeSeasons : [],
+      cachedSeasons,
+    );
     setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons, suspendBackground: false });
-    loadSeasons(sid, { fresh: true }).then((seasons) => {
+    loadSeasons(sid, { fresh: localSeasons.length <= 1 }).then((seasons) => {
       setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
       prefetchSeasons(seasons, sid);
     });
@@ -3378,10 +3398,13 @@ export default function App() {
       total: Number(item.episodes ?? item.total) || 0,
       cover: item.cover || '',
     }));
+    const cachedEntry = seasonsCache.current.get(sid);
+    const cachedSeasons = Array.isArray(cachedEntry?.value) ? cachedEntry.value : [];
+    const initialSeasons = mergeSeasons(localSeasons, cachedSeasons);
     setBrowse(null);
     setSearchOpen(false);
-    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons, suspendBackground: true });
-    loadSeasons(sid, { fresh: true }).then((seasons) => {
+    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: initialSeasons, suspendBackground: true });
+    loadSeasons(sid, { fresh: initialSeasons.length <= 1 }).then((seasons) => {
       setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
       prefetchSeasons(seasons, sid);
     });
