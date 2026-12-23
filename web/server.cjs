@@ -2184,7 +2184,8 @@ async function getSeasons(sid) {
   for (const term of terms.slice(0, 3)) {
     await collect(term, 4);
     // 完整剧名往往只命中正片，续季标题带「第N季」，需补搜带「第」或「季」的查询。
-    if (collected.size <= 1) await collect(`${term}第`, 3);
+    // 当前条目本身可能是第二季及以后，不能只按已收集数量判断是否还需要补搜。
+    await collect(`${term}第`, 3);
     if (collected.size <= 1) await collect(`${term} 季`, 2);
     // 已找到同族续季就不必再用其它片段重复搜索。
     if (collected.size > 1) break;
