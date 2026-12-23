@@ -3032,7 +3032,7 @@ export default function App() {
     fetchBrowsePage(CATEGORIES[0].id, 1, '');
   }, [fetchBrowsePage]);
 
-  const isSuspended = !!browse || searchOpen || historyOpen;
+  const isSuspended = !!browse || searchOpen || historyOpen || !!seriesSheet || !!commentsSheet;
 
   useEffect(() => {
     if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
