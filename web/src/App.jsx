@@ -86,7 +86,7 @@ function adoptPreloadedVideo(reelKey, src) {
   const standby = BUFFER_VIDEO;
   if (!standby || !src) return null;
   if (standby.dataset.preloadKey !== reelKey || standby.dataset.preloadSrc !== src) return null;
-  if (standby.dataset.preloadReady !== '1') return null;
+  if (standby.error) return null;
   return swapVideoElements();
 }
 
@@ -563,6 +563,7 @@ const Reel = memo(function Reel({
   onNextEpisode,
   onRetry,
   registerRef,
+  registerHost,
   registerVideo,
   nativeFullscreen,
   getResumeTime,
@@ -621,6 +622,13 @@ const Reel = memo(function Reel({
   }, [reel.key, directUrl, streamUrl]);
 
   useLayoutEffect(() => {
+    const host = mediaHostRef.current;
+    if (!host) return undefined;
+    registerHost?.(reel.key, host);
+    return () => registerHost?.(reel.key, null);
+  }, [reel.key, registerHost]);
+
+  useLayoutEffect(() => {
     if (!active) return undefined;
     const host = mediaHostRef.current;
     const video = adoptPreloadedVideo(reel.key, srcRef.current) || getActiveVideo();
@@ -669,7 +677,7 @@ const Reel = memo(function Reel({
     if (video.getAttribute('src') !== src) {
       video.dataset.preloadKey = reel.key;
       video.dataset.preloadSrc = src;
-      video.dataset.preloadReady = video.readyState >= 2 ? '1' : '';
+      video.dataset.preloadReady = '';
       video.src = src;
     } else {
       video.dataset.preloadKey = reel.key;
@@ -978,21 +986,31 @@ const Reel = memo(function Reel({
       state.attempts += 1;
       state.lastAt = Date.now();
       if (state.attempts === 1) {
-        try {
-          node.load();
-        } catch {
-          // 忽略，下一步再兜底
-        }
-        const onMeta = () => {
-          node.removeEventListener('loadedmetadata', onMeta);
+        if (streamSrc && src === streamSrc) {
+          // 流式转码地址不支持 Range，重新 load 会从头重放；只尝试恢复播放。
           try {
             node.currentTime = resumeAt;
             Promise.resolve(node.play()).catch(() => {});
           } catch {
-            // 忽略，等待用户或下次重试
+            // 忽略，下一步走重新取源
           }
-        };
-        node.addEventListener('loadedmetadata', onMeta);
+        } else {
+          try {
+            node.load();
+          } catch {
+            // 忽略，下一步再兜底
+          }
+          const onMeta = () => {
+            node.removeEventListener('loadedmetadata', onMeta);
+            try {
+              node.currentTime = resumeAt;
+              Promise.resolve(node.play()).catch(() => {});
+            } catch {
+              // 忽略，等待用户或下次重试
+            }
+          };
+          node.addEventListener('loadedmetadata', onMeta);
+        }
       } else if (state.attempts === 2) {
         try {
           node.currentTime = resumeAt;
@@ -1649,6 +1667,7 @@ export default function App() {
   const searchMetricsAttemptedRef = useRef(new Set());
   const reelRefs = useRef(new Map());
   const videoRefs = useRef(new Map());
+  const videoHosts = useRef(new Map());
   const reelsRef = useRef([]);
   const activeIndexRef = useRef(0);
   const endedReels = useRef(new Set());
@@ -1780,30 +1799,45 @@ export default function App() {
   useEffect(() => {
     const video = getBufferVideo();
     if (!video || !activeKey || !activeNextReel?.key || !activeNextSrc) return undefined;
-    const same = video.dataset.preloadKey === activeNextReel.key && video.dataset.preloadSrc === activeNextSrc;
-    if (same && video.dataset.preloadReady === '1') return undefined;
+    const nextKey = activeNextReel.key;
+    const same = video.dataset.preloadKey === nextKey && video.dataset.preloadSrc === activeNextSrc;
+    if (same && video.dataset.preloadReady === '1') {
+      const host = videoHosts.current.get(nextKey);
+      if (host && video.parentNode !== host) {
+        if (video.parentNode) video.parentNode.removeChild(video);
+        host.appendChild(video);
+      }
+      return undefined;
+    }
     let cancelled = false;
     let timer = null;
+    const attach = () => {
+      const host = videoHosts.current.get(nextKey);
+      if (!host || video.parentNode === host) return;
+      if (video.parentNode) video.parentNode.removeChild(video);
+      host.appendChild(video);
+    };
     const onReady = () => {
       if (cancelled) return;
-      video.dataset.preloadKey = activeNextReel.key;
-      video.dataset.preloadSrc = activeNextSrc;
+      if (video.dataset.preloadKey !== nextKey || video.dataset.preloadSrc !== activeNextSrc) return;
       video.dataset.preloadReady = '1';
     };
     const onError = () => {
       if (cancelled) return;
+      video.dataset.preloadKey = '';
+      video.dataset.preloadSrc = '';
       video.dataset.preloadReady = '';
       video.removeAttribute('src');
       try { video.load(); } catch {}
     };
     const start = () => {
       if (cancelled) return;
-      if (video.parentNode) video.parentNode.removeChild(video);
+      attach();
       video.addEventListener('loadeddata', onReady, { once: true });
       video.addEventListener('error', onError, { once: true });
       if (!same) {
         try { video.pause(); } catch {}
-        video.dataset.preloadKey = activeNextReel.key;
+        video.dataset.preloadKey = nextKey;
         video.dataset.preloadSrc = activeNextSrc;
         video.dataset.preloadReady = '';
         video.muted = true;
@@ -3860,6 +3894,19 @@ export default function App() {
     else reelRefs.current.delete(key);
   }, []);
 
+  const registerHost = useCallback((key, node) => {
+    if (node) {
+      videoHosts.current.set(key, node);
+      const buffer = getBufferVideo();
+      if (buffer && buffer.dataset.preloadKey === key && buffer.dataset.preloadSrc && buffer.parentNode !== node) {
+        if (buffer.parentNode) buffer.parentNode.removeChild(buffer);
+        node.appendChild(buffer);
+      }
+    } else {
+      videoHosts.current.delete(key);
+    }
+  }, []);
+
   const registerVideo = useCallback((key, node) => {
     if (node) videoRefs.current.set(key, node);
     else videoRefs.current.delete(key);
@@ -4177,6 +4224,7 @@ export default function App() {
             onNextEpisode={handleNextEpisode}
             onRetry={retryReel}
             registerRef={registerRef}
+            registerHost={registerHost}
             registerVideo={registerVideo}
             nativeFullscreen={allowNativeFullscreen}
             getResumeTime={getResumeTime}

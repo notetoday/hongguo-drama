@@ -1146,7 +1146,7 @@ function remux(input, output, tag = '') {
   });
 }
 
-function streamFfmpegArgs(mode, key) {
+function streamFfmpegArgs(mode, key, { copyVideo = false } = {}) {
   const args = [
     '-y', '-v', 'error', '-nostdin',
     '-protocol_whitelist', 'file,pipe',
@@ -1154,12 +1154,13 @@ function streamFfmpegArgs(mode, key) {
     '-i', 'pipe:0',
     '-map', '0:v:0', '-map', '0:a?',
   ];
-  if (mode === 'direct') {
+  if (mode === 'direct' || copyVideo) {
     args.push('-c', 'copy');
   } else {
     args.push(
       '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20',
       '-maxrate', '8000k', '-bufsize', '16000k', '-pix_fmt', 'yuv420p',
+      '-g', '30', '-keyint_min', '30', '-sc_threshold', '0',
       '-vf', "scale='min(1080,iw)':-2",
       '-c:a', 'copy',
     );
@@ -1206,7 +1207,14 @@ async function runStreamingJob(job, play, key, signal) {
     throw fail('片源响应不是完整视频或超过 1 GiB 上限', 502, 'BAD_SOURCE_RESPONSE');
   }
 
-  const child = spawn(FFMPEG, streamFfmpegArgs(mode, key), { stdio: ['pipe', 'pipe', 'pipe'] });
+  const sourceCodec = String(play.codec || '').toLowerCase();
+  const copyVideo = ['h264', 'avc', 'avc1'].includes(sourceCodec);
+  const child = spawn(FFMPEG, streamFfmpegArgs(mode, key, { copyVideo }), { stdio: ['pipe', 'pipe', 'pipe'] });
+  try {
+    os.setPriority(child.pid, 10);
+  } catch {
+    // 无权限或平台不支持时保持默认优先级
+  }
   job.streamChild = child;
   const out = fs.createWriteStream(files.partial, { flags: 'w', mode: 0o600 });
   job.streaming = true;
