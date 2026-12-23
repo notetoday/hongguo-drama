@@ -849,6 +849,19 @@ function rememberMeta(sid, vid, mode, value) {
   } catch {}
 }
 
+function rememberJobMeta(job, play, duration) {
+  rememberMeta(job.sid, job.vid, job.mode, {
+    sid: job.sid,
+    vid: job.vid,
+    mode: job.mode,
+    title: job.title || play.title || '',
+    codec: play.codec || '',
+    duration,
+    quality: job.mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
+    createdAt: Date.now(),
+  });
+}
+
 async function scanCache() {
   const names = await fsp.readdir(CACHE);
   const groups = new Map();
@@ -937,9 +950,10 @@ async function waitForTasks(tasks, waitMs) {
   if (timer) clearTimeout(timer);
 }
 
-async function hydrateCacheTitles(entries, waitMs = 4000) {
+async function hydrateMissingTitles(entries, { waitMs, prefill, onResolved }) {
   const missingBySid = new Map();
   for (const entry of entries) {
+    if (!entry.title && prefill) prefill(entry);
     if (entry.title) continue;
     const sid = String(entry.sid || '');
     if (!/^\d{1,30}$/.test(sid)) continue;
@@ -959,64 +973,52 @@ async function hydrateCacheTitles(entries, waitMs = 4000) {
         const label = seriesEpisodeLabel(series, entry.vid);
         if (!label) continue;
         entry.title = label;
-        const meta = getCachedMeta(entry.sid, entry.vid, entry.mode) || {
-          sid: entry.sid,
-          vid: entry.vid,
-          mode: entry.mode,
-          createdAt: entry.createdAt || Date.now(),
-        };
-        if (meta.title !== label) {
-          meta.title = label;
-          rememberMeta(entry.sid, entry.vid, entry.mode, meta);
-        }
+        onResolved?.(entry, label);
       }
     }));
   }
   await waitForTasks(tasks, waitMs);
 }
 
+async function hydrateCacheTitles(entries, waitMs = 4000) {
+  await hydrateMissingTitles(entries, {
+    waitMs,
+    onResolved(entry, label) {
+      const meta = getCachedMeta(entry.sid, entry.vid, entry.mode) || {
+        sid: entry.sid,
+        vid: entry.vid,
+        mode: entry.mode,
+        createdAt: entry.createdAt || Date.now(),
+      };
+      if (meta.title !== label) {
+        meta.title = label;
+        rememberMeta(entry.sid, entry.vid, entry.mode, meta);
+      }
+    },
+  });
+}
+
 async function hydrateJobTitles(jobRows, waitMs = 3000) {
-  const missingBySid = new Map();
-  for (const job of jobRows) {
-    if (!job.title) {
+  await hydrateMissingTitles(jobRows, {
+    waitMs,
+    prefill(job) {
       const meta = getCachedMeta(job.sid, job.vid, job.mode);
       const cachedTitle = String(meta?.title || '').trim();
-      if (cachedTitle) {
-        job.title = cachedTitle;
-        const live = jobs.get(`${job.sid}_${job.vid}_${job.mode}`);
-        if (live && !live.title) live.title = cachedTitle;
+      if (!cachedTitle) return;
+      job.title = cachedTitle;
+      const live = jobs.get(`${job.sid}_${job.vid}_${job.mode}`);
+      if (live && !live.title) live.title = cachedTitle;
+    },
+    onResolved(job, label) {
+      const live = jobs.get(`${job.sid}_${job.vid}_${job.mode}`);
+      if (live && !live.title) live.title = label;
+      const meta = getCachedMeta(job.sid, job.vid, job.mode);
+      if (meta && !meta.title) {
+        meta.title = label;
+        rememberMeta(job.sid, job.vid, job.mode, meta);
       }
-    }
-    if (job.title) continue;
-    const sid = String(job.sid || '');
-    if (!/^\d{1,30}$/.test(sid)) continue;
-    if (!missingBySid.has(sid)) missingBySid.set(sid, []);
-    missingBySid.get(sid).push(job);
-  }
-  if (!missingBySid.size) return;
-  const tasks = [];
-  let count = 0;
-  for (const [sid, group] of missingBySid) {
-    if (count >= 20) break;
-    count += 1;
-    tasks.push(lookupSeriesRecord(sid).then((series) => {
-      if (!series) return;
-      for (const job of group) {
-        if (job.title) continue;
-        const label = seriesEpisodeLabel(series, job.vid);
-        if (!label) continue;
-        job.title = label;
-        const live = jobs.get(`${job.sid}_${job.vid}_${job.mode}`);
-        if (live && !live.title) live.title = label;
-        const meta = getCachedMeta(job.sid, job.vid, job.mode);
-        if (meta && !meta.title) {
-          meta.title = label;
-          rememberMeta(job.sid, job.vid, job.mode, meta);
-        }
-      }
-    }));
-  }
-  await waitForTasks(tasks, waitMs);
+    },
+  });
 }
 
 function adminJobList() {
@@ -1267,15 +1269,7 @@ async function runStreamingJob(job, play, key, signal) {
     const codec = mode === 'direct' ? '' : await probeCodec(files.partial);
     if (signal.aborted) throw cancelledError();
     await fsp.rename(files.partial, files.final);
-    rememberMeta(sid, vid, mode, {
-      sid, vid,
-      mode,
-      title: job.title || play.title || '',
-      codec: play.codec || '',
-      duration,
-      quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
-      createdAt: Date.now(),
-    });
+    rememberJobMeta(job, play, duration);
     job.progress = 100;
     job.phase = '就绪';
     job.status = 'ready';
@@ -1506,15 +1500,7 @@ async function preparePlaySource(job, play, signal) {
   }
   if (signal.aborted) throw cancelledError();
   await fsp.rename(files.partial, files.final);
-  rememberMeta(sid, vid, mode, {
-    sid, vid,
-    mode,
-    title: job.title || play.title || '',
-    codec: play.codec || '',
-    duration,
-    quality: mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
-    createdAt: Date.now(),
-  });
+  rememberJobMeta(job, play, duration);
   job.progress = 100;
   job.phase = '就绪';
   job.status = 'ready';

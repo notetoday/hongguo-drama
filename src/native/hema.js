@@ -1,20 +1,9 @@
 const axios = require('axios');
-const { isPublicMediaUrl } = require('./web-media-guard');
+const { stripHtml, httpsMediaUrl } = require('./source-text');
 
 const ORIGIN = 'https://www.kuaikaw.cn';
 const ID = /^\d{1,30}$/;
 let genreCache;
-
-function plainText(value) {
-  return String(value || '').replace(/<[^>]*>/g, '').trim();
-}
-
-function httpsUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password && isPublicMediaUrl(url.href) ? url.href : '';
-  } catch (_) { return ''; }
-}
 
 function parseId(value, episode = false) {
   const parts = String(value || '').split(':');
@@ -47,10 +36,10 @@ async function request(apiPath, body, options = {}) {
 
 function normalizeBooks(books) {
   const seen = new Set();
-  const results = books.filter(item => item && ID.test(String(item.bookId || '')) && plainText(item.bookName))
-    .map(item => ({ series_id: `hema:${item.bookId}`, series_title: plainText(item.bookName), cover: httpsUrl(item.coverWap),
+  const results = books.filter(item => item && ID.test(String(item.bookId || '')) && stripHtml(item.bookName))
+    .map(item => ({ series_id: `hema:${item.bookId}`, series_title: stripHtml(item.bookName), cover: httpsMediaUrl(item.coverWap),
       episode_count: Number(item.totalChapterNum) || 0,
-      tags: Array.isArray(item.bookTypeThree) ? item.bookTypeThree.map(tag => plainText(tag?.name)).filter(Boolean).slice(0, 4) : [],
+      tags: Array.isArray(item.bookTypeThree) ? item.bookTypeThree.map(tag => stripHtml(tag?.name)).filter(Boolean).slice(0, 4) : [],
       source: 'hema', url: `${ORIGIN}/drama/${item.bookId}` }))
     .filter(item => { if (seen.has(item.series_id)) return false; seen.add(item.series_id); return true; });
   return results;
@@ -81,8 +70,8 @@ async function browseList(options = {}) {
       const seen = new Set();
       const items = directory.typeThreeList.filter(item => Array.isArray(item?.typeThreeIds)
         && item.typeThreeIds.length > 0 && item.typeThreeIds.length <= 16
-        && item.typeThreeIds.every(id => ID.test(String(id))) && plainText(item.name))
-        .map(item => ({ slug: item.typeThreeIds.join('-'), label: plainText(item.name) }))
+        && item.typeThreeIds.every(id => ID.test(String(id))) && stripHtml(item.name))
+        .map(item => ({ slug: item.typeThreeIds.join('-'), label: stripHtml(item.name) }))
         .filter(item => { if (item.slug === '0' || seen.has(item.slug)) return false; seen.add(item.slug); return true; });
       if (!items.length) throw new Error('河马没有返回可用题材，请重试');
       genreCache = { items, expires: Date.now() + 300000 };
@@ -141,11 +130,11 @@ async function detail(seriesId) {
 
 async function fetchEpisodeList(seriesId) {
   const result = await detail(seriesId);
-  const series_title = plainText(result.bookInfoVo.bookName) || '未命名短剧';
-  const cover = httpsUrl(result.bookInfoVo.coverWap);
+  const series_title = stripHtml(result.bookInfoVo.bookName) || '未命名短剧';
+  const cover = httpsMediaUrl(result.bookInfoVo.coverWap);
   const episodes = result.chapterList.map((episode, index) => ({
     vid: `${seriesId}:${episode.chapterId}`, vid_index: Number(episode.chapterIndex) || index + 1,
-    title: plainText(episode.chapterName), series_id: seriesId, series_title, cover,
+    title: stripHtml(episode.chapterName), series_id: seriesId, series_title, cover,
     locked: episode.isCharge !== '0', source: 'hema',
   })).sort((a, b) => a.vid_index - b.vid_index);
   if (!episodes.length) throw new Error('河马分集列表为空');
@@ -162,7 +151,7 @@ async function fetchPlayUrlSingle(vid, sid) {
     if (!episode) throw new Error('河马未找到该分集');
     if (episode.isCharge !== '0') return { url: null, spadeA: null, codec: null, source: 'hema', locked: true,
       error: `第 ${Number(episode.chapterIndex) || ''} 集当前锁定，请在河马官方平台确认可看范围` };
-    const url = httpsUrl(episode.chapterVideoVo?.mp4720p) || httpsUrl(episode.chapterVideoVo?.mp4);
+    const url = httpsMediaUrl(episode.chapterVideoVo?.mp4720p) || httpsMediaUrl(episode.chapterVideoVo?.mp4);
     if (!url) throw new Error('河马未提供有效 HTTPS 播放地址');
     return { url, spadeA: null, codec: '', source: 'hema' };
   } catch (error) { return { url: null, spadeA: null, codec: null, source: 'hema', error: error.message }; }

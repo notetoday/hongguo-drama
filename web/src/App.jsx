@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { requestJson } from './http';
 
 const CATEGORIES = [
   { id: 'real-drama', label: '推荐' },
@@ -111,30 +112,7 @@ const CLIENT_ID = (() => {
   }
 })();
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    credentials: 'same-origin',
-    headers: {
-      'X-Client-Id': CLIENT_ID,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {}),
-    },
-  });
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error('服务返回了无法解析的数据');
-  }
-  if (!response.ok && !(response.status === 202 && data?.success)) {
-    const error = new Error(data?.error || `请求失败（HTTP ${response.status}）`);
-    error.status = response.status;
-    error.code = data?.code || '';
-    throw error;
-  }
-  return data;
-}
+const api = (path, options = {}) => requestJson(path, options, { headers: { 'X-Client-Id': CLIENT_ID }, allowAccepted: true });
 
 const Icon = ({ children, size = 26, fill = 'currentColor', className = '', viewBox = '0 0 24 24' }) => (
   <svg className={className} width={size} height={size} viewBox={viewBox} fill={fill} aria-hidden="true">
@@ -547,6 +525,13 @@ function groupByFamily(items, { collectionsFirst = false } = {}) {
       .map((entry) => entry.group);
   }
   return groups;
+}
+
+function cardBadge(item, { full = false } = {}) {
+  if (item.seasons.length > 1) return { collection: true, text: `${item.seasons.length}季合集` };
+  if (item.seasonExplicit) return { collection: true, text: '查看合集' };
+  if (!item.episodes) return null;
+  return { collection: false, text: full ? `全${item.episodes}集` : `${item.episodes}集` };
 }
 
 function makeSeriesReel(sid, series, epIndex, previous = {}) {
@@ -3368,28 +3353,29 @@ export default function App() {
     insertReel(reel);
   }, [closeOverlays, insertReel]);
 
-  const openSeries = useCallback(async (reel) => {
-    const sid = reel.sid;
-    const cachedEntry = seasonsCache.current.get(String(sid));
-    const cachedSeasons = Array.isArray(cachedEntry?.value) ? cachedEntry.value : [];
-    const localSeasons = mergeSeasons(
-      activeReel && String(activeReel.sid) === String(sid) ? activeSeasons : [],
-      cachedSeasons,
-    );
-    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: localSeasons, suspendBackground: false });
-    loadSeasons(sid, { fresh: localSeasons.length <= 1 }).then((seasons) => {
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
-      prefetchSeasons(seasons, sid);
+  const openSeriesSheet = useCallback((sid, { seasons = [], suspendBackground = false, warm = false } = {}) => {
+    const target = String(sid);
+    const initialSeasons = mergeSeasons(seasons, seasonsCache.current.get(target)?.value || []);
+    setSeriesSheet({ sid: target, series: seriesCache.current.get(target) || null, loading: true, seasons: initialSeasons, suspendBackground });
+    loadSeasons(target, { fresh: initialSeasons.length <= 1 }).then((loaded) => {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === target && loaded.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, loaded) } : sheet));
+      prefetchSeasons(loaded, target);
     });
-    try {
-      const series = await loadSeries(sid);
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series, loading: false } : sheet));
-    } catch (error) {
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series: null, loading: false, error: error.message } : sheet));
-    }
-  }, [activeReel, activeSeasons, loadSeries, loadSeasons, prefetchSeasons]);
+    loadSeries(target).then((series) => {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === target ? { ...sheet, series, loading: false } : sheet));
+      if (warm) warmEpisode(target, series);
+    }).catch((error) => {
+      setSeriesSheet((sheet) => (sheet && sheet.sid === target ? { ...sheet, series: null, loading: false, error: error.message } : sheet));
+    });
+  }, [loadSeries, loadSeasons, prefetchSeasons, warmEpisode]);
 
-  const openCollectionCard = useCallback(async (entry) => {
+  const openSeries = useCallback((reel) => {
+    const sid = reel.sid;
+    const localSeasons = activeReel && String(activeReel.sid) === String(sid) ? activeSeasons : [];
+    openSeriesSheet(sid, { seasons: localSeasons });
+  }, [activeReel, activeSeasons, openSeriesSheet]);
+
+  const openCollectionCard = useCallback((entry) => {
     const sid = String(entry.sid);
     const localSeasons = (entry.seasons || []).map((item) => ({
       sid: String(item.sid),
@@ -3398,24 +3384,15 @@ export default function App() {
       total: Number(item.episodes ?? item.total) || 0,
       cover: item.cover || '',
     }));
-    const cachedEntry = seasonsCache.current.get(sid);
-    const cachedSeasons = Array.isArray(cachedEntry?.value) ? cachedEntry.value : [];
-    const initialSeasons = mergeSeasons(localSeasons, cachedSeasons);
     setBrowse(null);
     setSearchOpen(false);
-    setSeriesSheet({ sid, series: seriesCache.current.get(sid) || null, loading: true, seasons: initialSeasons, suspendBackground: true });
-    loadSeasons(sid, { fresh: initialSeasons.length <= 1 }).then((seasons) => {
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid && seasons.length ? { ...sheet, seasons: mergeSeasons(sheet.seasons, seasons) } : sheet));
-      prefetchSeasons(seasons, sid);
-    });
-    try {
-      const series = await loadSeries(sid);
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series, loading: false } : sheet));
-      warmEpisode(sid, series);
-    } catch (error) {
-      setSeriesSheet((sheet) => (sheet && sheet.sid === sid ? { ...sheet, series: null, loading: false, error: error.message } : sheet));
-    }
-  }, [loadSeries, loadSeasons, prefetchSeasons, warmEpisode]);
+    openSeriesSheet(sid, { seasons: localSeasons, suspendBackground: true, warm: true });
+  }, [openSeriesSheet]);
+
+  const openCard = useCallback((item) => {
+    if (item.seasons.length > 1 || item.seasonExplicit) openCollectionCard(item);
+    else openItemReel(item);
+  }, [openCollectionCard, openItemReel]);
 
   const switchSheetSeason = useCallback(async (sid) => {
     const target = String(sid);
@@ -4299,29 +4276,28 @@ export default function App() {
           )}
           <div className="browse-scroll" ref={browseScrollRef} onScroll={handleBrowseScroll}>
             <div className="browse-grid">
-              {browseGroups.map((item) => (
-                <button
-                  key={item.family || item.sid}
-                  type="button"
-                  className="browse-card"
-                  onClick={() => (item.seasons.length > 1 || item.seasonExplicit ? openCollectionCard(item) : openItemReel(item))}
-                >
-                  <div className="browse-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
-                    {item.seasons.length > 1
-                      ? <span className="browse-ep collection">{item.seasons.length}季合集</span>
-                      : item.seasonExplicit
-                        ? <span className="browse-ep collection">查看合集</span>
-                        : item.episodes ? <span className="browse-ep">全{item.episodes}集</span> : null}
-                    <span className="browse-play" aria-hidden="true">
-                      <PlayIcon size={34} />
-                    </span>
-                  </div>
-                  <p className="browse-name">{item.title}</p>
-                  <p className="browse-sub">
-                    {(item.tags || []).slice(0, 2).map((tag) => `#${tag}`).join(' ') || '漫潮短剧'}
-                  </p>
-                </button>
-              ))}
+              {browseGroups.map((item) => {
+                const badge = cardBadge(item, { full: true });
+                return (
+                  <button
+                    key={item.family || item.sid}
+                    type="button"
+                    className="browse-card"
+                    onClick={() => openCard(item)}
+                  >
+                    <div className="browse-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
+                      {badge && <span className={`browse-ep${badge.collection ? ' collection' : ''}`}>{badge.text}</span>}
+                      <span className="browse-play" aria-hidden="true">
+                        <PlayIcon size={34} />
+                      </span>
+                    </div>
+                    <p className="browse-name">{item.title}</p>
+                    <p className="browse-sub">
+                      {(item.tags || []).slice(0, 2).map((tag) => `#${tag}`).join(' ') || '漫潮短剧'}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
             {browse.loading && (
               <div className="browse-loading"><div className="spinner small" /><span>正在加载</span></div>
@@ -4840,19 +4816,16 @@ export default function App() {
                 const enriched = { ...metrics, ...item };
                 const ratingText = formatSearchRating(enriched.rating);
                 const heatText = formatSearchHeat(enriched);
+                const badge = cardBadge(item);
                 return (
                   <button
                     key={item.family || item.sid}
                     type="button"
                     className="result-card"
-                    onClick={() => (item.seasons.length > 1 || item.seasonExplicit ? openCollectionCard(item) : openItemReel(item))}
+                    onClick={() => openCard(item)}
                   >
                     <div className="result-cover" style={{ backgroundImage: `url("${coverUrl(item.cover)}")` }}>
-                      {item.seasons.length > 1
-                        ? <span className="result-ep collection">{item.seasons.length}季合集</span>
-                        : item.seasonExplicit
-                          ? <span className="result-ep collection">查看合集</span>
-                          : item.episodes ? <span className="result-ep">{item.episodes}集</span> : null}
+                      {badge && <span className={`result-ep${badge.collection ? ' collection' : ''}`}>{badge.text}</span>}
                     </div>
                     <p className="result-title">{item.title}</p>
                     {(ratingText || heatText) && (

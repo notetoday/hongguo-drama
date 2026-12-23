@@ -1,13 +1,9 @@
 const axios = require('axios');
-const { isPublicMediaUrl } = require('./web-media-guard');
+const { stripHtml, httpsMediaUrl } = require('./source-text');
 
 const API = 'https://xifan-api-cn.youlishipin.com';
 const ID = /^[a-zA-Z0-9_-]{1,200}$/;
 let genreCache;
-
-function plainText(value) {
-  return String(value || '').replace(/<[^>]*>/g, '').trim();
-}
 
 function parseId(value, episode = false) {
   const parts = String(value || '').split(':');
@@ -15,13 +11,6 @@ function parseId(value, episode = false) {
     throw new Error('西饭剧集编号无效');
   }
   return { source: parts[1], duanjuId: parts[2], episodeId: parts[3], seriesId: parts.slice(0, 3).join(':') };
-}
-
-function httpsUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password && isPublicMediaUrl(url.href) ? url.href : '';
-  } catch (_) { return ''; }
 }
 
 async function request(apiPath, params, options = {}) {
@@ -54,9 +43,9 @@ async function genres(forceRefresh) {
   const items = contents(result).flatMap(item => {
     const category = item.categoryItemVo;
     return category ? (Array.isArray(category.subCategories) ? category.subCategories : [category]) : [];
-  }).filter(item => Number.isSafeInteger(item.categoryId) && item.categoryId > 0 && plainText(item.oppoCategory))
+  }).filter(item => Number.isSafeInteger(item.categoryId) && item.categoryId > 0 && stripHtml(item.oppoCategory))
     .map(item => ({ slug: `${item.categoryId}-${Buffer.from(item.oppoCategory).toString('hex')}`,
-      label: plainText(item.oppoCategory), categoryId: item.categoryId, version: Number(item.version) || 1 }))
+      label: stripHtml(item.oppoCategory), categoryId: item.categoryId, version: Number(item.version) || 1 }))
     .filter(item => { if (seen.has(item.slug)) return false; seen.add(item.slug); return true; });
   if (!items.length) throw new Error('西饭没有返回可用分类，请重试');
   genreCache = { expires: Date.now() + 300000, items };
@@ -66,9 +55,9 @@ async function genres(forceRefresh) {
 function normalizeList(result, page, categoryItems = []) {
   const seen = new Set();
   const results = contents(result).map(item => item.duanjuVo)
-    .filter(item => item && ID.test(String(item.source || '')) && ID.test(String(item.duanjuId || '')) && plainText(item.title))
-    .map(item => ({ series_id: `xifan:${item.source}:${item.duanjuId}`, series_title: plainText(item.title),
-      cover: httpsUrl(item.coverImageUrl), episode_count: Number(item.total) || 0,
+    .filter(item => item && ID.test(String(item.source || '')) && ID.test(String(item.duanjuId || '')) && stripHtml(item.title))
+    .map(item => ({ series_id: `xifan:${item.source}:${item.duanjuId}`, series_title: stripHtml(item.title),
+      cover: httpsMediaUrl(item.coverImageUrl), episode_count: Number(item.total) || 0,
       tags: Array.isArray(item.categories) ? item.categories.map(plainText).filter(Boolean).slice(0, 4) : [], source: 'xifan', url: '' }))
     .filter(item => { if (seen.has(item.series_id)) return false; seen.add(item.series_id); return true; });
   const hasMore = result.hasMore === true && results.length > 0;
@@ -120,11 +109,11 @@ function episodeDisplayTitle(seriesId, seriesTitle, title) {
 
 async function fetchEpisodeList(seriesId) {
   const result = await detail(seriesId);
-  const series_title = plainText(result.title) || '未命名短剧';
-  const cover = httpsUrl(result.coverImageUrl);
+  const series_title = stripHtml(result.title) || '未命名短剧';
+  const cover = httpsMediaUrl(result.coverImageUrl);
   const episodes = result.episodeList.filter(episode => ID.test(String(episode.episodeId || ''))).map(episode => ({
     vid: `${seriesId}:${episode.episodeId}`, vid_index: Number(episode.index) || 0,
-    title: episodeDisplayTitle(seriesId, series_title, plainText(episode.title)), series_id: seriesId, series_title, cover,
+    title: episodeDisplayTitle(seriesId, series_title, stripHtml(episode.title)), series_id: seriesId, series_title, cover,
     locked: episode.unlock !== true, source: 'xifan',
   })).sort((a, b) => a.vid_index - b.vid_index);
   if (!episodes.length) throw new Error('西饭分集列表为空');
@@ -141,7 +130,7 @@ async function fetchPlayUrlSingle(vid, sid) {
     if (!episode) throw new Error('西饭未找到该分集');
     if (episode.unlock !== true) return { url: null, spadeA: null, codec: null, source: 'xifan', locked: true,
       error: `第 ${Number(episode.index) || ''} 集当前锁定，请在西饭官方 App 确认可看范围` };
-    const url = httpsUrl(episode.playUrl);
+    const url = httpsMediaUrl(episode.playUrl);
     if (!url) throw new Error('西饭未提供有效 HTTPS 播放地址');
     return { url, spadeA: null, codec: '', source: 'xifan' };
   } catch (error) { return { url: null, spadeA: null, codec: null, source: 'xifan', error: error.message }; }

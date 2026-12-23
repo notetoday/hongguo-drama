@@ -2,9 +2,9 @@
 // Public English SSR only; no account, signing key, unlock API or preview fallback.
 const axios = require('axios');
 const { isPublicMediaUrl } = require('./web-media-guard');
+const { stripHtml } = require('./source-text');
 const ORIGIN = 'https://www.dramabox.com', UA = 'Mozilla/5.0';
 const ID = /^\d{1,24}$/;
-const text = value => String(value || '').replace(/<[^>]*>/g, '').trim();
 
 function parseId(value, episode = false) {
   const parts = String(value || '').split(':');
@@ -43,10 +43,10 @@ async function request(route, params = {}, options = {}) {
   } finally { clearTimeout(timer); }
 }
 function normalizeBook(book) {
-  if (!book || !ID.test(String(book.bookId)) || !text(book.bookName || book.name)) return null;
-  return { series_id: `dramabox:${book.bookId}`, series_title: text(book.bookName || book.name),
+  if (!book || !ID.test(String(book.bookId)) || !stripHtml(book.bookName || book.name)) return null;
+  return { series_id: `dramabox:${book.bookId}`, series_title: stripHtml(book.bookName || book.name),
     cover: isPublicMediaUrl(book.cover || book.coverWap) ? book.cover || book.coverWap : '',
-    episode_count: Number(book.chapterCount ?? book.totalChapterNum) || 0, intro: text(book.introduction),
+    episode_count: Number(book.chapterCount ?? book.totalChapterNum) || 0, intro: stripHtml(book.introduction),
     source: 'dramabox', url: `${ORIGIN}/drama/${book.bookId}` };
 }
 function pageResult(props, page, pagesKey) {
@@ -91,7 +91,7 @@ async function detail(seriesId, options = {}) {
 async function fetchEpisodeList(seriesId, options = {}) {
   const { book, chapters } = await detail(seriesId, options);
   return { ...book, total: chapters.length, episodes: chapters.map(chapter => ({
-    vid: `${seriesId}:${chapter.id}`, vid_index: chapter.index + 1, title: text(chapter.name) || `第 ${chapter.index + 1} 集`,
+    vid: `${seriesId}:${chapter.id}`, vid_index: chapter.index + 1, title: stripHtml(chapter.name) || `第 ${chapter.index + 1} 集`,
     series_id: seriesId, series_title: book.series_title, cover: book.cover,
     duration: Number(chapter.duration) / 1000 || 0, locked: chapter.unlock !== true, source: 'dramabox',
   })) };

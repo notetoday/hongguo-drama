@@ -2,14 +2,14 @@
 // See THIRD-PARTY-NOTICES.md for the pinned source and license.
 const axios = require('axios');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('./web-media-guard');
+const { stripHtml } = require('./source-text');
 
 const ORIGIN = 'https://www.reelshort.com';
 const UA = 'Mozilla/5.0';
 const ID = /^[a-zA-Z0-9_]{1,100}$/;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-function text(value) { return String(value || '').replace(/<[^>]*>/g, '').trim(); }
-function slug(title) { return text(title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/ +/g, '-'); }
+function slug(title) { return stripHtml(title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/ +/g, '-'); }
 function parseId(value, episode = false) {
   const parts = String(value || '').split(':');
   if (parts[0] !== 'reelshort' || parts.length !== (episode ? 5 : 3) || !ID.test(parts[1])
@@ -59,10 +59,10 @@ function mediaUrl(value) {
 }
 function locked(item) { return ['locked', 'is_locked', 'is_lock', 'isCharge'].some(key => [true, 1, '1'].includes(item?.[key])); }
 function normalizeBook(book) {
-  const id = String(book?.book_id || book?._id || ''), title = text(book?.book_title), path = slug(title);
+  const id = String(book?.book_id || book?._id || ''), title = stripHtml(book?.book_title), path = slug(title);
   if (!ID.test(id) || !title || !SLUG.test(path) || path.length > 200) return null;
   return { series_id: `reelshort:${id}:${path}`, series_title: title, cover: mediaUrl(book.book_pic),
-    episode_count: Number(book.chapter_count) || 0, intro: text(book.special_desc), source: 'reelshort',
+    episode_count: Number(book.chapter_count) || 0, intro: stripHtml(book.special_desc), source: 'reelshort',
     url: `${ORIGIN}/movie/${path}-${id}` };
 }
 function pageResult(books, page, genres = []) {
@@ -85,14 +85,14 @@ async function browseList({ genre = '', page = 1 } = {}) {
     const data = await request('/', {}, options);
     const shelves = data.fallback?.['/api/ms/hall/webInfo']?.bookShelfList;
     if (!Array.isArray(shelves) || shelves.length > 100) throw new Error('ReelShort 官网片单格式已变化，请等待适配');
-    const genres = shelves.map((shelf, index) => ({ slug: `shelf-${index}`, label: text(shelf.bookshelf_name) })).filter(item => item.label);
+    const genres = shelves.map((shelf, index) => ({ slug: `shelf-${index}`, label: stripHtml(shelf.bookshelf_name) })).filter(item => item.label);
     const selected = genre ? genres.find(item => item.slug === genre) : null;
     if (genre && !selected) throw new Error('ReelShort 分类已变化，请重新选择');
     const entries = (selected ? [shelves[Number(selected.slug.slice(6))]] : shelves).flatMap(shelf => Array.isArray(shelf.books) ? shelf.books : []);
     const books = [], seen = new Set();
     // The public shelf may omit IDs; reuse upstream's exact-title search, capped at 12 books and one shared deadline.
     for (const book of entries) {
-      const title = text(book?.book_title), key = title.toLowerCase();
+      const title = stripHtml(book?.book_title), key = title.toLowerCase();
       if (!title || seen.has(key)) continue;
       seen.add(key);
       if (normalizeBook(book)) books.push(book);
@@ -110,7 +110,7 @@ async function browseList({ genre = '', page = 1 } = {}) {
 
 async function search(keyword, page = 1, options = {}) {
   try {
-    const keywords = text(keyword);
+    const keywords = stripHtml(keyword);
     if (!keywords || keywords.length > 200 || !Number.isSafeInteger(page) || page < 1) throw new Error('ReelShort 搜索词或页码无效');
     if (page > 1) return pageResult([], page);
     const data = await request('/search', { keywords }, options);
@@ -129,12 +129,12 @@ async function detail(seriesId) {
 
 async function fetchEpisodeList(seriesId) {
   const { data } = await detail(seriesId);
-  const series_title = text(data.book_title), cover = mediaUrl(data.book_pic), seen = new Map();
+  const series_title = stripHtml(data.book_title), cover = mediaUrl(data.book_pic), seen = new Map();
   if (!series_title) throw new Error('ReelShort 缺少剧集标题，请等待适配');
   const episodes = data.online_base.filter(ep => Number.isSafeInteger(Number(ep.serial_number)) && Number(ep.serial_number) > 0
     && Number(ep.serial_number) <= 9999 && ID.test(String(ep.chapter_id || ''))).map(ep => ({
     vid: `${seriesId}:${Number(ep.serial_number)}:${ep.chapter_id}`, vid_index: Number(ep.serial_number),
-    title: text(ep.chapter_name) || `第 ${Number(ep.serial_number)} 集`, series_id: seriesId, series_title, cover,
+    title: stripHtml(ep.chapter_name) || `第 ${Number(ep.serial_number)} 集`, series_id: seriesId, series_title, cover,
     locked: locked(ep), source: 'reelshort',
   })).filter(ep => {
     if (seen.has(ep.vid_index) && seen.get(ep.vid_index) !== ep.vid) throw new Error('ReelShort 分集编号冲突，请等待适配');
@@ -142,7 +142,7 @@ async function fetchEpisodeList(seriesId) {
     seen.set(ep.vid_index, ep.vid); return true;
   }).sort((a, b) => a.vid_index - b.vid_index);
   if (!episodes.length) throw new Error('ReelShort 分集列表为空');
-  return { series_id: seriesId, series_title, cover, intro: text(data.special_desc), total: episodes.length, episodes, source: 'reelshort' };
+  return { series_id: seriesId, series_title, cover, intro: stripHtml(data.special_desc), total: episodes.length, episodes, source: 'reelshort' };
 }
 
 async function fetchPlayUrlSingle(vid, seriesId) {
