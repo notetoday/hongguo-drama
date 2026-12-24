@@ -96,6 +96,31 @@ test('staged source flow respects its total budget and fails fast', async () => 
   assert.ok(Date.now() - started < 500);
 });
 
+test('staged source flow starts web fallback before hanging App extractions exhaust the budget', async () => {
+  const calls = [];
+  const started = Date.now();
+  const result = await fetchPlaySourceStaged({
+    vid: '1',
+    sid: '2',
+    signal: new AbortController().signal,
+    budgetMs: 3200,
+    fetchPlayUrlSingle: async (vid, sid, options) => {
+      calls.push(options);
+      if (options.webOnly) return { url: 'https://web.example.com/fast.mp4', source: 'web' };
+      if (options.quality === '720p' && !options.force) return { url: null, code: 'EMPTY_RESPONSE' };
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'ERR_CANCELED' })), { once: true });
+      });
+    },
+  });
+  assert.equal(result.play.url, 'https://web.example.com/fast.mp4');
+  assert.equal(result.play.source, 'web');
+  assert.equal(result.timedOut, false);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3].webOnly, true);
+  assert.ok(Date.now() - started < 1500);
+});
+
 test('staged source flow keeps the aggregated failure instead of a trailing web-only failure', async () => {
   const appFailure = {
     url: null,

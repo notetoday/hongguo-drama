@@ -5,6 +5,8 @@ const { abortError } = require('./request-signal');
 
 const DEFAULT_SOURCE_BUDGET_MS = 15000;
 const DEFAULT_MAX_EXTRACTIONS = 4;
+const DEFAULT_APP_STAGE_WAIT_MS = 6000;
+const WEB_FALLBACK_RESERVE_MS = 3000;
 
 function settleWithSignal(promise, signal) {
   return new Promise(resolve => {
@@ -52,9 +54,11 @@ async function fetchPlaySourceStaged({
   onError = () => {},
 }) {
   const budgetController = new AbortController();
+  const budgetDuration = Math.max(1, Number(budgetMs) || DEFAULT_SOURCE_BUDGET_MS);
+  const deadlineAt = Date.now() + budgetDuration;
   const budgetTimer = setTimeout(() => {
     budgetController.abort(Object.assign(new Error('取源超时'), { code: 'ETIMEDOUT' }));
-  }, Math.max(1, Number(budgetMs) || DEFAULT_SOURCE_BUDGET_MS));
+  }, budgetDuration);
   const budgetSignal = signal
     ? AbortSignal.any([signal, budgetController.signal])
     : budgetController.signal;
@@ -96,15 +100,15 @@ async function fetchPlaySourceStaged({
     if (budgetSignal.aborted) return { play: null, lastResult, timedOut: true, extractions };
 
     onFallback();
-    const stageController = new AbortController();
-    const stageSignal = AbortSignal.any([budgetSignal, stageController.signal]);
+    const appController = new AbortController();
+    const appSignal = AbortSignal.any([budgetSignal, appController.signal]);
     let appRemaining = 2;
     let resolveApps;
     const appWinner = new Promise(resolve => { resolveApps = resolve; });
     const runApp = async (quality, force) => {
       let result = null;
       try {
-        result = await extract({ quality, force }, stageSignal);
+        result = await extract({ quality, force }, appSignal);
       } catch {
         result = null;
       }
@@ -119,33 +123,34 @@ async function fetchPlaySourceStaged({
 
     runApp('auto', false);
     runApp('720p', true);
-    const winner = await settleWithSignal(appWinner, budgetSignal);
+    const remainingMs = deadlineAt - Date.now();
+    const appWaitMs = Math.max(0, Math.min(DEFAULT_APP_STAGE_WAIT_MS, remainingMs - WEB_FALLBACK_RESERVE_MS));
+    let appWaitTimer;
+    const appWait = new Promise(resolve => {
+      if (appWaitMs > 0) appWaitTimer = setTimeout(() => resolve(null), appWaitMs);
+      else resolve(null);
+    });
+    const winner = await settleWithSignal(Promise.race([appWinner, appWait]), budgetSignal);
+    if (appWaitTimer) clearTimeout(appWaitTimer);
     if (signal?.aborted) {
-      stageController.abort();
+      appController.abort();
       throw abortError(signal);
     }
     if (winner?.url) {
-      stageController.abort();
+      appController.abort();
       return { play: winner, lastResult: winner, timedOut: false, extractions };
     }
-    if (budgetSignal.aborted) {
-      stageController.abort();
-      return { play: null, lastResult, timedOut: true, extractions };
-    }
+    // App 竞速长时间无结果时先取消剩余请求，给官网公开片源保留预算，避免整轮取源超时。
+    appController.abort();
+    if (budgetSignal.aborted) return { play: null, lastResult, timedOut: true, extractions };
     let webResult = null;
     try {
-      webResult = await extract({ quality: 'auto', force: false, web: true }, stageSignal);
+      webResult = await extract({ quality: 'auto', force: false, web: true }, budgetSignal);
     } catch {
-      if (signal?.aborted) {
-        stageController.abort();
-        throw abortError(signal);
-      }
+      if (signal?.aborted) throw abortError(signal);
       webResult = null;
     }
-    if (signal?.aborted) {
-      stageController.abort();
-      throw abortError(signal);
-    }
+    if (signal?.aborted) throw abortError(signal);
     if (budgetSignal.aborted) return { play: null, lastResult, timedOut: true, extractions };
     if (webResult?.url) return { play: webResult, lastResult: webResult, timedOut: false, extractions };
     return { play: null, lastResult: keepFailure(lastResult, webResult), timedOut: false, extractions };
