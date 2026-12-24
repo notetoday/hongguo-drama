@@ -1185,6 +1185,72 @@ function remux(input, output, tag = '') {
   });
 }
 
+function isFragmentedMp4(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const header = Buffer.alloc(16);
+    let pos = 0;
+    while (pos + 8 <= size) {
+      const bytes = fs.readSync(fd, header, 0, 16, pos);
+      if (bytes < 8) return false;
+      let boxSize = header.readUInt32BE(0);
+      const type = header.toString('latin1', 4, 8);
+      if (type === 'moof') return true;
+      if (boxSize === 1) {
+        if (bytes < 16) return false;
+        boxSize = header.readUInt32BE(8) * 2 ** 32 + header.readUInt32BE(12);
+      }
+      if (boxSize < 8) return false;
+      pos += boxSize;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function remuxFaststart(input, output, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(cancelledError());
+    const temp = `${output}.remux.mp4`;
+    const child = spawn(FFMPEG, ['-y', '-v', 'error', '-nostdin', '-i', input, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', temp], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const stop = () => { try { child.kill('SIGKILL'); } catch {} };
+    signal?.addEventListener('abort', stop, { once: true });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 4000) stderr += chunk.toString();
+    });
+    child.on('error', (error) => {
+      signal?.removeEventListener('abort', stop);
+      reject(transcoderFailure(FFMPEG, 'FFMPEG_PATH', error));
+    });
+    child.on('close', async (code) => {
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) {
+        await fsp.rm(temp, { force: true }).catch(() => {});
+        return reject(cancelledError());
+      }
+      if (code !== 0) {
+        await fsp.rm(temp, { force: true }).catch(() => {});
+        return reject(new Error(`整理片源失败（${code}）${stderr.slice(0, 300)}`));
+      }
+      try {
+        await fsp.rename(temp, output);
+        resolve();
+      } catch (error) {
+        await fsp.rm(temp, { force: true }).catch(() => {});
+        reject(error);
+      }
+    });
+  });
+}
+
 function streamFfmpegArgs(mode, key, { copyVideo = false } = {}) {
   const args = [
     '-y', '-v', 'error', '-nostdin',
@@ -1302,10 +1368,19 @@ async function runStreamingJob(job, play, key, signal) {
     job.progress = 96;
     const output = await fsp.stat(files.partial);
     if (!output.size) throw fail('流式转码输出为空', 500, 'EMPTY_OUTPUT');
-    const duration = await probeDuration(files.partial);
-    const codec = mode === 'direct' ? '' : await probeCodec(files.partial);
     if (signal.aborted) throw cancelledError();
-    await fsp.rename(files.partial, files.final);
+    job.phase = '整理片源';
+    try {
+      await remuxFaststart(files.partial, files.final, signal);
+      await fsp.rm(files.partial, { force: true }).catch(() => {});
+    } catch (error) {
+      if (signal.aborted) throw cancelledError();
+      console.warn(`[web] 流式片源整理失败，保留分片文件 sid=${sid} vid=${vid}: ${safeMessage(error)}`);
+      await fsp.rename(files.partial, files.final);
+    }
+    const duration = await probeDuration(files.final);
+    const codec = mode === 'direct' ? '' : await probeCodec(files.final);
+    if (signal.aborted) throw cancelledError();
     rememberJobMeta(job, play, duration);
     job.progress = 100;
     job.phase = '就绪';
@@ -3996,6 +4071,26 @@ server.on('error', (error) => {
   }
 });
 
+async function repairLegacyFragmentedCache() {
+  let names = [];
+  try {
+    names = await fsp.readdir(CACHE);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.mp4') || name.endsWith('.remux.mp4')) continue;
+    const file = path.join(CACHE, name);
+    if (!isFragmentedMp4(file)) continue;
+    try {
+      await remuxFaststart(file, file);
+      console.log(`[web] 已整理旧分片缓存：${name}`);
+    } catch (error) {
+      console.warn(`[web] 整理旧分片缓存失败 ${name}: ${safeMessage(error)}`);
+    }
+  }
+}
+
 server.listen(LISTEN_OPTIONS, () => {
   if (listenRetryTimer) {
     clearTimeout(listenRetryTimer);
@@ -4003,6 +4098,7 @@ server.listen(LISTEN_OPTIONS, () => {
   }
   console.log(`漫潮短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
   ensureTranscoderTools();
+  repairLegacyFragmentedCache().catch(() => {});
   writeActiveServerFile();
   if (!HANDOFF_READY_FILE) return;
   handoffReady = true;
