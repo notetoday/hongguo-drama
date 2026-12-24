@@ -636,6 +636,9 @@ function secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage }) {
         deleteStatement.run();
         removeLegacyFile();
       },
+      close() {
+        database.close();
+      },
     };
   }
   return {

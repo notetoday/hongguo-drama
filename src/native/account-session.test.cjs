@@ -339,6 +339,11 @@ test('encrypted session store persists in SQLite and migrates legacy file once',
     assert.equal(fs.existsSync(legacyFile), true);
     assert.equal(fs.readFileSync(dbPath, 'utf8').includes('private-fixture'), false);
 
+    const closedStore = secureSessionStore({ dbPath, legacyFilePath: legacyFile, safeStorage: encryption });
+    assert.equal(typeof closedStore.close, 'function');
+    closedStore.close();
+    assert.throws(() => closedStore.load());
+
     const reloaded = secureSessionStore({ dbPath, legacyFilePath: legacyFile, safeStorage: encryption });
     assert.deepEqual(reloaded.load(), session);
     reloaded.clear();
