@@ -645,8 +645,10 @@ function adminCacheView(entries, url) {
   const start = (page - 1) * pageSize;
   const rows = filtered.slice(start, start + pageSize).map((entry) => {
     const access = metricsStore.cacheAccess(`${entry.sid}_${entry.vid}_${entry.mode}`);
+    const view = { ...entry };
+    delete view.base;
     return {
-      ...entry,
+      ...view,
       lastAccessAt: access?.at || 0,
       hits: access?.hits || 0,
     };
@@ -778,8 +780,8 @@ function cacheTag(mode) {
   return mode === 'direct' ? DIRECT_VERSION : transcodeCacheTag();
 }
 
-function cacheFiles(sid, vid, mode = 'transcode') {
-  const base = path.join(CACHE, `${sid}_${vid}_${cacheTag(mode)}`);
+function cacheFiles(sid, vid, mode = 'transcode', tag = cacheTag(mode)) {
+  const base = path.join(CACHE, `${sid}_${vid}_${tag}`);
   return {
     base,
     final: `${base}.mp4`,
@@ -787,6 +789,10 @@ function cacheFiles(sid, vid, mode = 'transcode') {
     partial: `${base}.part.mp4`,
     meta: `${base}.json`,
   };
+}
+
+function jobCacheFiles(job) {
+  return cacheFiles(job.sid, job.vid, job.mode || 'transcode', job.tag);
 }
 
 function cacheBaseOf(name) {
@@ -821,7 +827,7 @@ async function sweepCache() {
     const protectedBases = new Set([...activeStreams.keys()].map((key) => path.basename(key)));
     for (const job of jobs.values()) {
       if (job.status !== 'error') {
-        protectedBases.add(path.basename(cacheFiles(job.sid, job.vid, job.mode).base));
+        protectedBases.add(path.basename(jobCacheFiles(job).base));
       }
     }
 
@@ -844,7 +850,7 @@ async function sweepCache() {
       removed += group.size;
       const groupName = path.basename(group.base);
       for (const [jobKey, job] of jobs) {
-        if (job.status === 'ready' && `${job.sid}_${job.vid}_${job.mode}` === groupName) {
+        if (job.status === 'ready' && path.basename(jobCacheFiles(job).base) === groupName) {
           jobs.delete(jobKey);
         }
       }
@@ -867,9 +873,9 @@ function getCachedMeta(sid, vid, mode) {
   }
 }
 
-function rememberMeta(sid, vid, mode, value) {
+function rememberMeta(sid, vid, mode, value, tag) {
   try {
-    fs.writeFileSync(cacheFiles(sid, vid, mode).meta, JSON.stringify(value));
+    fs.writeFileSync(cacheFiles(sid, vid, mode, tag).meta, JSON.stringify(value));
   } catch {}
 }
 
@@ -883,7 +889,7 @@ function rememberJobMeta(job, play, duration) {
     duration,
     quality: job.mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
     createdAt: Date.now(),
-  });
+  }, job.tag);
 }
 
 async function scanCache() {
@@ -900,7 +906,7 @@ async function scanCache() {
       continue;
     }
     const group = groups.get(base) || {
-      base, sid: '', vid: '', mode: 'transcode', title: '', createdAt: 0,
+      base, sid: '', vid: '', mode: 'transcode', tag: '', title: '', createdAt: 0,
       size: 0, files: 0, updatedAt: 0, ready: false,
     };
     group.size += stat.size;
@@ -922,6 +928,7 @@ async function scanCache() {
       group.sid = left.slice(0, separator);
       group.vid = left.slice(separator + 1);
       group.mode = tag === DIRECT_VERSION ? 'direct' : 'transcode';
+      group.tag = tag;
     }
     try {
       const meta = JSON.parse(await fsp.readFile(`${group.base}.json`, 'utf8'));
@@ -1070,12 +1077,15 @@ function adminJobList() {
     });
 }
 
-async function releaseCachedFiles(sid, vid, mode = 'transcode') {
-  const files = cacheFiles(sid, vid, mode);
+async function releaseCachedFiles(sid, vid, mode = 'transcode', tag = '') {
+  const resolvedTag = tag ? String(tag) : cacheTag(mode);
+  if (!/^[A-Za-z0-9]{1,40}$/.test(resolvedTag)) return { released: false, reason: 'invalid' };
+  const files = cacheFiles(sid, vid, mode, resolvedTag);
   if (activeStreams.get(files.base)) return { released: false, reason: 'streaming' };
   const jobKey = `${sid}_${vid}_${mode}`;
   const job = jobs.get(jobKey);
-  if (job && (job.status === 'processing' || job.status === 'queued')) {
+  const jobTag = job ? (job.tag || cacheTag(job.mode)) : '';
+  if (job && jobTag === resolvedTag && (job.status === 'processing' || job.status === 'queued')) {
     return { released: false, reason: 'busy' };
   }
   await Promise.all([
@@ -1084,7 +1094,7 @@ async function releaseCachedFiles(sid, vid, mode = 'transcode') {
     fsp.rm(files.partial, { force: true }),
     fsp.rm(files.meta, { force: true }),
   ]);
-  jobs.delete(jobKey);
+  if (job && jobTag === resolvedTag) jobs.delete(jobKey);
   return { released: true };
 }
 
@@ -1199,7 +1209,7 @@ function streamFfmpegArgs(mode, key, { copyVideo = false } = {}) {
 
 async function runStreamingJob(job, play, key, signal) {
   const { sid, vid, mode = 'transcode' } = job;
-  const files = cacheFiles(sid, vid, mode);
+  const files = jobCacheFiles(job);
   job.phase = mode === 'direct' ? '流式解密' : '流式转码';
   job.progress = 8;
 
@@ -1433,7 +1443,7 @@ function waitForRetry(delayMs, signal) {
 
 async function preparePlaySource(job, play, signal) {
   const { sid, vid, mode = 'transcode' } = job;
-  const files = cacheFiles(sid, vid, mode);
+  const files = jobCacheFiles(job);
   let decryptKey = null;
   if (play.contentKey) {
     decryptKey = String(play.contentKey).toLowerCase();
@@ -1537,7 +1547,7 @@ async function preparePlaySource(job, play, signal) {
 async function runJob(job) {
   const { sid, vid, mode = 'transcode' } = job;
   const key = `${sid}_${vid}_${mode}`;
-  const files = cacheFiles(sid, vid, mode);
+  const files = jobCacheFiles(job);
   const controller = new AbortController();
   job.controller = controller;
   const signal = controller.signal;
@@ -1776,6 +1786,7 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', p
       sid,
       vid,
       mode,
+      tag: cacheTag(mode),
       title: String(cached.title || ''),
       status: 'ready',
       progress: 100,
@@ -1789,7 +1800,7 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', p
     return ready;
   }
   const background = prefetch === true && !priority;
-  const job = { sid, vid, mode, priority, prefetch: background, status: 'queued', progress: 0, phase: background ? '后台预取排队中' : '排队中', error: null, retrySource, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
+  const job = { sid, vid, mode, tag: cacheTag(mode), priority, prefetch: background, status: 'queued', progress: 0, phase: background ? '后台预取排队中' : '排队中', error: null, retrySource, createdAt: Date.now(), updatedAt: Date.now(), clients: new Set(owner ? [owner] : []) };
   jobs.set(key, job);
   metricsStore.increment('jobsCreated');
   placeJobInQueue(job);
@@ -3039,7 +3050,8 @@ const server = http.createServer(async (request, response) => {
             skipped += 1;
             continue;
           }
-          const result = await releaseCachedFiles(sid, vid, mode);
+          const tag = typeof item?.tag === 'string' ? item.tag : '';
+          const result = await releaseCachedFiles(sid, vid, mode, tag);
           if (result.released) {
             released += 1;
             freedBytes += Number(item?.size) || 0;
@@ -3076,7 +3088,7 @@ const server = http.createServer(async (request, response) => {
         let skipped = 0;
         let freedBytes = 0;
         for (const entry of targets) {
-          const result = await releaseCachedFiles(entry.sid, entry.vid, entry.mode);
+          const result = await releaseCachedFiles(entry.sid, entry.vid, entry.mode, entry.tag);
           if (result.released) {
             released += 1;
             freedBytes += entry.size;
@@ -3104,9 +3116,10 @@ const server = http.createServer(async (request, response) => {
 
       const adminCacheMatch = /^\/api\/admin\/cache\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(direct|transcode)$/.exec(pathname);
       if (request.method === 'DELETE' && adminCacheMatch) {
-        const result = await releaseCachedFiles(adminCacheMatch[1], adminCacheMatch[2], adminCacheMatch[3]);
+        const tag = url.searchParams.get('tag') || '';
+        const result = await releaseCachedFiles(adminCacheMatch[1], adminCacheMatch[2], adminCacheMatch[3], tag);
         if (result.released) {
-          recordAudit(request, 'cache.delete', { target: `${adminCacheMatch[1]}/${adminCacheMatch[2]}`, detail: adminCacheMatch[3] });
+          recordAudit(request, 'cache.delete', { target: `${adminCacheMatch[1]}/${adminCacheMatch[2]}`, detail: `${adminCacheMatch[3]}${tag ? `:${tag}` : ''}` });
         }
         return sendJson(response, 200, { success: true, ...result });
       }

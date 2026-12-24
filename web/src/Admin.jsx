@@ -57,7 +57,7 @@ function shortId(value) {
 }
 
 function cacheKey(entry) {
-  return `${entry.sid}_${entry.vid}_${entry.mode}`;
+  return `${entry.sid}_${entry.vid}_${entry.mode}_${entry.tag || ''}`;
 }
 
 function LoginScreen({
@@ -690,8 +690,9 @@ export default function AdminApp() {
 
   const deleteCache = (entry) => {
     if (!window.confirm(`确定删除 ${entry.sid} / ${entry.vid} 的缓存？`)) return;
+    const tagQuery = entry.tag ? `?tag=${encodeURIComponent(entry.tag)}` : '';
     runAction(`cache-${cacheKey(entry)}`, () => adminApi(
-      `/api/admin/cache/${encodeURIComponent(entry.sid)}/${encodeURIComponent(entry.vid)}/${entry.mode}`,
+      `/api/admin/cache/${encodeURIComponent(entry.sid)}/${encodeURIComponent(entry.vid)}/${entry.mode}${tagQuery}`,
       { method: 'DELETE' },
     ), () => {
       setSelectedCache((keys) => keys.filter(key => key !== cacheKey(entry)));
@@ -705,7 +706,7 @@ export default function AdminApp() {
     if (!window.confirm(`确定删除选中的 ${items.length} 条缓存？`)) return;
     runAction('cache-batch', () => adminApi('/api/admin/cache/batch-delete', {
       method: 'POST',
-      body: JSON.stringify({ items: items.map(({ sid, vid, mode, size }) => ({ sid, vid, mode, size })) }),
+      body: JSON.stringify({ items: items.map(({ sid, vid, mode, tag, size }) => ({ sid, vid, mode, tag, size })) }),
     }), () => setSelectedCache([]));
   };
 
