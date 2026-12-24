@@ -18,6 +18,7 @@ const { abortError, throwIfAborted, boundedSignal, networkFailure } = require('.
 const sm3 = require('./sm3');
 const { normalizeDownloadQuality, meetsDownloadQuality } = require('./download-quality');
 const { normalizeCoverUrl } = require('./cover-url');
+const { normalizeAccountAuthHeaders, mergeAccountAuthHeaders } = require('./source-auth');
 const localId = () => String(1000000000000000n + BigInt('0x' + crypto.randomBytes(6).toString('hex')));
 const PROCESS_NONCE = crypto.randomBytes(18).toString('base64url');
 const PROCESS_STARTED = Date.now();
@@ -874,6 +875,7 @@ async function fetchAppPlayUrl(vid, options = {}) {
 
 async function fetchAppPlayUrlFresh(vid, options) {
     const contentType = options.contentType || '1004';
+    const accountHeaders = normalizeAccountAuthHeaders(options.accountHeaders);
     const payload = JSON.stringify({
         biz_param: { detail_page_version: 0, device_level: 1, disable_digg_stat: false, disable_video_relate_book: false, need_all_video_definition: true, need_mp4_align: false, use_os_player: false, use_server_dns: false, video_platform: 1024 },
         mixed_video_id_map: { [contentType]: [vid] },
@@ -928,7 +930,11 @@ async function fetchAppPlayUrlFresh(vid, options) {
             for (let attempt = 0; attempt < 2; attempt++) {
                 const route = routeCandidate.create(attempt);
                 try {
-                    response = await requestJson(route.url, { method: route.method, headers: route.headers, data: route.body }, deadline, signal);
+                    response = await requestJson(route.url, {
+                        method: route.method,
+                        headers: mergeAccountAuthHeaders(route.headers, accountHeaders),
+                        data: route.body,
+                    }, deadline, signal);
                     lastError = undefined;
                     break;
                 } catch (error) {
@@ -982,7 +988,9 @@ async function fetchAppPlayUrlFresh(vid, options) {
                 if (forceCodec) target.searchParams.set('force_codec', forceCodec);
                 fallback = target.href;
             }
-            const outer = await requestJson(fallback, { headers: { 'User-Agent': VIDEO_UA } }, deadline, signal);
+            const outer = await requestJson(fallback, {
+                headers: mergeAccountAuthHeaders({ 'User-Agent': VIDEO_UA }, accountHeaders),
+            }, deadline, signal);
             throwIfAborted(signal);
             if ([outer, outer.video_info].some(value => Number(value?.Code || value?.code || 0) !== 0)) {
                 throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
@@ -1433,6 +1441,7 @@ function buildRaceRequest(kind, identity, vid, contentType = '1004', host = '', 
 
 async function resolveAppPlayModel(model, vid, options = {}, deadline = Date.now() + 10000, signal) {
     const inline = model.video_list && typeof model.video_list === 'object' && Object.keys(model.video_list).length > 0;
+    const accountHeaders = normalizeAccountAuthHeaders(options.accountHeaders);
     const readFallback = async ({ codec = '', forceCodec = '' } = {}) => {
         let fallback = parseFallback(model.fallback_api);
         if (!fallback) throw Object.assign(new Error('App 接口未返回本集片源地址'), { code: 'MISSING_MODEL' });
@@ -1442,7 +1451,9 @@ async function resolveAppPlayModel(model, vid, options = {}, deadline = Date.now
             if (forceCodec) target.searchParams.set('force_codec', forceCodec);
             fallback = target.href;
         }
-        const outer = await requestJson(fallback, { headers: { 'User-Agent': VIDEO_UA } }, deadline, signal);
+        const outer = await requestJson(fallback, {
+            headers: mergeAccountAuthHeaders({ 'User-Agent': VIDEO_UA }, accountHeaders),
+        }, deadline, signal);
         throwIfAborted(signal);
         if ([outer, outer.video_info].some(value => Number(value?.Code || value?.code || 0) !== 0)) {
             throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });

@@ -83,7 +83,7 @@ function getService() {
       safeStorage,
       webRequest,
       onProgress: (progress) => { latestProgress = progress; },
-      onAccountExpired: () => hongguo.setAccountCookie(''),
+      onAccountExpired: () => { if (typeof hongguo.setAccountAuth === 'function') hongguo.setAccountAuth(null); else hongguo.setAccountCookie(''); },
     });
   }
   return service;
@@ -92,8 +92,13 @@ function getService() {
 let pending = null;
 
 function syncCookie() {
-  const cookie = getService().cookie();
-  hongguo.setAccountCookie(cookie);
+  const service = getService();
+  const cookie = service.cookie();
+  const auth = typeof service.sourceAuth === 'function'
+    ? service.sourceAuth()
+    : (cookie ? { Cookie: cookie } : null);
+  if (typeof hongguo.setAccountAuth === 'function') hongguo.setAccountAuth(auth);
+  else hongguo.setAccountCookie(cookie);
   return cookie;
 }
 
@@ -190,7 +195,8 @@ async function logout() {
   const result = await getService().logout();
   if (result?.success !== false) {
     latestProgress = null;
-    hongguo.setAccountCookie('');
+    if (typeof hongguo.setAccountAuth === 'function') hongguo.setAccountAuth(null);
+    else hongguo.setAccountCookie('');
   }
   return result;
 }

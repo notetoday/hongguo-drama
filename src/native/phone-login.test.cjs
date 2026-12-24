@@ -193,6 +193,9 @@ test('loginWithSms supports direct app-obtained code, persists session, and rest
   assert.equal(loginRes.success, true);
   assert.equal(loginRes.status, 'signed-in');
   assert.deepEqual(loginRes.account, { id: '900123456789', nickname: '海外剧迷' });
+  const sourceAuth = service.sourceAuth();
+  assert.match(sourceAuth.Cookie, /sessionid=sess_overseas_1/);
+  assert.equal(sourceAuth['x-tt-token'], 'tt_token_overseas_1');
 
   // History calls forward x-tt-token alongside Cookie.
   const hist = await service.history({ refresh: true });

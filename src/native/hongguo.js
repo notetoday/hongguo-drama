@@ -8,6 +8,7 @@ const { isPublicMediaUrl, webMediaRequestOptions } = require('./web-media-guard'
 const { abortError, throwIfAborted, boundedSignal } = require('./request-signal');
 const playbackSourceOrder = require('./source-order');
 const { normalizeCoverUrl } = require('./cover-url');
+const { normalizeAccountAuthHeaders } = require('./source-auth');
 
 const API_HOSTS = Object.freeze([
   'api5-normal-sinfonlineb.fqnovel.com',
@@ -184,10 +185,20 @@ const pendingRequests = new Map();
 const failedWebMedia = new Map();
 
 let accountCookie = '';
+let accountAuthHeaders = null;
 
-/** 扫码登录后的官网会话 Cookie，仅用于官网页面与公开片源接口。 */
+/** 登录后的账号请求头：官网页面/公开片源与 App 账号兜底取源共用，不下发前端。 */
+function setAccountAuth(value) {
+  accountAuthHeaders = normalizeAccountAuthHeaders(value);
+  accountCookie = accountAuthHeaders?.Cookie || '';
+}
+
 function setAccountCookie(value) {
-  accountCookie = typeof value === 'string' ? value : '';
+  setAccountAuth(value ? { Cookie: value } : null);
+}
+
+function accountSourceAuth() {
+  return accountAuthHeaders ? { ...accountAuthHeaders } : null;
 }
 
 /** A real media GET failed; keep retries off that episode's web CDN briefly. */
@@ -1067,6 +1078,11 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
         throwIfAborted(options.signal);
       }
     }
+    // Account-authenticated fallback results stay tied to the current login session.
+    if (result?.accountFallback) {
+      const entry = responseCache.get(cacheKey);
+      if (entry?.value === result) responseCache.delete(cacheKey);
+    }
     // Last-resort web 360P fallback must not stay cached when App providers are enabled,
     // so the next retry immediately attempts high-resolution App sources again.
     if (result?.source === 'web' && (skipWeb || sourceOrder.some(id => id !== 'web'))) {
@@ -1188,6 +1204,10 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
     throw Object.assign(new Error('当前来源配置没有可用片源'), { code: 'SOURCE_UNAVAILABLE', sources: [] });
   }
 
+  const accountAuth = accountSourceAuth();
+  const accountProviders = accountAuth
+    ? order.filter(provider => provider === 'app_race' || provider === 'app')
+    : [];
   const failureGroups = new Map(order.map(provider => [provider, []]));
   let canceledFailure = false;
   const recordFailure = (provider, failure) => {
@@ -1244,11 +1264,12 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
     return null;
   };
 
-  const fetchApp = async (attemptSignal, record) => {
+  const fetchApp = async (attemptSignal, record, authHeaders = null) => {
     try {
       return await require('./app-source').fetchAppPlayUrl(String(vid), {
         quality, allowLowerQuality, preferH264, preferCodec, allowV8: true, allowSdk: false,
         sdkPriority, contentType, signal: attemptSignal,
+        ...(authHeaders ? { accountHeaders: authHeaders } : {}),
       });
     } catch (error) {
       throwIfAborted(raceSignal);
@@ -1293,17 +1314,19 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   // SDK retains 20s to accommodate Windows PyInstaller/Unicorn cold-start on first episode.
   const providerBudgets = { openhongguo: 9000, sdk: 20000, app: 12000, app_race: 11000, web: 15000 };
 
-  const runProvider = async (provider) => {
+  const runProvider = async (provider, authHeaders = null, failureSink = null) => {
     if (provider === 'web' && quality !== 'auto' && !allowLowerQuality) {
       recordFailure('web', { source: 'web', code: 'QUALITY_UNAVAILABLE', message: `未选择允许降级到官网公开片源（${quality}）` });
       return null;
     }
     const budget = boundedSignal(raceSignal, providerBudgets[provider] || 15000);
     const attemptSignal = budget.signal;
-    const record = (failure) => recordFailure(provider, failure);
+    const record = typeof failureSink === 'function'
+      ? failureSink
+      : (failure) => recordFailure(provider, failure);
     try {
       if (provider === 'app') {
-        const result = await fetchApp(attemptSignal, record);
+        const result = await fetchApp(attemptSignal, record, authHeaders);
         const chosen = await chooseResult(result, 'app', attemptSignal, record);
         return chosen?.url ? acceptOrDefer(chosen) : null;
       }
@@ -1311,7 +1334,8 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         try {
           const result = await require('./app-race-source').fetchAppRacePlayUrl(String(vid), {
             quality, allowLowerQuality, preferH264, preferCodec, contentType,
-            batchVids: sdkBatchVids, bypassCache: sdkFresh === true, signal: attemptSignal,
+            batchVids: sdkBatchVids, bypassCache: sdkFresh === true || Boolean(authHeaders), signal: attemptSignal,
+            ...(authHeaders ? { accountHeaders: authHeaders } : {}),
           });
           throwIfAborted(raceSignal);
           const chosen = await chooseResult(result, 'app_race', attemptSignal, record);
@@ -1371,7 +1395,69 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
   const nonWebProviders = order.filter(provider => provider !== 'web');
   const hasWebProvider = order.includes('web');
   let nonWebRemaining = nonWebProviders.length;
+  let nonWebHandled = false;
   let webStarted = false;
+
+  const continueAfterNonWeb = () => {
+    if (settled || raceSignal.aborted) return;
+    if (bestLower) {
+      settled = true;
+      raceController.abort();
+      resolveRace(bestLower);
+      return;
+    }
+    if (hasWebProvider && !webStarted) {
+      webStarted = true;
+      launchProvider('web');
+      return;
+    }
+    settled = true;
+    rejectRace(canceledFailure
+      ? Object.assign(new Error('已取消 App 片源请求'), { code: 'ERR_CANCELED' })
+      : unavailableSources(collectFailures(), allowLowerQuality ? 'auto' : quality));
+  };
+
+  const launchAccountFallback = () => {
+    const authHeaders = accountSourceAuth();
+    if (!authHeaders || !accountProviders.length) {
+      continueAfterNonWeb();
+      return;
+    }
+    let accountRemaining = accountProviders.length;
+    const done = (result) => {
+      if (settled || raceSignal.aborted) return;
+      if (result?.url) {
+        settled = true;
+        raceController.abort();
+        resolveRace({ ...result, accountFallback: true });
+        return;
+      }
+      accountRemaining -= 1;
+      if (accountRemaining === 0) continueAfterNonWeb();
+    };
+    for (const provider of accountProviders) {
+      Promise.resolve()
+        .then(() => runProvider(provider, authHeaders, () => {}))
+        .then(done, () => done(null));
+    }
+  };
+
+  const afterNonWeb = () => {
+    if (nonWebHandled || settled || raceSignal.aborted) return;
+    nonWebHandled = true;
+    if (bestLower) {
+      settled = true;
+      raceController.abort();
+      resolveRace(bestLower);
+      return;
+    }
+    if (accountAuth && accountProviders.length) {
+      launchAccountFallback();
+      return;
+    }
+    continueAfterNonWeb();
+  };
+
   const launchProvider = (provider) => {
     (async () => {
       try {
@@ -1392,15 +1478,8 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         remaining -= 1;
         if (provider !== 'web') nonWebRemaining -= 1;
         if (settled || raceSignal.aborted) return;
-        if (nonWebRemaining === 0 && !webStarted && hasWebProvider) {
-          webStarted = true;
-          if (bestLower) {
-            settled = true;
-            raceController.abort();
-            resolveRace(bestLower);
-            return;
-          }
-          launchProvider('web');
+        if (provider !== 'web' && nonWebRemaining === 0) {
+          afterNonWeb();
           return;
         }
         if (remaining === 0) {
@@ -1865,4 +1944,5 @@ module.exports = {
   WEB_REFERER,
   markWebMediaFailure,
   setAccountCookie,
+  setAccountAuth,
 };

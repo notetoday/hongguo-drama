@@ -2547,6 +2547,20 @@ function createAccountService({
     cookie() {
       return credentials?.cookie || '';
     },
+
+    sourceAuth() {
+      const current = credentials;
+      if (!current) return null;
+      const cookie = typeof current.cookie === 'string' ? current.cookie.trim() : '';
+      const token = typeof current.token === 'string' ? current.token.trim() : '';
+      if (!cookie && !token) return null;
+      const csrfMatch = /(?:^|;\s*)passport_csrf_token=([^;\s]+)/.exec(cookie);
+      return {
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(token ? { 'x-tt-token': token } : {}),
+        ...(csrfMatch?.[1] ? { 'x-tt-passport-csrf-token': csrfMatch[1] } : {}),
+      };
+    },
   };
 }
 

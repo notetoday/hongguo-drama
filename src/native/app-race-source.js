@@ -4,6 +4,7 @@
 const appSource = require('./app-source');
 const playbackDevice = require('./playback-device');
 const { abortError, throwIfAborted, boundedSignal, createAbortController } = require('./request-signal');
+const { normalizeAccountAuthHeaders, mergeAccountAuthHeaders } = require('./source-auth');
 
 const DEFAULT_EDGE_HOSTS = Object.freeze([
   'api5-normal-sinfonlineb.fqnovel.com',
@@ -380,11 +381,12 @@ function createAppRaceSource({
     throwIfAborted(waveSignal);
     const startedAt = now();
     const batchVids = Array.isArray(options.batchVids) ? options.batchVids : null;
+    const accountHeaders = normalizeAccountAuthHeaders(options.accountHeaders);
     const route = buildRaceRequest(candidate.kind, identity, vid, contentType, candidate.host, batchVids);
     try {
       const response = await requestJson(
         route.url,
-        { method: route.method, headers: route.headers, data: route.body },
+        { method: route.method, headers: mergeAccountAuthHeaders(route.headers, accountHeaders), data: route.body },
         deadline,
         waveSignal,
       );
@@ -401,7 +403,7 @@ function createAppRaceSource({
         for (const [entryVid, row] of Object.entries(entries)) {
           if (!/^\d{1,30}$/.test(entryVid)) continue;
           const siblingModel = typeof row?.video_model === 'string' ? jsonBody(row.video_model) : row?.video_model;
-          if (siblingModel && typeof siblingModel === 'object' && !Array.isArray(siblingModel)) {
+          if (siblingModel && typeof siblingModel === 'object' && !Array.isArray(siblingModel) && !accountHeaders) {
             writeCachedModel(contentType, entryVid, siblingModel, {
               routeKind: candidate.kind,
               host: candidate.host,
@@ -449,6 +451,8 @@ function createAppRaceSource({
 
   async function fetchAppRacePlayUrl(rawVid, options = {}) {
     throwIfAborted(options.signal);
+    const accountHeaders = normalizeAccountAuthHeaders(options.accountHeaders);
+    if (accountHeaders) options = { ...options, bypassCache: true, accountHeaders };
     const vid = String(rawVid || '').trim();
     if (!/^\d{1,30}$/.test(vid)) {
       throw Object.assign(new Error('红果视频编号无效'), { code: 'INVALID_OPTIONS' });
