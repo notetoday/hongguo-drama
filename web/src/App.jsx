@@ -674,6 +674,7 @@ const Reel = memo(function Reel({
       if (video.hasAttribute('src')) {
         video.dataset.preloadKey = '';
         video.dataset.preloadSrc = '';
+        video.dataset.preloadStatus = '';
         video.dataset.preloadReady = '';
         video.removeAttribute('src');
         video.load();
@@ -683,6 +684,7 @@ const Reel = memo(function Reel({
     if (video.getAttribute('src') !== src) {
       video.dataset.preloadKey = reel.key;
       video.dataset.preloadSrc = src;
+      video.dataset.preloadStatus = '';
       video.dataset.preloadReady = '';
       video.src = src;
     } else {
@@ -1771,7 +1773,10 @@ export default function App() {
     const video = getBufferVideo();
     if (!video || !activeKey || !activeNextReel?.key || !activeNextSrc) return undefined;
     const nextKey = activeNextReel.key;
-    const same = video.dataset.preloadKey === nextKey && video.dataset.preloadSrc === activeNextSrc;
+    const nextStatus = String(activeNextPlayStatus || '');
+    const same = video.dataset.preloadKey === nextKey
+      && video.dataset.preloadSrc === activeNextSrc
+      && video.dataset.preloadStatus === nextStatus;
     if (same && video.dataset.preloadReady === '1') {
       const host = videoHosts.current.get(nextKey);
       if (host && video.parentNode !== host) {
@@ -1797,6 +1802,7 @@ export default function App() {
       if (cancelled) return;
       video.dataset.preloadKey = '';
       video.dataset.preloadSrc = '';
+      video.dataset.preloadStatus = '';
       video.dataset.preloadReady = '';
       video.removeAttribute('src');
       try { video.load(); } catch {}
@@ -1810,6 +1816,7 @@ export default function App() {
         try { video.pause(); } catch {}
         video.dataset.preloadKey = nextKey;
         video.dataset.preloadSrc = activeNextSrc;
+        video.dataset.preloadStatus = nextStatus;
         video.dataset.preloadReady = '';
         video.muted = true;
         video.defaultMuted = true;
@@ -1829,7 +1836,7 @@ export default function App() {
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('error', onError);
     };
-  }, [activeKey, activeNextReel?.key, activeNextSrc]);
+  }, [activeKey, activeNextReel?.key, activeNextSrc, activeNextPlayStatus]);
 
   const primePlayback = useCallback((targetKey, sourceKey) => {
     const target = videoRefs.current.get(targetKey);
