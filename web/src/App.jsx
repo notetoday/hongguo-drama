@@ -26,9 +26,10 @@ function detectDirectPlayback() {
 let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
 const AUTO_RETRY_PLAY_DELAYS = [1200, 2500, 4500, 7000, 10000, 14000];
 const BUFFER_RELEASE_DELAY_MS = 450;
-const PREFETCH_LEAD_MIN_SECONDS = 12;
-const PREFETCH_LEAD_MAX_SECONDS = 35;
+const PREFETCH_LIVE_PROGRESS = 85;
 const PREFETCH_RETRY_MS = 5000;
+const LIVE_PREBUFFER_SECONDS = 5;
+const LIVE_PREBUFFER_TIMEOUT_MS = 12000;
 const LOCKED_PLAY_ERROR_RE = /官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/;
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
@@ -600,6 +601,7 @@ const Reel = memo(function Reel({
   const prefetchRef = useRef(0);
   const lastSavedRef = useRef(0);
   const stallRef = useRef({ lastTime: 0, lastAt: 0, attempts: 0 });
+  const switchResumeRef = useRef(null);
   const errorRef = useRef(0);
   const pressTimerRef = useRef(null);
   const pressActiveRef = useRef(false);
@@ -610,6 +612,7 @@ const Reel = memo(function Reel({
   const autoplayTimersRef = useRef([]);
   const [needsTap, setNeedsTap] = useState(false);
   const [needsSound, setNeedsSound] = useState(false);
+  const [liveBufferedSrc, setLiveBufferedSrc] = useState('');
   const mutedByAutoplayRef = useRef(false);
   const soundTapRef = useRef(false);
 
@@ -621,6 +624,7 @@ const Reel = memo(function Reel({
   const streamSrc = streamUrl && failedStream !== streamUrl ? streamUrl : '';
   const localSrc = reel.play?.status === 'ready' ? reel.play.url : null;
   const src = directSrc || streamSrc || localSrc;
+  const waitingLiveBuffer = Boolean(src && src.includes('?live=1') && liveBufferedSrc !== src);
   srcRef.current = src;
   const loading = !src && reel.play?.status !== 'error';
   const error = !src && reel.play?.status === 'error' ? reel.play.error : null;
@@ -685,6 +689,17 @@ const Reel = memo(function Reel({
       return;
     }
     if (video.getAttribute('src') !== src) {
+      const previousSrc = video.getAttribute('src') || '';
+      const sameReel = video.dataset.preloadKey === reel.key;
+      if (sameReel && previousSrc.includes('?live=1') && !src.includes('?live=1') && video.currentTime > 0.5) {
+        switchResumeRef.current = {
+          reelKey: reel.key,
+          time: video.currentTime,
+          play: !video.paused && autoplayRef.current,
+        };
+      } else {
+        switchResumeRef.current = null;
+      }
       video.dataset.preloadKey = reel.key;
       video.dataset.preloadSrc = src;
       video.dataset.preloadStatus = '';
@@ -727,6 +742,37 @@ const Reel = memo(function Reel({
   }, [src]);
 
   useEffect(() => {
+    if (!active || !src || !src.includes('?live=1')) {
+      setLiveBufferedSrc('');
+      return undefined;
+    }
+    const started = Date.now();
+    const check = () => {
+      const node = videoRef.current;
+      if (!node) return;
+      let ahead = 0;
+      try {
+        const ranges = node.buffered;
+        const time = node.currentTime || 0;
+        for (let i = 0; i < ranges.length; i += 1) {
+          if (time >= ranges.start(i) - 0.5 && time <= ranges.end(i) + 0.5) {
+            ahead = ranges.end(i) - time;
+            break;
+          }
+        }
+      } catch {
+        // 缓冲信息不可用时按超时放行
+      }
+      if (ahead >= LIVE_PREBUFFER_SECONDS || Date.now() - started >= LIVE_PREBUFFER_TIMEOUT_MS) {
+        setLiveBufferedSrc(src);
+      }
+    };
+    check();
+    const timer = window.setInterval(check, 300);
+    return () => window.clearInterval(timer);
+  }, [active, src]);
+
+  useEffect(() => {
     resumedRef.current = false;
     prefetchRef.current = 0;
     lastSavedRef.current = 0;
@@ -746,8 +792,9 @@ const Reel = memo(function Reel({
     if (video.videoWidth && video.videoHeight) setLandscape(video.videoWidth > video.videoHeight);
     if (resumedRef.current) return;
     resumedRef.current = true;
+    if (applySwitchResume(video)) return;
     const resume = Number(getResumeTime?.(reel)) || 0;
-    const total = video.duration || 0;
+    const total = Number.isFinite(video.duration) ? video.duration : 0;
     if (resume > 2 && (!total || resume < total - 8)) {
       try { video.currentTime = resume; } catch {}
     }
@@ -832,6 +879,7 @@ const Reel = memo(function Reel({
       syncSoundState(video);
       return;
     }
+    if (waitingLiveBuffer) return;
     const begin = () => {
       try {
         return Promise.resolve(video.play());
@@ -900,7 +948,7 @@ const Reel = memo(function Reel({
       video.removeEventListener('canplay', onReady);
       video.removeEventListener('loadeddata', onReady);
     };
-  }, [active, src, suspended]);
+  }, [active, src, suspended, waitingLiveBuffer]);
 
   useEffect(() => {
     if (!needsTap || !active || !src) return undefined;
@@ -1202,11 +1250,21 @@ const Reel = memo(function Reel({
     onPrefetch?.(reel);
   }
 
+  useEffect(() => {
+    if (!active || suspended) return;
+    if (reel.play?.status !== 'processing') return;
+    if ((Number(reel.play?.progress) || 0) < PREFETCH_LIVE_PROGRESS) return;
+    const video = videoRef.current;
+    if (!video || (video.currentTime || 0) < 2) return;
+    if (Number.isFinite(video.duration) && video.duration > 0) return;
+    triggerPrefetch();
+  }, [active, suspended, reel, reel.play?.status, reel.play?.progress]);
+
   function handleTimeUpdate() {
     const video = videoRef.current;
     if (!video) return;
     const current = video.currentTime || 0;
-    const total = video.duration || 0;
+    const total = Number.isFinite(video.duration) ? video.duration : 0;
     const wholeSeconds = Math.floor(current);
     const wholeDuration = Math.floor(total);
     setElapsed((prev) => (prev === wholeSeconds ? prev : wholeSeconds));
@@ -1220,10 +1278,7 @@ const Reel = memo(function Reel({
         lastSavedRef.current = now;
         onProgress?.(reel, current, total);
       }
-      if (total > 0 && current >= 2) {
-        const lead = Math.max(PREFETCH_LEAD_MIN_SECONDS, Math.min(PREFETCH_LEAD_MAX_SECONDS, total * 0.25));
-        if (total - current <= lead) triggerPrefetch();
-      }
+      if (current >= 2 && reel.play?.status === 'ready') triggerPrefetch();
     }
   }
 
@@ -1266,18 +1321,36 @@ const Reel = memo(function Reel({
     if (active && video) onProgress?.(reel, video.currentTime || 0, video.duration || 0);
   }
 
+  function applySwitchResume(video) {
+    const pending = switchResumeRef.current;
+    if (!pending || pending.reelKey !== reel.key) return false;
+    switchResumeRef.current = null;
+    try {
+      video.currentTime = pending.time;
+    } catch {
+      // 新片源暂未允许定位时保持从头播放
+      return true;
+    }
+    if (pending.play) {
+      try { Promise.resolve(video.play()).catch(() => {}); } catch {}
+    }
+    return true;
+  }
+
   function handleVideoLoadedMetadata(event) {
     const video = event.currentTarget;
     setLandscape(video.videoWidth > video.videoHeight);
     if (!resumedRef.current) {
       resumedRef.current = true;
-      const resume = Number(getResumeTime?.(reel)) || 0;
-      const total = video.duration || 0;
-      if (resume > 2 && (!total || resume < total - 8)) {
-        try {
-          video.currentTime = resume;
-        } catch {
-          // 部分浏览器在元数据阶段拒绝定位，忽略即可
+      if (!applySwitchResume(video)) {
+        const resume = Number(getResumeTime?.(reel)) || 0;
+        const total = Number.isFinite(video.duration) ? video.duration : 0;
+        if (resume > 2 && (!total || resume < total - 8)) {
+          try {
+            video.currentTime = resume;
+          } catch {
+            // 部分浏览器在元数据阶段拒绝定位，忽略即可
+          }
         }
       }
     }

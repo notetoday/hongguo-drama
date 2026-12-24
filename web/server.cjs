@@ -1964,6 +1964,12 @@ function cancelJobForAdmin(sid, vid, mode = 'transcode') {
 function publicJob(job) {
   const ready = job.status === 'ready';
   const suffix = job.mode === 'direct' ? '?mode=direct' : '';
+  const streamBase = `/api/stream/${job.sid}/${job.vid}${suffix}`;
+  let streamUrl = null;
+  if (job.streamCapable) {
+    if (ready) streamUrl = streamBase;
+    else if (job.streaming) streamUrl = `${streamBase}${suffix ? '&' : '?'}live=1`;
+  }
   return {
     sid: job.sid,
     vid: job.vid,
@@ -1974,10 +1980,8 @@ function publicJob(job) {
     error: job.error || null,
     code: job.code || null,
     directUrl: job.directUrl || null,
-    streamUrl: job.streamCapable && (job.streaming || job.status === 'ready')
-      ? `/api/stream/${job.sid}/${job.vid}${suffix}`
-      : null,
-    url: ready ? (job.remoteUrl || `/api/stream/${job.sid}/${job.vid}${suffix}`) : null,
+    streamUrl,
+    url: ready ? (job.remoteUrl || streamBase) : null,
   };
 }
 
