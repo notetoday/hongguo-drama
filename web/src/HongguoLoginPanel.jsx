@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './hongguo-login.css';
 
-export function useHongguoLogin({ api, basePath = '/api/hongguo-account', onSignedIn, notify }) {
+export function useHongguoLogin({ api, basePath = '/api/admin/hongguo', onSignedIn, notify }) {
   const [loginMode, setLoginMode] = useState('qr');
   const [qr, setQr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -342,7 +342,7 @@ export function HongguoLoginPanel({
   loading = false,
   error = '',
   title = '红果账号',
-  subtitle = '登录后可导入红果官方观看记录，并可选同步播放进度',
+  subtitle = '登录后仅用于服务端取源兜底，不会同步观看记录或播放进度',
   className = '',
   onLogout,
   logoutBusy = false,
@@ -549,7 +549,7 @@ export function HongguoLoginPanel({
                     placeholder="粘贴已登录红果网页的 Cookie，需包含 sessionid"
                   />
                 </label>
-                <p className="hongguo-hint">仅用于向红果验证登录，并加密保存在本机。推荐在已登录红果网页的浏览器开发者工具中复制 Cookie。</p>
+                <p className="hongguo-hint">仅用于向红果验证登录；由服务端加密保存并仅用于取源兜底，不会同步观看记录或播放进度。</p>
                 <button
                   type="submit"
                   className="hongguo-btn hongguo-btn-primary hongguo-btn-block"

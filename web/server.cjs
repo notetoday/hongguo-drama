@@ -48,6 +48,9 @@ const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
 const DATABASE_FILE = process.env.WEB_DB_PATH || path.join(DATA_DIR, 'hongguo.db');
 const db = openSqliteDatabase(DATABASE_FILE);
 hongguoAccount.setDatabase(db);
+hongguoAccount.init().catch((error) => {
+  console.warn(`[Account] 启动恢复红果账号失败：${safeMessage(error)}`);
+});
 const ADMIN_COOKIE = 'mc_admin';
 const ADMIN_SESSION_TTL_MS = Math.max(60 * 1000, Number(process.env.ADMIN_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
 const ADMIN_PASSWORD_FILE = process.env.ADMIN_PASSWORD_FILE || path.join(DATA_DIR, 'admin-password');
@@ -281,7 +284,6 @@ const webUpdater = createWebUpdater({
     });
   },
 });
-let hongguoLastSync = null;
 const cacheTitleLookups = new Map();
 const settings = () => settingsStore.get();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
@@ -583,7 +585,7 @@ function adminAlerts({ cacheBytes = 0, cacheMaxBytes = 0, jobError = 0, hongguo 
     alerts.push({
       level: 'warning',
       code: 'HONGGUO_SIGNED_OUT',
-      message: hongguo?.error ? `红果账号状态异常：${hongguo.error}` : '红果账号未登录，部分内容与进度同步不可用',
+      message: hongguo?.error ? `红果账号状态异常：${hongguo.error}` : '红果账号未登录，取源兜底不可用',
     });
   }
   if (cacheMaxBytes > 0 && cacheBytes / cacheMaxBytes >= 0.9) {
@@ -2358,63 +2360,6 @@ async function getSeasons(sid) {
   return { base: parsed.base, seasons: [...merged.values()].sort((left, right) => left.season - right.season) };
 }
 
-function normalizeLocalHistoryForUpload(history) {
-  const deduped = new Map();
-  for (const raw of Array.isArray(history) ? history.slice(0, 200) : []) {
-    const sid = String(raw?.sid ?? raw?.series_id ?? '');
-    if (!/^\d{6,30}$/.test(sid)) continue;
-    const epIndex = Number(raw?.epIndex ?? raw?.vid_index);
-    const time = Number(raw?.time ?? raw?.currentTime);
-    const duration = Number(raw?.duration);
-    const updatedAt = Number(raw?.updatedAt);
-    if (!Number.isInteger(epIndex) || epIndex < 1 || !Number.isFinite(time) || time < 0 || !Number.isFinite(updatedAt) || updatedAt <= 0) continue;
-    const previous = deduped.get(sid);
-    if (previous && previous.updatedAt >= updatedAt) continue;
-    const vid = String(raw?.vid || '');
-    deduped.set(sid, {
-      sid,
-      epIndex,
-      time,
-      duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
-      updatedAt,
-      title: typeof raw?.title === 'string' ? raw.title.trim().slice(0, 120) : '',
-      vid: /^\d{1,30}$/.test(vid) ? vid : '',
-      total: Number(raw?.total) || 0,
-    });
-  }
-  return [...deduped.values()].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, 50);
-}
-
-async function buildHongguoUploadItems(entries) {
-  const items = [];
-  for (const entry of entries) {
-    let series = null;
-    let vid = entry.vid;
-    if (!vid) {
-      try {
-        series = await cached(`series:${entry.sid}`, 600000, () => getSeries(entry.sid));
-      } catch {
-        continue;
-      }
-      const episode = (series?.episodes || []).find((item) => Number(item.index) === entry.epIndex)
-        || series?.episodes?.[entry.epIndex - 1];
-      vid = String(episode?.vid || '');
-    }
-    if (!/^\d{1,30}$/.test(vid)) continue;
-    items.push({
-      series_id: entry.sid,
-      series_title: entry.title || series?.title || `剧集 ${entry.sid}`,
-      item_id: vid,
-      vid_index: entry.epIndex,
-      currentTime: entry.time,
-      duration: entry.duration,
-      total: Math.max(entry.total, Number(series?.total) || 0, entry.epIndex),
-      updatedAt: entry.updatedAt,
-    });
-  }
-  return items;
-}
-
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -3029,13 +2974,12 @@ const server = http.createServer(async (request, response) => {
         metricsStore.setCacheBytes(cacheBytes);
         const jobRows = adminJobList();
         const jobCount = (status) => jobRows.filter(job => job.status === status).length;
-        let hongguoState = { signedIn: false, account: null, progress: null, error: '', checkedAt: Date.now() };
+        let hongguoState = { signedIn: false, account: null, error: '', checkedAt: Date.now() };
         try {
           const data = await hongguoAccount.status();
           hongguoState = {
             signedIn: data?.signedIn === true,
             account: data?.account || null,
-            progress: data?.progress || null,
             error: data?.error || '',
             checkedAt: Date.now(),
           };
@@ -3452,10 +3396,10 @@ const server = http.createServer(async (request, response) => {
       if (request.method === 'GET' && pathname === '/api/admin/hongguo') {
         try {
           const data = await hongguoAccount.status();
-          return sendJson(response, 200, { success: true, ...data, checkedAt: Date.now(), lastSync: hongguoLastSync });
+          return sendJson(response, 200, { success: true, ...data, checkedAt: Date.now() });
         } catch (error) {
           metricsStore.increment('hongguoStatusErrors');
-          return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error), checkedAt: Date.now(), lastSync: hongguoLastSync });
+          return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error), checkedAt: Date.now() });
         }
       }
 
@@ -3467,33 +3411,6 @@ const server = http.createServer(async (request, response) => {
           return sendJson(response, 200, { success: true, ...data });
         } catch (error) {
           throw fail(safeMessage(error, '退出红果账号失败'), 502, 'HONGGUO_LOGOUT_FAILED');
-        }
-      }
-
-      if (request.method === 'POST' && pathname === '/api/admin/hongguo/progress/sync') {
-        requireJson(request);
-        const body = await readJsonBody(request);
-        try {
-          const data = hongguoAccount.setProgressSync(body.accountId, body.enabled === true);
-          hongguoLastSync = { at: Date.now(), ok: true, error: '', accountId: body.accountId ? String(body.accountId) : '' };
-          recordAudit(request, 'hongguo.progress_sync', {
-            target: body.accountId ? String(body.accountId) : '红果账号',
-            detail: body.enabled === true ? '开启进度同步' : '关闭进度同步',
-          });
-          return sendJson(response, 200, { success: true, ...data });
-        } catch (error) {
-          hongguoLastSync = {
-            at: Date.now(),
-            ok: false,
-            error: safeMessage(error, '设置红果进度同步失败'),
-            accountId: body.accountId ? String(body.accountId) : '',
-          };
-          recordAudit(request, 'hongguo.progress_sync', {
-            target: body.accountId ? String(body.accountId) : '红果账号',
-            result: 'failure',
-            detail: safeMessage(error, '设置红果进度同步失败'),
-          });
-          throw fail(safeMessage(error, '设置红果进度同步失败'), 502, 'HONGGUO_SYNC_FAILED');
         }
       }
 
@@ -3611,8 +3528,6 @@ const server = http.createServer(async (request, response) => {
             checkedAt: Date.now(),
             signedIn: hongguoState?.signedIn === true,
             error: hongguoState?.error || null,
-            progressStatus: hongguoState?.progressStatus || null,
-            lastSync: hongguoLastSync,
           },
         });
       }
@@ -3718,81 +3633,6 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'DELETE' && pathname === '/api/account/history') {
       const account = requireAccount(request);
       return sendJson(response, 200, { success: true, signedIn: true, ...accountStore.clearHistory(account.id) });
-    }
-
-    if (await handleHongguoLoginRoutes(request, response, pathname, '/api/hongguo-account')) return;
-
-    if (request.method === 'GET' && pathname === '/api/hongguo-account/status') {
-      try {
-        const data = await hongguoAccount.status();
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error) });
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/logout') {
-      try {
-        const data = await hongguoAccount.logout();
-        if (data?.success === false) throw fail(data.error || '退出红果账号失败', 500, 'HONGGUO_LOGOUT_FAILED');
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '退出红果账号失败'), 502, 'HONGGUO_LOGOUT_FAILED');
-      }
-    }
-
-    if (request.method === 'GET' && pathname === '/api/hongguo-account/history') {
-      const refresh = ['1', 'true'].includes(url.searchParams.get('refresh') || '');
-      try {
-        const data = await hongguoAccount.history(refresh);
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '读取红果观看记录失败'), 502, 'HONGGUO_HISTORY_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/upload-history') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      const accountId = String(body.accountId || '').trim();
-      if (!accountId) throw fail('请重新确认红果账号', 400, 'HONGGUO_ACCOUNT_REQUIRED');
-      const entries = normalizeLocalHistoryForUpload(body.history);
-      const items = await buildHongguoUploadItems(entries);
-      try {
-        const data = await hongguoAccount.uploadLocalHistory(accountId, items);
-        if (data?.success === false) throw new Error(data.error || '上传本机观看记录失败');
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '上传本机观看记录失败'), 502, 'HONGGUO_UPLOAD_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/progress/sync') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      try {
-        const data = hongguoAccount.setProgressSync(body.accountId, body.enabled === true);
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '设置红果进度同步失败'), 502, 'HONGGUO_SYNC_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/progress') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      try {
-        const data = await hongguoAccount.reportProgress({
-          session: body.session,
-          series: body.series,
-          index: body.index,
-          seconds: body.seconds,
-          duration: body.duration,
-        });
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '上报红果播放进度失败'), 502, 'HONGGUO_PROGRESS_FAILED');
-      }
     }
 
     if (pathname === '/api/image') {

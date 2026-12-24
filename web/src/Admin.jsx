@@ -762,14 +762,6 @@ export default function AdminApp() {
     });
   };
 
-  const toggleProgressSync = () => {
-    if (!hongguo?.account?.id) return;
-    runAction('hongguo-sync', () => adminApi('/api/admin/hongguo/progress/sync', {
-      method: 'POST',
-      body: JSON.stringify({ accountId: hongguo.account.id, enabled: !hongguo.progress?.syncId }),
-    }));
-  };
-
   const saveSettings = (event) => {
     event.preventDefault();
     const cacheMaxGB = Number(settingsForm.cacheMaxGB);
@@ -1120,7 +1112,7 @@ export default function AdminApp() {
                   <StatCard label="本地账号" value={overview.accounts?.total ?? 0} hint={`已封禁 ${overview.accounts?.banned ?? 0} · 今日新增 ${overview.accounts?.newToday ?? 0}`} />
                   <StatCard label="缓存条目" value={overview.cache?.entries ?? 0} hint={`${formatBytes(overview.cache?.bytes)} / ${formatBytes(overview.cache?.maxBytes)}`} />
                   <StatCard label="运行中任务" value={`${overview.jobs?.running ?? 0} / ${overview.jobs?.limit ?? 0}`} hint={`排队 ${overview.jobs?.queued ?? 0}`} />
-                  <StatCard label="红果账号" value={overview.hongguo?.signedIn ? '已登录' : '未登录'} hint={overview.hongguo?.account?.nickname || '共享账号状态'} />
+                  <StatCard label="红果账号" value={overview.hongguo?.signedIn ? '已登录' : '未登录'} hint={overview.hongguo?.account?.nickname || '服务端取源账号'} />
                 </div>
                 <div className="admin-panels">
                   <article className="admin-panel">
@@ -1477,11 +1469,11 @@ export default function AdminApp() {
                   signedIn={hongguo.signedIn}
                   error={hongguo.error || ''}
                   title="服务器共享红果账号"
-                  subtitle="登录后，所有前台用户会共享该账号的公开信息和观看进度"
+                  subtitle="登录后仅用于服务端取源兜底，不会导入观看记录或同步播放进度"
                   onLogout={logoutHongguo}
                   logoutBusy={!!actionBusy}
                 >
-                  {hongguo.signedIn ? (
+                  {hongguo.signedIn && (
                     <>
                       <div className="admin-profile">
                         <div className="admin-avatar">{(hongguo.account?.nickname || '红').slice(0, 1)}</div>
@@ -1492,36 +1484,8 @@ export default function AdminApp() {
                       </div>
                       <dl className="admin-facts">
                         <div><dt>状态检查</dt><dd>{formatDate(hongguo.checkedAt)}</dd></div>
-                        <div><dt>进度同步</dt><dd>{hongguo.progress?.syncId ? '已开启' : '未开启'}</dd></div>
-                        <div><dt>待同步</dt><dd>{hongguo.progress?.pending ?? 0}</dd></div>
-                        <div><dt>最近上报</dt><dd>{hongguo.progress?.lastUpload?.title || '-'}</dd></div>
-                        <div>
-                          <dt>最近同步结果</dt>
-                          <dd>
-                            {hongguo.lastSync
-                              ? `${hongguo.lastSync.ok ? '成功' : '失败'} · ${formatDate(hongguo.lastSync.at)}${hongguo.lastSync.error ? ` · ${hongguo.lastSync.error}` : ''}`
-                              : '-'}
-                          </dd>
-                        </div>
                       </dl>
-                      <div className="admin-actions">
-                        <button type="button" className="hongguo-btn hongguo-btn-ghost" disabled={!!actionBusy} onClick={toggleProgressSync}>
-                          {hongguo.progress?.syncId ? '关闭进度同步' : '开启进度同步'}
-                        </button>
-                      </div>
                     </>
-                  ) : (
-                    <dl className="admin-facts">
-                      <div><dt>状态检查</dt><dd>{formatDate(hongguo.checkedAt)}</dd></div>
-                      <div>
-                        <dt>最近同步结果</dt>
-                        <dd>
-                          {hongguo.lastSync
-                            ? `${hongguo.lastSync.ok ? '成功' : '失败'} · ${formatDate(hongguo.lastSync.at)}${hongguo.lastSync.error ? ` · ${hongguo.lastSync.error}` : ''}`
-                            : '-'}
-                        </dd>
-                      </div>
-                    </dl>
                   )}
                 </HongguoLoginPanel>
               )}
@@ -1597,7 +1561,7 @@ export default function AdminApp() {
                   <StatCard label="缓存占用" value={formatBytes(monitoring.cacheBytes)} hint={`上限 ${formatBytes(settingsData?.settings?.cacheMaxBytes || overview?.cache?.maxBytes || 0)}`} />
                   <StatCard label="接口请求" value={monitoring.counters?.apiRequests ?? 0} hint={`错误 ${monitoring.counters?.apiErrors ?? 0} · 今日请求 ${monitoring.today?.apiRequests ?? 0}`} />
                   <StatCard label="任务统计" value={monitoring.counters?.jobsCreated ?? 0} hint={`完成 ${monitoring.counters?.jobsCompleted ?? 0} · 失败 ${monitoring.counters?.jobsFailed ?? 0}`} />
-                  <StatCard label="红果账号" value={monitoring.hongguo?.signedIn ? '已登录' : '未登录'} hint={monitoring.hongguo?.error || '共享账号状态'} />
+                  <StatCard label="红果账号" value={monitoring.hongguo?.signedIn ? '已登录' : '未登录'} hint={monitoring.hongguo?.error || '服务端取源账号'} />
                 </div>
                 <div className="admin-panels">
                   <article className="admin-panel">

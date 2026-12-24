@@ -66,7 +66,6 @@ async function webRequest(url, options = {}) {
   return { status: response.status, headers, data: response.data || '' };
 }
 
-let latestProgress = null;
 let sharedDatabase = null;
 let service = null;
 
@@ -82,7 +81,6 @@ function getService() {
       legacyFilePath: SESSION_FILE,
       safeStorage,
       webRequest,
-      onProgress: (progress) => { latestProgress = progress; },
       onAccountExpired: () => { if (typeof hongguo.setAccountAuth === 'function') hongguo.setAccountAuth(null); else hongguo.setAccountCookie(''); },
     });
   }
@@ -121,8 +119,7 @@ async function status() {
   const restored = result?.signedIn ? result : await getService().status();
   syncCookie();
   if (restored?.signedIn) {
-    if (restored.progress) latestProgress = restored.progress;
-    return { signedIn: true, account: restored.account, progress: restored.progress || latestProgress || null };
+    return { signedIn: true, account: restored.account };
   }
   return { signedIn: false, account: null, error: restored?.error };
 }
@@ -169,20 +166,14 @@ async function loginWithSms({ regionCode = '86', phone = '', code = '' } = {}) {
     phone: String(phone || ''),
     code: String(code || ''),
   });
-  if (result?.status === 'signed-in') {
-    latestProgress = null;
-    syncCookie();
-  }
+  if (result?.status === 'signed-in') syncCookie();
   return result;
 }
 
 async function verifySmsMfa() {
   await ready();
   const result = await getService().verifySmsMfa();
-  if (result?.status === 'signed-in') {
-    latestProgress = null;
-    syncCookie();
-  }
+  if (result?.status === 'signed-in') syncCookie();
   return result;
 }
 
@@ -194,38 +185,9 @@ async function logout() {
   await ready();
   const result = await getService().logout();
   if (result?.success !== false) {
-    latestProgress = null;
     if (typeof hongguo.setAccountAuth === 'function') hongguo.setAccountAuth(null);
     else hongguo.setAccountCookie('');
   }
-  return result;
-}
-
-async function history(refresh = false) {
-  await ready();
-  const result = await getService().history({ refresh: refresh === true });
-  syncCookie();
-  if (result?.progress) latestProgress = result.progress;
-  return result;
-}
-
-async function setProgressSync(accountId, enabled) {
-  await ready();
-  const result = getService().setProgressSync(String(accountId || ''), enabled === true);
-  if (result?.progress) latestProgress = result.progress;
-  return result;
-}
-
-async function reportProgress({ session, series, index, seconds, duration } = {}) {
-  await ready();
-  await getService().reportProgress(session, series, index, seconds, duration);
-  return { success: true, progress: latestProgress };
-}
-
-async function uploadLocalHistory(accountId, items = []) {
-  await ready();
-  const result = await getService().uploadLocalHistory(String(accountId || ''), items);
-  if (result?.progress) latestProgress = result.progress;
   return result;
 }
 
@@ -233,5 +195,4 @@ module.exports = {
   setDatabase,
   init, ready, status, startLogin, pollLogin, completeWebLogin, cancelLogin, logout,
   getLoginRegions, sendSmsCode, loginWithSms, verifySmsMfa, cancelSmsLogin,
-  history, setProgressSync, reportProgress, uploadLocalHistory,
 };

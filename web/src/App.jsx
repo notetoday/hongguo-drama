@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { requestJson } from './http';
-import { HongguoLoginPanel, useHongguoLogin } from './HongguoLoginPanel';
 
 const CATEGORIES = [
   { id: 'real-drama', label: '推荐' },
@@ -364,29 +363,6 @@ function writeStore(key, value) {
   } catch {
     // 存储不可用时忽略，播放不受影响
   }
-}
-
-function mergeHistoryLists(current, incoming) {
-  const map = new Map();
-  for (const item of [...(Array.isArray(current) ? current : []), ...(Array.isArray(incoming) ? incoming : [])]) {
-    if (!item?.sid) continue;
-    const existing = map.get(item.sid);
-    if (!existing || Number(item.updatedAt || 0) >= Number(existing.updatedAt || 0)) map.set(item.sid, item);
-  }
-  return [...map.values()].sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0)).slice(0, 60);
-}
-
-function mergeProgressMaps(current, incoming) {
-  const map = new Map();
-  for (const source of [current, incoming]) {
-    if (!source || typeof source !== 'object') continue;
-    for (const [key, value] of Object.entries(source)) {
-      if (!value || typeof value !== 'object') continue;
-      const existing = map.get(key);
-      if (!existing || Number(value.updatedAt || 0) >= Number(existing.updatedAt || 0)) map.set(key, value);
-    }
-  }
-  return Object.fromEntries([...map.entries()].sort((left, right) => Number(right[1].updatedAt || 0) - Number(left[1].updatedAt || 0)).slice(0, 500));
 }
 
 const PLAY_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -1712,8 +1688,6 @@ export default function App() {
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [siteConfig, setSiteConfig] = useState({ announcement: '', maintenanceMode: false, registrationEnabled: true });
   const [announcementClosed, setAnnouncementClosed] = useState('');
-  const [hongguoAccount, setHongguoAccount] = useState({ loading: true, signedIn: false, account: null, progress: null, error: '' });
-  const [hongguoBusy, setHongguoBusy] = useState(false);
   const [toast, setToast] = useState('');
   const [seriesSheet, setSeriesSheet] = useState(null);
   const [commentsSheet, setCommentsSheet] = useState(null);
@@ -1769,9 +1743,6 @@ export default function App() {
   const accountOpenRef = useRef(false);
   const progressRef = useRef(readStore('hg-progress', {}));
   const accountRef = useRef(null);
-  const hongguoAccountRef = useRef(hongguoAccount);
-  const hongguoSyncRef = useRef(new Map());
-  const hongguoAutoUploadRef = useRef('');
 
   useEffect(() => {
     reelsRef.current = reels;
@@ -1847,10 +1818,6 @@ export default function App() {
     if (account) setAccountNickname(account.nickname || '');
     else setAccountNickname('');
   }, [account?.id, account?.nickname]);
-
-  useEffect(() => {
-    hongguoAccountRef.current = hongguoAccount;
-  }, [hongguoAccount]);
 
   const activeReel = reels[activeIndex];
   const activeKey = activeReel?.key;
@@ -1963,22 +1930,6 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(''), 2200);
   }, []);
 
-  const hongguoLogin = useHongguoLogin({
-    api,
-    onSignedIn: (data) => {
-      hongguoSyncRef.current.clear();
-      setHongguoAccount({
-        loading: false,
-        signedIn: true,
-        account: data?.account || null,
-        progress: data?.progress || null,
-        error: '',
-      });
-    },
-    notify: showToast,
-  });
-  const resetHongguoLogin = hongguoLogin.reset;
-
   const applyAccountData = useCallback((data) => {
     const nextHistory = Array.isArray(data?.history) ? data.history : [];
     const nextProgress = data?.progress && typeof data.progress === 'object' && !Array.isArray(data.progress) ? data.progress : {};
@@ -2035,32 +1986,6 @@ export default function App() {
     const trimmed = list.slice(0, 60);
     historyRef.current = trimmed;
     if (historyOpenRef.current) setHistory(trimmed);
-
-    const hongguo = hongguoAccountRef.current;
-    if (hongguo?.signedIn && hongguo.progress?.syncId && reel.vid
-        && safeDuration > 0 && time <= safeDuration + 1
-        && /^\d{6,30}$/.test(String(reel.sid)) && /^\d{1,30}$/.test(String(reel.vid))
-        && Number.isInteger(Number(reel.epIndex)) && Number(reel.epIndex) >= 1) {
-      const syncKey = `${hongguo.progress.syncId}:${reel.sid}:${reel.epIndex}`;
-      if (hongguoSyncRef.current.get(syncKey) !== time) {
-        hongguoSyncRef.current.set(syncKey, time);
-        api('/api/hongguo-account/progress', {
-          method: 'POST',
-          keepalive: true,
-          body: JSON.stringify({
-            session: hongguo.progress.syncId,
-            series: { series_id: reel.sid, series_title: reel.title, episodes: [{ vid: reel.vid, vid_index: reel.epIndex }] },
-            index: reel.epIndex,
-            seconds: time,
-            duration: safeDuration,
-          }),
-        }).then((data) => {
-          if (data?.progress && accountOpenRef.current) setHongguoAccount((prev) => ({ ...prev, progress: data.progress }));
-        }).catch(() => {
-          if (hongguoSyncRef.current.get(syncKey) === time) hongguoSyncRef.current.delete(syncKey);
-        });
-      }
-    }
 
     if (accountRef.current) {
       api('/api/account/history/progress', {
@@ -2254,162 +2179,13 @@ export default function App() {
       progressRef.current = {};
       setHistory([]);
       setAccountOpen(false);
-      resetHongguoLogin();
       showToast('已退出登录');
     } catch (error) {
       setAccountError(error.message || '退出登录失败');
     } finally {
       setAccountBusy(false);
     }
-  }, [accountBusy, resetHongguoLogin, showToast]);
-
-  const refreshHongguoStatus = useCallback(async () => {
-    try {
-      const data = await api('/api/hongguo-account/status');
-      setHongguoAccount({
-        loading: false,
-        signedIn: data.signedIn === true,
-        account: data.account || null,
-        progress: data.progress || null,
-        error: data.error || '',
-      });
-      return data;
-    } catch (error) {
-      setHongguoAccount((prev) => ({ ...prev, loading: false, error: error.message || '读取红果账号失败' }));
-      return null;
-    }
-  }, []);
-
-  const logoutHongguoAccount = useCallback(async () => {
-    if (hongguoBusy) return;
-    setHongguoBusy(true);
-    try {
-      const data = await api('/api/hongguo-account/logout', { method: 'POST' });
-      if (data?.success === false) throw new Error(data.error || '退出红果账号失败');
-      resetHongguoLogin('已退出红果账号，本机记录不受影响。');
-      hongguoSyncRef.current.clear();
-      setHongguoAccount({ loading: false, signedIn: false, account: null, progress: null, error: '' });
-      showToast('已退出红果账号');
-    } catch (error) {
-      showToast(error.message || '退出红果账号失败');
-    } finally {
-      setHongguoBusy(false);
-    }
-  }, [hongguoBusy, resetHongguoLogin, showToast]);
-
-  const importHongguoHistory = useCallback(async () => {
-    if (hongguoBusy) return;
-    setHongguoBusy(true);
-    try {
-      const data = await api('/api/hongguo-account/history?refresh=1');
-      if (!data.signedIn) {
-        setHongguoAccount((prev) => ({ ...prev, loading: false, signedIn: false, account: null }));
-        showToast('请先登录红果账号');
-        return;
-      }
-      const rows = (data.results || []).filter((row) => /^\d{1,30}$/.test(String(row.series_id || '')) && Number(row.vid_index) > 0);
-      const imported = rows.map((row) => ({
-        sid: String(row.series_id),
-        epIndex: Number(row.vid_index),
-        title: row.series_title || `剧集 ${row.series_id}`,
-        cover: row.cover || '',
-        total: Number(row.total) || 0,
-        time: Number(row.currentTime) || 0,
-        duration: Number(row.duration) || 0,
-        updatedAt: Number(row.updatedAt) || Date.now(),
-      }));
-      if (!imported.length) {
-        showToast('红果账号暂无可导入的观看记录');
-        return;
-      }
-      const importedProgress = {};
-      for (const item of imported) {
-        importedProgress[`${item.sid}:${item.epIndex}`] = { time: item.time, duration: item.duration, updatedAt: item.updatedAt };
-      }
-      if (accountRef.current) {
-        const synced = await api('/api/account/history/sync', {
-          method: 'POST',
-          body: JSON.stringify({ history: imported, progress: importedProgress }),
-        });
-        applyAccountData(synced);
-      } else {
-        const mergedHistory = mergeHistoryLists(historyRef.current, imported);
-        const mergedProgress = mergeProgressMaps(progressRef.current, importedProgress);
-        historyRef.current = mergedHistory;
-        progressRef.current = mergedProgress;
-        setHistory(mergedHistory);
-        writeStore('hg-history', mergedHistory);
-        writeStore('hg-progress', mergedProgress);
-      }
-      showToast(`已导入 ${imported.length} 条红果观看记录`);
-    } catch (error) {
-      showToast(error.message || '导入红果观看记录失败');
-    } finally {
-      setHongguoBusy(false);
-    }
-  }, [applyAccountData, hongguoBusy, showToast]);
-
-  const uploadLocalHistoryToHongguo = useCallback(async (accountId) => {
-    const id = String(accountId || '');
-    if (!id) return;
-    setHongguoBusy(true);
-    try {
-      const data = await api('/api/hongguo-account/upload-history', {
-        method: 'POST',
-        body: JSON.stringify({
-          accountId: id,
-          history: historyRef.current || [],
-        }),
-      });
-      if (data?.progress) setHongguoAccount((prev) => ({ ...prev, progress: data.progress }));
-      if (!data?.total) return;
-      const parts = [];
-      if (data.uploaded > 0) parts.push(`已上传 ${data.uploaded} 部`);
-      if (data.skipped > 0) parts.push(`跳过 ${data.skipped} 部云端已是最新`);
-      if (data.failed > 0) parts.push(`${data.failed} 部上传失败`);
-      if (data.unverified > 0) parts.push(`${data.unverified} 部云端校验未通过`);
-      const text = `本机观看记录已自动同步到红果账号：${parts.join('，') || '无需要更新的记录'}。`;
-      setHongguoStatus(text);
-      showToast(text);
-    } catch (error) {
-      const message = error.message || '自动上传本机观看记录失败，请重试';
-      setHongguoStatus(message);
-      showToast(message);
-    } finally {
-      setHongguoBusy(false);
-    }
-  }, [showToast]);
-
-  useEffect(() => {
-    if (!hongguoAccount.signedIn) return;
-    const accountId = String(hongguoAccount.account?.id || '');
-    if (!accountId) return;
-    const local = historyRef.current || [];
-    if (!local.length) return;
-    const signature = `${accountId}:${local.map((item) => `${item.sid}:${item.epIndex}:${item.updatedAt}`).join('|')}`;
-    if (hongguoAutoUploadRef.current === signature) return;
-    hongguoAutoUploadRef.current = signature;
-    uploadLocalHistoryToHongguo(accountId);
-  }, [hongguoAccount.signedIn, hongguoAccount.account?.id, history, uploadLocalHistoryToHongguo]);
-
-  const toggleHongguoProgressSync = useCallback(async (enabled) => {
-    if (hongguoBusy || !hongguoAccount.account?.id) return;
-    setHongguoBusy(true);
-    try {
-      const data = await api('/api/hongguo-account/progress/sync', {
-        method: 'POST',
-        body: JSON.stringify({ accountId: hongguoAccount.account.id, enabled }),
-      });
-      hongguoSyncRef.current.clear();
-      setHongguoAccount((prev) => ({ ...prev, progress: data.progress || prev.progress }));
-      setHongguoStatus(enabled ? '已开启红果播放进度同步' : '已关闭红果播放进度同步');
-      showToast(enabled ? '已开启红果播放进度同步' : '已关闭红果播放进度同步');
-    } catch (error) {
-      showToast(error.message || '设置红果进度同步失败');
-    } finally {
-      setHongguoBusy(false);
-    }
-  }, [hongguoAccount.account, hongguoBusy, showToast]);
+  }, [accountBusy, showToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2428,10 +2204,6 @@ export default function App() {
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [applyAccountData, syncGuestHistory]);
-
-  useEffect(() => {
-    refreshHongguoStatus();
-  }, [refreshHongguoStatus]);
 
   useEffect(() => {
     const save = () => {
@@ -4166,7 +3938,6 @@ export default function App() {
         <div
           className="sheet-mask"
           onClick={() => {
-            if (hongguoLogin.qr) hongguoLogin.cancelLogin();
             setAccountOpen(false);
           }}
         >
@@ -4176,7 +3947,6 @@ export default function App() {
               type="button"
               className="sheet-close"
               onClick={() => {
-                if (hongguoLogin.qr) hongguoLogin.cancelLogin();
                 setAccountOpen(false);
               }}
               aria-label="关闭"
@@ -4309,43 +4079,6 @@ export default function App() {
                   <p className="account-tip">注册用户名仅支持英文、数字或下划线，登录后可在账号内设置中文昵称和头像；观看记录会保存到服务器并跨设备同步。</p>
                 </>
               )}
-              <HongguoLoginPanel
-                login={hongguoLogin}
-                signedIn={hongguoAccount.signedIn}
-                loading={hongguoAccount.loading}
-                error={hongguoAccount.error}
-                onLogout={logoutHongguoAccount}
-                logoutBusy={hongguoBusy}
-              >
-                {hongguoAccount.signedIn && (
-                  <div className="hongguo-signed">
-                    <p className="hongguo-user">已登录：{hongguoAccount.account?.nickname || '红果用户'}</p>
-                    <label className="hongguo-check">
-                      <input
-                        type="checkbox"
-                        checked={!!hongguoAccount.progress?.syncId}
-                        disabled={hongguoBusy}
-                        onChange={(event) => toggleHongguoProgressSync(event.target.checked)}
-                      />
-                      <span>同步播放进度到红果账号</span>
-                    </label>
-                    <p className="hongguo-status">
-                      {!hongguoAccount.progress?.syncId
-                        ? '开启后自动同步新播放的红果在线剧集；本机已有记录会在登录后自动上传。'
-                        : hongguoAccount.progress.uploading
-                          ? '正在上传观看进度…'
-                          : hongguoAccount.progress.pending
-                            ? `还有 ${hongguoAccount.progress.pending} 部待同步，导入记录时会重试。`
-                            : hongguoAccount.progress.lastUpload
-                              ? `最近上报成功：《${hongguoAccount.progress.lastUpload.title}》第${hongguoAccount.progress.lastUpload.index}集`
-                              : '已开启，在线播放时每 4 秒及暂停时上报。'}
-                    </p>
-                    <button type="button" className="hongguo-btn hongguo-btn-ghost hongguo-btn-block" disabled={hongguoBusy} onClick={importHongguoHistory}>
-                      {hongguoBusy ? '正在处理…' : '导入红果观看记录'}
-                    </button>
-                  </div>
-                )}
-              </HongguoLoginPanel>
             </div>
           </div>
         </div>
