@@ -587,16 +587,16 @@ function checkedWebResponse(response) {
   return payload;
 }
 
-function secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage }) {
+function secureSessionStore({ filePath, db, dbPath, legacyFilePath, safeStorage }) {
   const encryptionAvailable = () => {
     try {
       return safeStorage?.isEncryptionAvailable?.() === true
         && safeStorage?.getSelectedStorageBackend?.() !== 'basic_text';
     } catch { return false; }
   };
-  if (dbPath) {
-    const { openSqliteDatabase } = require('./sqlite-store');
-    const database = openSqliteDatabase(dbPath);
+  if (db || dbPath) {
+    const { resolveDatabase } = require('./sqlite-store');
+    const database = resolveDatabase({ db, dbPath });
     const selectStatement = database.prepare('SELECT data FROM hongguo_account_session WHERE id = 1');
     const upsertStatement = database.prepare(`
       INSERT INTO hongguo_account_session (id, data, updated_at) VALUES (1, ?, ?)
@@ -637,7 +637,7 @@ function secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage }) {
         removeLegacyFile();
       },
       close() {
-        database.close();
+        if (!db) database.close();
       },
     };
   }
@@ -673,12 +673,12 @@ function secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage }) {
 }
 
 function createAccountService({
-  filePath, dbPath, legacyFilePath, safeStorage, webRequest = defaultWebRequest,
+  filePath, db, dbPath, legacyFilePath, safeStorage, webRequest = defaultWebRequest,
   passportRequest = defaultPassportHttpRequest,
   identityRequest = getPlaybackDevice, accountRequest = requestJson, now = Date.now,
   onAccountExpired = () => {}, onProgress = () => {},
 }) {
-  const sessionStore = secureSessionStore({ filePath, dbPath, legacyFilePath, safeStorage });
+  const sessionStore = secureSessionStore({ filePath, db, dbPath, legacyFilePath, safeStorage });
   let credentials = null;
   let profile = null;
   let history = [];

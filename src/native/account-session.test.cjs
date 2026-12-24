@@ -8,6 +8,7 @@ const {
   parseBookshelfFolders, parseBookshelfFolderItem, mergeFavorites,
   favoriteUpdatePayload, folderMovePayload, folderRemovePayload, historyDeletePayload, safeMessage,
 } = require('./account-session');
+const { openSqliteDatabase } = require('./sqlite-store');
 const { preserveLargeJsonIntegers } = require('./app-source');
 
 function webPayload(data) {
@@ -348,6 +349,23 @@ test('encrypted session store persists in SQLite and migrates legacy file once',
     assert.deepEqual(reloaded.load(), session);
     reloaded.clear();
     assert.equal(secureSessionStore({ dbPath, legacyFilePath: legacyFile, safeStorage: encryption }).load(), null);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('encrypted session store reuses shared SQLite database without closing it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-account-shared-'));
+  const dbPath = path.join(root, 'app.db');
+  const legacyFile = path.join(root, 'account-session.bin');
+  const encryption = fakeEncryption();
+  const session = { cookie: 'sessionid=shared-fixture', deviceId: '1', installId: '2' };
+  const db = openSqliteDatabase(dbPath);
+  try {
+    const store = secureSessionStore({ db, legacyFilePath: legacyFile, safeStorage: encryption });
+    store.save(session);
+    assert.deepEqual(store.load(), session);
+    store.close();
+    assert.deepEqual(store.load(), session);
+    db.close();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

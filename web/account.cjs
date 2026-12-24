@@ -67,26 +67,38 @@ async function webRequest(url, options = {}) {
 }
 
 let latestProgress = null;
+let sharedDatabase = null;
+let service = null;
 
-const service = createAccountService({
-  dbPath: DB_FILE,
-  legacyFilePath: SESSION_FILE,
-  safeStorage,
-  webRequest,
-  onProgress: (progress) => { latestProgress = progress; },
-  onAccountExpired: () => hongguo.setAccountCookie(''),
-});
+function setDatabase(db) {
+  sharedDatabase = db || null;
+}
+
+function getService() {
+  if (!service) {
+    service = createAccountService({
+      db: sharedDatabase || undefined,
+      dbPath: sharedDatabase ? undefined : DB_FILE,
+      legacyFilePath: SESSION_FILE,
+      safeStorage,
+      webRequest,
+      onProgress: (progress) => { latestProgress = progress; },
+      onAccountExpired: () => hongguo.setAccountCookie(''),
+    });
+  }
+  return service;
+}
 
 let pending = null;
 
 function syncCookie() {
-  const cookie = service.cookie();
+  const cookie = getService().cookie();
   hongguo.setAccountCookie(cookie);
   return cookie;
 }
 
 async function init() {
-  pending = service.status()
+  pending = getService().status()
     .then((result) => { syncCookie(); return result; })
     .catch((error) => {
       console.warn('[Account] 恢复登录态失败:', safeMessage(error));
@@ -101,7 +113,7 @@ function ready() {
 
 async function status() {
   const result = await ready();
-  const restored = result?.signedIn ? result : await service.status();
+  const restored = result?.signedIn ? result : await getService().status();
   syncCookie();
   if (restored?.signedIn) {
     if (restored.progress) latestProgress = restored.progress;
@@ -112,42 +124,42 @@ async function status() {
 
 async function startLogin() {
   await ready();
-  const result = await service.startLogin();
+  const result = await getService().startLogin();
   return result;
 }
 
 async function pollLogin(loginId) {
   await ready();
-  const result = await service.pollLogin(String(loginId || ''));
+  const result = await getService().pollLogin(String(loginId || ''));
   if (result?.status === 'signed-in') syncCookie();
   return result;
 }
 
 async function completeWebLogin(cookie) {
   await ready();
-  const result = await service.completeWebLogin(cookie);
+  const result = await getService().completeWebLogin(cookie);
   if (result?.status === 'signed-in') syncCookie();
   return result;
 }
 
 async function cancelLogin(loginId) {
-  const result = service.cancelLogin(loginId ? String(loginId) : undefined);
+  const result = getService().cancelLogin(loginId ? String(loginId) : undefined);
   return result || { success: true };
 }
 
 async function getLoginRegions() {
   await ready();
-  return service.getLoginRegions();
+  return getService().getLoginRegions();
 }
 
 async function sendSmsCode(regionCode, phone) {
   await ready();
-  return service.sendSmsCode({ regionCode: String(regionCode || '86'), phone: String(phone || '') });
+  return getService().sendSmsCode({ regionCode: String(regionCode || '86'), phone: String(phone || '') });
 }
 
 async function loginWithSms({ regionCode = '86', phone = '', code = '' } = {}) {
   await ready();
-  const result = await service.loginWithSms({
+  const result = await getService().loginWithSms({
     regionCode: String(regionCode || '86'),
     phone: String(phone || ''),
     code: String(code || ''),
@@ -161,7 +173,7 @@ async function loginWithSms({ regionCode = '86', phone = '', code = '' } = {}) {
 
 async function verifySmsMfa() {
   await ready();
-  const result = await service.verifySmsMfa();
+  const result = await getService().verifySmsMfa();
   if (result?.status === 'signed-in') {
     latestProgress = null;
     syncCookie();
@@ -170,12 +182,12 @@ async function verifySmsMfa() {
 }
 
 async function cancelSmsLogin() {
-  return service.cancelSmsLogin();
+  return getService().cancelSmsLogin();
 }
 
 async function logout() {
   await ready();
-  const result = await service.logout();
+  const result = await getService().logout();
   if (result?.success !== false) {
     latestProgress = null;
     hongguo.setAccountCookie('');
@@ -185,7 +197,7 @@ async function logout() {
 
 async function history(refresh = false) {
   await ready();
-  const result = await service.history({ refresh: refresh === true });
+  const result = await getService().history({ refresh: refresh === true });
   syncCookie();
   if (result?.progress) latestProgress = result.progress;
   return result;
@@ -193,25 +205,26 @@ async function history(refresh = false) {
 
 async function setProgressSync(accountId, enabled) {
   await ready();
-  const result = service.setProgressSync(String(accountId || ''), enabled === true);
+  const result = getService().setProgressSync(String(accountId || ''), enabled === true);
   if (result?.progress) latestProgress = result.progress;
   return result;
 }
 
 async function reportProgress({ session, series, index, seconds, duration } = {}) {
   await ready();
-  await service.reportProgress(session, series, index, seconds, duration);
+  await getService().reportProgress(session, series, index, seconds, duration);
   return { success: true, progress: latestProgress };
 }
 
 async function uploadLocalHistory(accountId, items = []) {
   await ready();
-  const result = await service.uploadLocalHistory(String(accountId || ''), items);
+  const result = await getService().uploadLocalHistory(String(accountId || ''), items);
   if (result?.progress) latestProgress = result.progress;
   return result;
 }
 
 module.exports = {
+  setDatabase,
   init, ready, status, startLogin, pollLogin, completeWebLogin, cancelLogin, logout,
   getLoginRegions, sendSmsCode, loginWithSms, verifySmsMfa, cancelSmsLogin,
   history, setProgressSync, reportProgress, uploadLocalHistory,

@@ -47,6 +47,7 @@ const CACHE = process.env.WEB_CACHE_DIR || path.join(__dirname, '.cache');
 const DATA_DIR = process.env.WEB_DATA_DIR || path.join(__dirname, '.data');
 const DATABASE_FILE = process.env.WEB_DB_PATH || path.join(DATA_DIR, 'hongguo.db');
 const db = openSqliteDatabase(DATABASE_FILE);
+hongguoAccount.setDatabase(db);
 const ADMIN_COOKIE = 'mc_admin';
 const ADMIN_SESSION_TTL_MS = Math.max(60 * 1000, Number(process.env.ADMIN_SESSION_TTL_MS) || 12 * 60 * 60 * 1000);
 const ADMIN_PASSWORD_FILE = process.env.ADMIN_PASSWORD_FILE || path.join(DATA_DIR, 'admin-password');
