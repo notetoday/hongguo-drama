@@ -1896,7 +1896,7 @@ function publicJob(job) {
 
 function cached(key, ms, loader) {
   const entry = CACHEABLE.get(key);
-  if (entry && entry.expires > Date.now()) return entry.value;
+  if (entry && entry.expires > Date.now()) return Promise.resolve(entry.value);
   const promise = Promise.resolve().then(loader).then((value) => {
     CACHEABLE.set(key, { value, expires: Date.now() + ms });
     return value;
