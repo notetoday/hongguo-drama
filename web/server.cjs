@@ -22,6 +22,7 @@ const { SESSION_COOKIE, SESSION_TTL_MS, createLocalAccountStore } = require('../
 const { createSiteSettingsStore } = require('../src/native/site-settings');
 const { createAdminAuditStore } = require('../src/native/admin-audit');
 const { createAdminMetricsStore } = require('../src/native/admin-metrics');
+const { createAdminSessionStore } = require('../src/native/admin-sessions');
 const { openSqliteDatabase } = require('../src/native/sqlite-store');
 const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native/github-avatar');
 const { createSecretBox } = require('../src/native/secret-box');
@@ -108,6 +109,7 @@ const accountStore = createLocalAccountStore({
   legacyFilePath: path.join(DATA_DIR, 'accounts.json'),
   getAdminUsername: () => adminUsername,
 });
+const adminSessionStore = createAdminSessionStore({ db });
 const settingsStore = createSiteSettingsStore({
   db,
   legacyFilePath: path.join(DATA_DIR, 'settings.json'),
@@ -312,7 +314,6 @@ const CACHEABLE = new Map();
 const jobs = new Map();
 const queue = [];
 const activeStreams = new Map();
-const adminSessions = new Map();
 let adminSetupBusy = false;
 const onlineClients = new Map();
 let running = 0;
@@ -409,10 +410,7 @@ function adminToken(request) {
 }
 
 function pruneAdminSessions() {
-  const current = Date.now();
-  for (const [hash, expiresAt] of adminSessions) {
-    if (!Number.isFinite(expiresAt) || expiresAt <= current) adminSessions.delete(hash);
-  }
+  adminSessionStore.prune();
 }
 
 function adminUsernameKey(value) {
@@ -441,13 +439,7 @@ function adminCredentialsMatch(username, password) {
 function isAdminRequest(request) {
   const token = adminToken(request);
   if (!token) return false;
-  const hash = adminSessionHash(token);
-  const expiresAt = adminSessions.get(hash);
-  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-    adminSessions.delete(hash);
-    return false;
-  }
-  return true;
+  return adminSessionStore.has(adminSessionHash(token));
 }
 
 function requireAdmin(request) {
@@ -2570,7 +2562,7 @@ const server = http.createServer(async (request, response) => {
         adminPassword = nextPassword;
         pruneAdminSessions();
         const token = crypto.randomBytes(32).toString('base64url');
-        adminSessions.set(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
+        adminSessionStore.create(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
         response.setHeader('Set-Cookie', adminCookie(request, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)));
         recordAudit(request, 'admin.setup', { target: adminUsername, detail: '完成首次初始化并设置管理员账号' });
         return sendJson(response, 200, { success: true, configured: true, authenticated: true, username: adminUsername });
@@ -2592,7 +2584,7 @@ const server = http.createServer(async (request, response) => {
       authFailures.delete(authRateKey(request, 'admin-login'));
       pruneAdminSessions();
       const token = crypto.randomBytes(32).toString('base64url');
-      adminSessions.set(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
+      adminSessionStore.create(adminSessionHash(token), Date.now() + ADMIN_SESSION_TTL_MS);
       response.setHeader('Set-Cookie', adminCookie(request, token, Math.floor(ADMIN_SESSION_TTL_MS / 1000)));
       recordAudit(request, 'admin.login', { target: adminUsername, detail: '登录成功' });
       return sendJson(response, 200, { success: true, configured: true, authenticated: true, username: adminUsername });
@@ -2601,7 +2593,7 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'POST' && pathname === '/api/admin/logout') {
       const token = adminToken(request);
       if (token) {
-        adminSessions.delete(adminSessionHash(token));
+        adminSessionStore.remove(adminSessionHash(token));
         recordAudit(request, 'admin.logout', { target: '管理员' });
       }
       response.setHeader('Set-Cookie', adminCookie(request, '', 0));
@@ -2638,7 +2630,7 @@ const server = http.createServer(async (request, response) => {
         }
         saveAdminPassword(nextPassword);
         adminPassword = nextPassword;
-        adminSessions.clear();
+        adminSessionStore.clear();
         accountStore.revokeAdminProfileSessions(adminUsername);
         authFailures.delete(authRateKey(request, 'admin-password'));
         response.setHeader('Set-Cookie', adminCookie(request, '', 0));
@@ -2669,7 +2661,7 @@ const server = http.createServer(async (request, response) => {
         }
         adminUsername = nextUsername;
         accountStore.renameAdminProfile(previousUsername, nextUsername);
-        adminSessions.clear();
+        adminSessionStore.clear();
         authFailures.delete(authRateKey(request, 'admin-username'));
         response.setHeader('Set-Cookie', adminCookie(request, '', 0));
         recordAudit(request, 'admin.username_change', { target: adminUsername, detail: '修改管理员账号名并退出全部后台与管理员前台会话' });
@@ -2677,8 +2669,8 @@ const server = http.createServer(async (request, response) => {
       }
 
       if (request.method === 'POST' && pathname === '/api/admin/logout-all') {
-        const count = adminSessions.size;
-        adminSessions.clear();
+        const count = adminSessionStore.count();
+        adminSessionStore.clear();
         response.setHeader('Set-Cookie', adminCookie(request, '', 0));
         recordAudit(request, 'admin.logout_all', { target: '管理员', detail: `退出 ${count} 个后台会话` });
         return sendJson(response, 200, { success: true, removed: count });

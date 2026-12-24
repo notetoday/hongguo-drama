@@ -20,7 +20,7 @@ test('sqlite migrations initialize a new database and record schema version', ()
   const db = openSqliteDatabase(dbPath);
   assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
-  for (const table of ['local_accounts', 'local_account_sessions', 'site_settings', 'admin_audit', 'admin_metrics', 'hongguo_account_session']) {
+  for (const table of ['local_accounts', 'local_account_sessions', 'site_settings', 'admin_audit', 'admin_metrics', 'hongguo_account_session', 'admin_sessions']) {
     assert.ok(tables.includes(table), `missing table ${table}`);
   }
   assert.ok(columnNames(db, 'local_accounts').includes('nickname'));
@@ -88,6 +88,31 @@ test('sqlite migrations upgrade legacy version 0 databases without losing rows',
   const settings = db.prepare('SELECT * FROM site_settings WHERE id = 1').get();
   assert.equal(settings.announcement, '旧公告');
   assert.equal(settings.avatar_branch, 'main');
+  db.close();
+});
+
+test('sqlite migrations upgrade version 1 databases with admin_sessions', () => {
+  const dbPath = tempDatabasePath();
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    PRAGMA user_version = 1;
+    CREATE TABLE admin_audit (
+      id TEXT PRIMARY KEY,
+      at INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      target TEXT NOT NULL DEFAULT '',
+      result TEXT NOT NULL DEFAULT 'success',
+      detail TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO admin_audit (id, at, action) VALUES ('audit-1', 1000, 'test.action');
+  `);
+  legacy.close();
+
+  const db = openSqliteDatabase(dbPath);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  assert.ok(columnNames(db, 'admin_sessions').includes('token_hash'));
+  assert.ok(columnNames(db, 'admin_sessions').includes('expires_at'));
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM admin_audit').get().count, 1);
   db.close();
 });
 
