@@ -316,6 +316,7 @@ const DOWNLOAD_RETRY_DELAY_MS = 1000;
 const SOURCE_RETRY_ROUNDS = Math.max(1, Math.min(8, Math.floor(Number(process.env.WEB_SOURCE_RETRY_ROUNDS || 4))));
 const SOURCE_RETRY_DELAY_MS = Math.max(0, Math.min(10000, Math.floor(Number(process.env.WEB_SOURCE_RETRY_DELAY_MS || 1500))));
 const SOURCE_RETRY_MAX_DELAY_MS = 8000;
+const SITE_NAME = '漫潮短剧';
 const DEFAULT_TRANSCODE_VERSION = 'hq1080u20';
 const DIRECT_VERSION = 'direct';
 const CACHE_SWEEP_MS = Number(process.env.WEB_CACHE_SWEEP_MS || 10 * 60 * 1000);
@@ -2385,44 +2386,180 @@ function requestOrigin(request) {
   return `${proto}://${host}`;
 }
 
-function sendShareHtml(request, response, file, url) {
-  const sid = String(url.searchParams.get('sid') || '');
-  if (!/^\d{1,30}$/.test(sid)) {
-    sendFile(response, request, file);
-    return;
-  }
-  const origin = requestOrigin(request);
-  const ep = Math.max(1, Math.min(9999, Number(url.searchParams.get('ep')) || 1));
-  const rawTitle = String(url.searchParams.get('title') || '').trim() || '漫潮短剧';
-  const rawDesc = String(url.searchParams.get('desc') || '').trim().slice(0, 120);
-  const cover = String(url.searchParams.get('cover') || '');
-  const image = /^https:\/\//i.test(cover) ? `${origin}/api/image?url=${encodeURIComponent(cover)}` : '';
-  const title = `${rawTitle} 第${ep}集`;
-  const description = rawDesc ? `${rawDesc} · 漫潮短剧` : `${title}，漫潮短剧免费在线观看`;
-  const shareUrl = `${origin}${url.pathname}${url.search}`;
+const SEO_START = '<!-- seo:start -->';
+const SEO_END = '<!-- seo:end -->';
+const HOME_TITLE = '漫潮短剧 - 免费短剧在线观看，热门短剧全集高清播放';
+const HOME_DESCRIPTION = '漫潮短剧提供热门短剧、漫剧、AI剧免费在线观看，支持高清流畅播放、选集、合集与多端同步观看。';
+
+function escapeXml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&apos;',
+  }[ch]));
+}
+
+function seoJsonLd(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
+function renderSeoHead({ title, description, canonical, image = '', type = 'website', robots = 'index,follow,max-image-preview:large', jsonLd = null }) {
   const tags = [
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
-    `<meta property="og:type" content="video.other" />`,
-    `<meta property="og:site_name" content="漫潮短剧" />`,
+    `<meta name="robots" content="${escapeHtml(robots)}" />`,
+    `<link rel="canonical" href="${escapeHtml(canonical)}" />`,
+    '<meta property="og:locale" content="zh_CN" />',
+    `<meta property="og:site_name" content="${SITE_NAME}" />`,
+    `<meta property="og:type" content="${escapeHtml(type)}" />`,
     `<meta property="og:title" content="${escapeHtml(title)}" />`,
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
-    `<meta property="og:url" content="${escapeHtml(shareUrl)}" />`,
+    `<meta property="og:url" content="${escapeHtml(canonical)}" />`,
     image ? `<meta property="og:image" content="${escapeHtml(image)}" />` : '',
     image ? `<meta property="og:image:secure_url" content="${escapeHtml(image)}" />` : '',
+    image ? `<meta property="og:image:alt" content="${escapeHtml(title)}" />` : '',
     image ? '<meta name="twitter:card" content="summary_large_image" />' : '<meta name="twitter:card" content="summary" />',
+    `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
     image ? `<meta name="twitter:image" content="${escapeHtml(image)}" />` : '',
-  ].filter(Boolean).join('\n    ');
-  const html = fs
-    .readFileSync(file, 'utf8')
-    .replace(/<title>[\s\S]*?<\/title>/i, '')
-    .replace('</head>', `  ${tags}\n  </head>`);
+    jsonLd ? `<script type="application/ld+json">${seoJsonLd(jsonLd)}</script>` : '',
+  ].filter(Boolean);
+  return tags.join('\n    ');
+}
+
+function injectSeoHead(html, tags) {
+  const start = html.indexOf(SEO_START);
+  const end = html.indexOf(SEO_END);
+  if (start >= 0 && end > start) {
+    return `${html.slice(0, start + SEO_START.length)}\n    ${tags}\n  ${html.slice(end)}`;
+  }
+  return html.replace('</head>', `    ${SEO_START}\n    ${tags}\n    ${SEO_END}\n  </head>`);
+}
+
+function sendSeoHtml(request, response, file, url, pathname) {
+  const origin = requestOrigin(request);
+  const isAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
+  let seo;
+  if (isAdmin) {
+    seo = {
+      title: `管理后台 - ${SITE_NAME}`,
+      description: `${SITE_NAME}管理后台`,
+      canonical: `${origin}/admin`,
+      robots: 'noindex,nofollow,noarchive',
+    };
+  } else {
+    const sid = String(url.searchParams.get('sid') || '');
+    if (/^\d{1,30}$/.test(sid)) {
+      const ep = Math.max(1, Math.min(9999, Number(url.searchParams.get('ep')) || 1));
+      const rawTitle = String(url.searchParams.get('title') || '').trim().slice(0, 80) || SITE_NAME;
+      const rawDesc = String(url.searchParams.get('desc') || '').trim().slice(0, 120);
+      const cover = String(url.searchParams.get('cover') || '');
+      const image = /^https:\/\//i.test(cover) ? `${origin}/api/image?url=${encodeURIComponent(cover)}` : '';
+      const episodeTitle = `${rawTitle} 第${ep}集`;
+      const title = `${episodeTitle} - ${SITE_NAME}`;
+      const description = rawDesc ? `${rawDesc} · ${SITE_NAME}` : `${episodeTitle}，${SITE_NAME}免费在线观看`;
+      const canonical = `${origin}/?sid=${sid}&ep=${ep}`;
+      seo = {
+        title,
+        description,
+        canonical,
+        image,
+        type: 'video.episode',
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@type': 'VideoObject',
+          name: episodeTitle,
+          description,
+          url: canonical,
+          ...(image ? { thumbnailUrl: image } : {}),
+          episodeNumber: ep,
+          partOfSeries: { '@type': 'CreativeWorkSeries', name: rawTitle },
+          inLanguage: 'zh-CN',
+          isFamilyFriendly: true,
+          publisher: { '@type': 'Organization', name: SITE_NAME, url: origin },
+          potentialAction: { '@type': 'WatchAction', target: canonical },
+        },
+      };
+    } else {
+      seo = {
+        title: HOME_TITLE,
+        description: HOME_DESCRIPTION,
+        canonical: `${origin}/`,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': 'WebSite',
+              '@id': `${origin}/#website`,
+              url: `${origin}/`,
+              name: SITE_NAME,
+              alternateName: `${SITE_NAME}在线观看`,
+              description: HOME_DESCRIPTION,
+              inLanguage: 'zh-CN',
+              publisher: { '@id': `${origin}/#organization` },
+            },
+            {
+              '@type': 'Organization',
+              '@id': `${origin}/#organization`,
+              name: SITE_NAME,
+              url: `${origin}/`,
+            },
+          ],
+        },
+      };
+    }
+  }
+  const html = injectSeoHead(fs.readFileSync(file, 'utf8'), renderSeoHead(seo));
   response.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': isAdmin ? 'no-store' : 'no-cache',
     'Content-Length': Buffer.byteLength(html),
   });
   response.end(html);
+}
+
+function sendRobotsTxt(request, response) {
+  const origin = requestOrigin(request);
+  const body = [
+    'User-agent: *',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /admin/',
+    'Disallow: /api/',
+    `Sitemap: ${origin}/sitemap.xml`,
+    '',
+  ].join('\n');
+  response.writeHead(200, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  if (request.method === 'HEAD') return response.end();
+  return response.end(body);
+}
+
+function sendSitemapXml(request, response) {
+  const origin = requestOrigin(request);
+  const body = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    '  <url>',
+    `    <loc>${escapeXml(`${origin}/`)}</loc>`,
+    '    <changefreq>daily</changefreq>',
+    '    <priority>1.0</priority>',
+    '  </url>',
+    '</urlset>',
+    '',
+  ].join('\n');
+  response.writeHead(200, {
+    'Content-Type': 'application/xml; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  if (request.method === 'HEAD') return response.end();
+  return response.end(body);
 }
 
 async function serveStatic(request, response, pathname, url) {
@@ -2435,7 +2572,7 @@ async function serveStatic(request, response, pathname, url) {
     if (!fs.existsSync(file)) throw fail('前端尚未构建，请运行 npm run build:web', 404);
   }
   if (path.basename(file) === 'index.html') {
-    sendShareHtml(request, response, file, url);
+    sendSeoHtml(request, response, file, url, pathname);
     return;
   }
   sendFile(response, request, file);
@@ -2556,6 +2693,7 @@ const server = http.createServer(async (request, response) => {
     if (pathname.startsWith('/api/')) {
       metricPath = pathname;
       metricsStore.increment('apiRequests');
+      response.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
     if (pathname === '/admin/') {
       response.writeHead(308, { Location: '/admin' });
@@ -2565,6 +2703,7 @@ const server = http.createServer(async (request, response) => {
       response.setHeader('X-Frame-Options', 'DENY');
       response.setHeader('Referrer-Policy', 'no-referrer');
       response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('X-Robots-Tag', 'noindex, nofollow');
       response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
     }
     if (pathname.startsWith('/api/admin/')) {
@@ -2574,6 +2713,8 @@ const server = http.createServer(async (request, response) => {
     }
     if (!pathname.startsWith('/api/')) {
       if (!['GET', 'HEAD'].includes(request.method)) throw fail('方法不允许', 405);
+      if (pathname === '/robots.txt') return sendRobotsTxt(request, response);
+      if (pathname === '/sitemap.xml') return sendSitemapXml(request, response);
       return await serveStatic(request, response, pathname, url);
     }
 
