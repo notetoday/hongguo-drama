@@ -15,8 +15,9 @@
 
 - Node.js 22.5 或更高版本（使用内置 `node:sqlite`）
 - 必需：系统 `ffmpeg` / `ffprobe`，用于片源探测、解密封装与转码；可通过 `FFMPEG_PATH` / `FFPROBE_PATH` 指定可执行文件路径
+- Linux 部署且以 root 运行时，服务启动后若检测到缺少 `ffmpeg` / `ffprobe`，会自动尝试通过系统包管理器（`apt-get`、`dnf`、`yum`、`apk`、`pacman`、`zypper`）安装；设置 `WEB_AUTO_INSTALL_FFMPEG=0` 可关闭自动安装
 
-Debian / Ubuntu 安装 `ffmpeg` / `ffprobe`：
+Debian / Ubuntu 手动安装 `ffmpeg` / `ffprobe`：
 
 ```bash
 # 更新软件包索引并安装 ffmpeg（包含 ffprobe）

@@ -28,6 +28,7 @@ const { parseAvatarDataUrl, createGitHubAvatarStorage } = require('../src/native
 const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const { waitForHandoffChild, cleanupHandoffFiles } = require('../src/native/update-handoff');
+const { ensureMediaTools } = require('../src/native/media-tools');
 const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
 const { isLockedEpisodeFailure, isRetryableSourceFetchFailure } = require('../src/native/source-failure-policy');
@@ -289,14 +290,20 @@ function transcoderFailure(binary, envName, error) {
   }
   return fail(`转码工具不可用：${safeMessage(error)}`, 500, 'TRANSCODER_MISSING');
 }
-function warnUnavailableTranscoderTools() {
-  for (const [name, binary, envName] of [['ffmpeg', FFMPEG, 'FFMPEG_PATH'], ['ffprobe', FFPROBE, 'FFPROBE_PATH']]) {
-    execFile(binary, ['-version'], { timeout: 5000 }, (error) => {
-      if (!error) return;
-      const reason = error.code === 'ENOENT' ? '未安装或不在 PATH 中' : safeMessage(error);
-      console.warn(`[web] ${name} 不可用（${binary}）：${reason}；在线播放将无法转码，请安装系统 ffmpeg 或通过 ${envName} 指定路径`);
+let transcoderSetup = null;
+function ensureTranscoderTools() {
+  if (!transcoderSetup) {
+    transcoderSetup = ensureMediaTools({
+      ffmpeg: FFMPEG,
+      ffprobe: FFPROBE,
+      env: process.env,
+      logger: console,
+    }).catch((error) => {
+      console.warn(`[web] 检查或自动安装 ffmpeg 失败：${safeMessage(error)}`);
+      return { ready: false, installed: false, reason: 'error' };
     });
   }
+  return transcoderSetup;
 }
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
 const SOURCE_PROBE_TIMEOUT_MS = 2500;
@@ -3806,7 +3813,7 @@ server.listen(LISTEN_OPTIONS, () => {
     listenRetryTimer = null;
   }
   console.log(`漫潮短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
-  warnUnavailableTranscoderTools();
+  ensureTranscoderTools();
   writeActiveServerFile();
   if (!HANDOFF_READY_FILE) return;
   handoffReady = true;
