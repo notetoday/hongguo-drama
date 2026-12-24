@@ -67,9 +67,9 @@ ADMIN_USERNAME='admin' ADMIN_PASSWORD='至少8位密码' npm run web
 - 红果账号：共享账号状态、扫码登录/重新扫码、进度同步开关、最近同步结果
 - 审计日志：记录管理员登录、改密、账号操作、缓存/任务/红果操作、系统设置变更并支持搜索筛选
 - 监控：在线人数、CPU、内存、磁盘、缓存趋势图与接口错误、任务计数、告警
-- 系统设置：运行时调整缓存上限、最大并发任务、在线状态有效期、前台公告、注册开关与维护模式；配置 GitHub 头像图床（仓库、分支、路径、CDN 与加密保存的 Token）；支持在线修改管理员密码与退出全部后台会话；支持检查更新与在线升级
+- 系统设置：运行时调整缓存上限、最大并发任务、在线状态有效期、前台公告、注册开关与维护模式；可配置转码码率上限（2/3/4/6/8 Mbps）、CRF（18–28）与编码预设（ultrafast / veryfast / fast），仅作用于非 H.264 片源转码，修改后旧转码任务失效并按新参数生成新缓存；配置 GitHub 头像图床（仓库、分支、路径、CDN 与加密保存的 Token）；支持在线修改管理员密码与退出全部后台会话；支持检查更新与在线升级
 
-管理员登录态默认有效 12 小时，可通过 `ADMIN_SESSION_TTL_MS` 调整；在线人数按前台心跳统计，离线超时可通过 `WEB_PRESENCE_TTL_MS` 调整。缓存上限、并发任务数、在线有效期、公告、注册开关与维护模式可在后台“系统设置”中修改，`WEB_CACHE_MAX_BYTES`、`WEB_MAX_JOBS`、`WEB_PRESENCE_TTL_MS` 仅作为首次默认值。
+管理员登录态默认有效 12 小时，可通过 `ADMIN_SESSION_TTL_MS` 调整；在线人数按前台心跳统计，离线超时可通过 `WEB_PRESENCE_TTL_MS` 调整。缓存上限、并发任务数、在线有效期、公告、注册开关、维护模式与转码参数可在后台“系统设置”中修改，`WEB_CACHE_MAX_BYTES`、`WEB_MAX_JOBS`、`WEB_PRESENCE_TTL_MS` 仅作为首次默认值。
 
 账号、登录会话、系统设置、审计日志、运行指标与红果加密登录态统一持久化到 SQLite 数据库 `web/.data/hongguo.db`（可用 `WEB_DB_PATH` 覆盖，WAL 模式）。首次启动会自动导入旧的 `accounts.json`、`settings.json`、`admin-audit.json`、`admin-metrics.json` 与 `account-session.bin`，旧文件保留作备份；管理员账号文件 `web/.data/admin-username`、管理员密码文件 `web/.data/admin-password` 与加密密钥 `web/.data/account-session.key`、`web/.data/avatar-storage.key` 仍单独保存。
 

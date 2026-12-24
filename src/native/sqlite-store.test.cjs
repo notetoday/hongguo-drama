@@ -26,6 +26,9 @@ test('sqlite migrations initialize a new database and record schema version', ()
   assert.ok(columnNames(db, 'local_accounts').includes('nickname'));
   assert.ok(columnNames(db, 'local_accounts').includes('avatar_url'));
   assert.ok(columnNames(db, 'site_settings').includes('avatar_token'));
+  for (const column of ['transcode_maxrate_mbps', 'transcode_crf', 'transcode_preset']) {
+    assert.ok(columnNames(db, 'site_settings').includes(column), `missing transcode column ${column}`);
+  }
   db.prepare("INSERT INTO admin_audit (id, at, action) VALUES ('audit-1', 1000, 'test.action')").run();
   db.close();
 
@@ -81,6 +84,9 @@ test('sqlite migrations upgrade legacy version 0 databases without losing rows',
   for (const column of ['avatar_repo', 'avatar_branch', 'avatar_path', 'avatar_cdn', 'avatar_token']) {
     assert.ok(columnNames(db, 'site_settings').includes(column), `missing migrated column ${column}`);
   }
+  for (const column of ['transcode_maxrate_mbps', 'transcode_crf', 'transcode_preset']) {
+    assert.ok(columnNames(db, 'site_settings').includes(column), `missing migrated column ${column}`);
+  }
   const account = db.prepare('SELECT * FROM local_accounts WHERE id = ?').get('acc-1');
   assert.equal(account.username, 'alice');
   assert.equal(account.history_json, '[1]');
@@ -88,6 +94,9 @@ test('sqlite migrations upgrade legacy version 0 databases without losing rows',
   const settings = db.prepare('SELECT * FROM site_settings WHERE id = 1').get();
   assert.equal(settings.announcement, '旧公告');
   assert.equal(settings.avatar_branch, 'main');
+  assert.equal(settings.transcode_maxrate_mbps, 8);
+  assert.equal(settings.transcode_crf, 20);
+  assert.equal(settings.transcode_preset, 'ultrafast');
   db.close();
 });
 

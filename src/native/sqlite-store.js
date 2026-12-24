@@ -111,6 +111,23 @@ const SCHEMA_MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 3,
+    up(db) {
+      const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'site_settings'").get();
+      if (!table) return;
+      const settingsColumns = new Set(db.prepare('PRAGMA table_info(site_settings)').all().map(row => row.name));
+      for (const [column, definition] of [
+        ['transcode_maxrate_mbps', 'INTEGER NOT NULL DEFAULT 8'],
+        ['transcode_crf', 'INTEGER NOT NULL DEFAULT 20'],
+        ['transcode_preset', "TEXT NOT NULL DEFAULT 'ultrafast'"],
+      ]) {
+        if (!settingsColumns.has(column)) {
+          db.exec(`ALTER TABLE site_settings ADD COLUMN ${column} ${definition}`);
+        }
+      }
+    },
+  },
 ];
 
 const SCHEMA_VERSION = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1].version;

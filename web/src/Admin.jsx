@@ -250,6 +250,9 @@ export default function AdminApp() {
     registrationEnabled: true,
     maintenanceMode: false,
     announcement: '',
+    transcodeMaxrateMbps: 8,
+    transcodeCrf: 20,
+    transcodePreset: 'ultrafast',
     avatarRepo: '',
     avatarBranch: 'main',
     avatarPath: 'avatars',
@@ -373,6 +376,9 @@ export default function AdminApp() {
               registrationEnabled: data.settings?.registrationEnabled !== false,
               maintenanceMode: data.settings?.maintenanceMode === true,
               announcement: data.settings?.announcement || '',
+              transcodeMaxrateMbps: Number(data.settings?.transcodeMaxrateMbps ?? 8),
+              transcodeCrf: Number(data.settings?.transcodeCrf ?? 20),
+              transcodePreset: data.settings?.transcodePreset || 'ultrafast',
               avatarRepo: data.avatarStorage?.repo || '',
               avatarBranch: data.avatarStorage?.branch || 'main',
               avatarPath: data.avatarStorage?.path || 'avatars',
@@ -782,6 +788,23 @@ export default function AdminApp() {
       setError('在线状态有效期需在 15 至 600 秒之间');
       return;
     }
+    const transcodeMaxrateOptions = settingsData?.limits?.transcodeMaxrateOptions || [2, 3, 4, 6, 8];
+    const transcodePresets = settingsData?.limits?.transcodePresets || ['ultrafast', 'veryfast', 'fast'];
+    const transcodeCrfRange = settingsData?.limits?.transcodeCrf || [18, 28];
+    const transcodeMaxrateMbps = Number(settingsForm.transcodeMaxrateMbps);
+    const transcodeCrf = Number(settingsForm.transcodeCrf);
+    if (!transcodeMaxrateOptions.includes(transcodeMaxrateMbps)) {
+      setError(`转码码率上限需为 ${transcodeMaxrateOptions.join('、')} Mbps 之一`);
+      return;
+    }
+    if (!Number.isFinite(transcodeCrf) || transcodeCrf < transcodeCrfRange[0] || transcodeCrf > transcodeCrfRange[1]) {
+      setError(`转码 CRF 需在 ${transcodeCrfRange[0]} 至 ${transcodeCrfRange[1]} 之间`);
+      return;
+    }
+    if (!transcodePresets.includes(settingsForm.transcodePreset)) {
+      setError('转码编码预设无效');
+      return;
+    }
     const payload = {
       cacheMaxBytes: Math.round(cacheMaxGB * 1024 * 1024 * 1024),
       maxJobs: Math.round(maxJobs),
@@ -789,6 +812,9 @@ export default function AdminApp() {
       registrationEnabled: settingsForm.registrationEnabled === true,
       maintenanceMode: settingsForm.maintenanceMode === true,
       announcement: settingsForm.announcement,
+      transcodeMaxrateMbps,
+      transcodeCrf: Math.round(transcodeCrf),
+      transcodePreset: settingsForm.transcodePreset,
     };
     runAction('settings', () => adminApi('/api/admin/settings', {
       method: 'POST',
@@ -1691,6 +1717,41 @@ export default function AdminApp() {
                           onChange={(event) => setSettingsForm(form => ({ ...form, presenceTtlSec: event.target.value }))}
                         />
                         <small>范围 15 至 600 秒</small>
+                      </label>
+                      <label className="admin-field">
+                        <span>转码码率上限（Mbps）</span>
+                        <select
+                          value={settingsForm.transcodeMaxrateMbps}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, transcodeMaxrateMbps: Number(event.target.value) }))}
+                        >
+                          {(settingsData.limits?.transcodeMaxrateOptions || [2, 3, 4, 6, 8]).map((option) => (
+                            <option key={option} value={option}>{option} Mbps</option>
+                          ))}
+                        </select>
+                        <small>仅影响非 H.264 片源的转码输出</small>
+                      </label>
+                      <label className="admin-field">
+                        <span>转码 CRF</span>
+                        <input
+                          type="number"
+                          min={settingsData.limits?.transcodeCrf?.[0] ?? 18}
+                          max={settingsData.limits?.transcodeCrf?.[1] ?? 28}
+                          value={settingsForm.transcodeCrf}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, transcodeCrf: event.target.value }))}
+                        />
+                        <small>范围 {settingsData.limits?.transcodeCrf?.[0] ?? 18} 至 {settingsData.limits?.transcodeCrf?.[1] ?? 28}，数值越低画质越高</small>
+                      </label>
+                      <label className="admin-field">
+                        <span>转码编码预设</span>
+                        <select
+                          value={settingsForm.transcodePreset}
+                          onChange={(event) => setSettingsForm(form => ({ ...form, transcodePreset: event.target.value }))}
+                        >
+                          {(settingsData.limits?.transcodePresets || ['ultrafast', 'veryfast', 'fast']).map((preset) => (
+                            <option key={preset} value={preset}>{preset}</option>
+                          ))}
+                        </select>
+                        <small>预设越快占用 CPU 越高、同画质码率略增</small>
                       </label>
                     </div>
                     <label className="admin-field">

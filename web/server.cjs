@@ -29,6 +29,7 @@ const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const { waitForHandoffChild, cleanupHandoffFiles } = require('../src/native/update-handoff');
 const { ensureMediaTools } = require('../src/native/media-tools');
+const { transcodeVideoArgs } = require('../src/native/transcode-options');
 const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
 const { isLockedEpisodeFailure, isRetryableSourceFetchFailure } = require('../src/native/source-failure-policy');
@@ -314,7 +315,7 @@ const DOWNLOAD_RETRY_DELAY_MS = 1000;
 const SOURCE_RETRY_ROUNDS = Math.max(1, Math.min(8, Math.floor(Number(process.env.WEB_SOURCE_RETRY_ROUNDS || 4))));
 const SOURCE_RETRY_DELAY_MS = Math.max(0, Math.min(10000, Math.floor(Number(process.env.WEB_SOURCE_RETRY_DELAY_MS || 1500))));
 const SOURCE_RETRY_MAX_DELAY_MS = 8000;
-const TRANSCODE_VERSION = 'hq1080u20';
+const DEFAULT_TRANSCODE_VERSION = 'hq1080u20';
 const DIRECT_VERSION = 'direct';
 const CACHE_SWEEP_MS = Number(process.env.WEB_CACHE_SWEEP_MS || 10 * 60 * 1000);
 const JOB_TTL_MS = Number(process.env.WEB_JOB_TTL_MS || 60 * 60 * 1000);
@@ -764,8 +765,16 @@ function vidParam(value) {
   return typeof value === 'string' && /^(?:\d{1,30}|v1_[A-Za-z0-9_-]{1,80})$/.test(value) ? value : null;
 }
 
+function transcodeCacheTag() {
+  const current = settings();
+  if (current.transcodeMaxrateMbps === 8 && current.transcodeCrf === 20 && current.transcodePreset === 'ultrafast') {
+    return DEFAULT_TRANSCODE_VERSION;
+  }
+  return `hq1080u${current.transcodeCrf}m${current.transcodeMaxrateMbps}${current.transcodePreset}`;
+}
+
 function cacheTag(mode) {
-  return mode === 'direct' ? DIRECT_VERSION : TRANSCODE_VERSION;
+  return mode === 'direct' ? DIRECT_VERSION : transcodeCacheTag();
 }
 
 function cacheFiles(sid, vid, mode = 'transcode') {
@@ -1100,13 +1109,15 @@ function probeCodec(file) {
 function transcode(input, output, duration, onProgress, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(cancelledError());
+    const current = settings();
     const args = [
       '-y', '-v', 'error', '-nostdin',
       '-i', input,
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20',
-      '-maxrate', '8000k', '-bufsize', '16000k', '-pix_fmt', 'yuv420p',
-      '-vf', "scale='min(1080,iw)':-2",
-      '-c:a', 'copy',
+      ...transcodeVideoArgs({
+        maxrateMbps: current.transcodeMaxrateMbps,
+        crf: current.transcodeCrf,
+        preset: current.transcodePreset,
+      }),
       '-movflags', '+faststart',
       '-progress', 'pipe:1',
       output,
@@ -1173,13 +1184,13 @@ function streamFfmpegArgs(mode, key, { copyVideo = false } = {}) {
   if (mode === 'direct' || copyVideo) {
     args.push('-c', 'copy');
   } else {
-    args.push(
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20',
-      '-maxrate', '8000k', '-bufsize', '16000k', '-pix_fmt', 'yuv420p',
-      '-g', '30', '-keyint_min', '30', '-sc_threshold', '0',
-      '-vf', "scale='min(1080,iw)':-2",
-      '-c:a', 'copy',
-    );
+    const current = settings();
+    args.push(...transcodeVideoArgs({
+      maxrateMbps: current.transcodeMaxrateMbps,
+      crf: current.transcodeCrf,
+      preset: current.transcodePreset,
+      keyframe: true,
+    }));
   }
   args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
   return args;
@@ -1811,6 +1822,23 @@ function cancelJobForClient(sid, vid, mode, owner) {
     return { released: true, reason: 'processing' };
   }
   return { released: false, reason: job.status };
+}
+
+function resetTranscodeJobs() {
+  for (const [key, job] of [...jobs]) {
+    if (job.mode !== 'transcode') continue;
+    if (job.status === 'queued') {
+      const index = queue.indexOf(job);
+      if (index >= 0) queue.splice(index, 1);
+      job.status = 'cancelled';
+      job.updatedAt = Date.now();
+    } else if (job.status === 'processing') {
+      job.cancelled = true;
+      job.updatedAt = Date.now();
+      job.controller?.abort();
+    }
+    jobs.delete(key);
+  }
 }
 
 function retryJobForAdmin(sid, vid, mode = 'transcode') {
@@ -3261,12 +3289,18 @@ const server = http.createServer(async (request, response) => {
         const patch = { ...(body || {}) };
         if (avatarPatch) patch.avatarStorage = avatarPatch;
         else delete patch.avatarStorage;
-        const changed = Object.keys(body || {}).filter(key => ['cacheMaxBytes', 'maxJobs', 'presenceTtlMs', 'registrationEnabled', 'maintenanceMode', 'announcement'].includes(key));
+        const changed = Object.keys(body || {}).filter(key => ['cacheMaxBytes', 'maxJobs', 'presenceTtlMs', 'registrationEnabled', 'maintenanceMode', 'announcement', 'transcodeMaxrateMbps', 'transcodeCrf', 'transcodePreset'].includes(key));
         if (avatarPatch) {
           for (const key of Object.keys(avatarPatch)) changed.push(`avatarStorage.${key}`);
         }
+        const previous = settings();
         const next = settingsStore.update(patch);
         avatarStorageCache = null;
+        if (previous.transcodeMaxrateMbps !== next.transcodeMaxrateMbps
+          || previous.transcodeCrf !== next.transcodeCrf
+          || previous.transcodePreset !== next.transcodePreset) {
+          resetTranscodeJobs();
+        }
         pump();
         recordAudit(request, 'settings.update', { target: '系统设置', detail: `更新字段：${changed.join(', ') || '无'}` });
         return sendJson(response, 200, {

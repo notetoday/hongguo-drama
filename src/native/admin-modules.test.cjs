@@ -28,6 +28,9 @@ test('site settings sanitize bounds, persist and expose public config', () => {
     registrationEnabled: false,
     maintenanceMode: true,
     announcement: `  公告${'长'.repeat(600)}  `,
+    transcodeMaxrateMbps: 5,
+    transcodeCrf: 99,
+    transcodePreset: 'medium',
   });
   assert.equal(updated.cacheMaxBytes, 64 * 1024 * 1024);
   assert.equal(updated.maxJobs, 16);
@@ -35,6 +38,9 @@ test('site settings sanitize bounds, persist and expose public config', () => {
   assert.equal(updated.registrationEnabled, false);
   assert.equal(updated.maintenanceMode, true);
   assert.equal(updated.announcement.length, 500);
+  assert.equal(updated.transcodeMaxrateMbps, 8);
+  assert.equal(updated.transcodeCrf, 28);
+  assert.equal(updated.transcodePreset, 'ultrafast');
   assert.deepEqual(store.publicConfig(), {
     announcement: updated.announcement,
     maintenanceMode: true,
@@ -45,6 +51,21 @@ test('site settings sanitize bounds, persist and expose public config', () => {
   assert.equal(reloaded.get().maintenanceMode, true);
   assert.equal(reloaded.get().maxJobs, 16);
   assert.equal(sanitizeSettings({ maxJobs: 'bad' }).maxJobs, 2);
+
+  const tuned = reloaded.update({ transcodeMaxrateMbps: 3, transcodeCrf: 24, transcodePreset: 'veryfast' });
+  assert.equal(tuned.transcodeMaxrateMbps, 3);
+  assert.equal(tuned.transcodeCrf, 24);
+  assert.equal(tuned.transcodePreset, 'veryfast');
+  const tunedReloaded = createSiteSettingsStore({ dbPath });
+  assert.equal(tunedReloaded.get().transcodeMaxrateMbps, 3);
+  assert.equal(tunedReloaded.get().transcodeCrf, 24);
+  assert.equal(tunedReloaded.get().transcodePreset, 'veryfast');
+  assert.deepEqual(tunedReloaded.limits.transcodeMaxrateOptions, [2, 3, 4, 6, 8]);
+  assert.deepEqual(tunedReloaded.limits.transcodeCrf, [18, 28]);
+  assert.deepEqual(tunedReloaded.limits.transcodePresets, ['ultrafast', 'veryfast', 'fast']);
+  assert.equal(sanitizeSettings({ transcodeMaxrateMbps: 'bad', transcodeCrf: 'bad', transcodePreset: 'slow' }).transcodeMaxrateMbps, 8);
+  assert.equal(sanitizeSettings({ transcodeCrf: 'bad' }).transcodeCrf, 20);
+  assert.equal(sanitizeSettings({ transcodePreset: 'slow' }).transcodePreset, 'ultrafast');
 });
 
 test('site settings persist avatar storage and migrate older databases', () => {

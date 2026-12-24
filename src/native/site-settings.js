@@ -1,5 +1,14 @@
 const fs = require('node:fs');
 const { resolveDatabase } = require('./sqlite-store');
+const {
+  TRANSCODE_MAXRATE_OPTIONS,
+  TRANSCODE_CRF_MIN,
+  TRANSCODE_CRF_MAX,
+  TRANSCODE_PRESETS,
+  DEFAULT_TRANSCODE_MAXRATE_MBPS,
+  DEFAULT_TRANSCODE_CRF,
+  DEFAULT_TRANSCODE_PRESET,
+} = require('./transcode-options');
 
 const MIN_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_CACHE_BYTES = 1024 * 1024 * 1024 * 1024;
@@ -37,10 +46,27 @@ function finiteInteger(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(number)));
 }
 
+function sanitizeTranscodeMaxrate(value, fallback) {
+  const number = Number(value);
+  if (TRANSCODE_MAXRATE_OPTIONS.includes(number)) return number;
+  const fallbackNumber = Number(fallback);
+  return TRANSCODE_MAXRATE_OPTIONS.includes(fallbackNumber) ? fallbackNumber : DEFAULT_TRANSCODE_MAXRATE_MBPS;
+}
+
+function sanitizeTranscodePreset(value, fallback) {
+  const preset = String(value ?? '').trim().toLowerCase();
+  if (TRANSCODE_PRESETS.includes(preset)) return preset;
+  const fallbackPreset = String(fallback ?? '').trim().toLowerCase();
+  return TRANSCODE_PRESETS.includes(fallbackPreset) ? fallbackPreset : DEFAULT_TRANSCODE_PRESET;
+}
+
 function sanitizeSettings(input = {}, base = {}) {
   const source = input && typeof input === 'object' ? input : {};
   const fallback = base && typeof base === 'object' ? base : {};
   const pick = (key, fallbackValue) => (Object.prototype.hasOwnProperty.call(source, key) ? source[key] : fallbackValue);
+  const defaultMaxrate = fallback.transcodeMaxrateMbps ?? DEFAULT_TRANSCODE_MAXRATE_MBPS;
+  const defaultCrf = fallback.transcodeCrf ?? DEFAULT_TRANSCODE_CRF;
+  const defaultPreset = fallback.transcodePreset ?? DEFAULT_TRANSCODE_PRESET;
   return {
     cacheMaxBytes: finiteInteger(
       pick('cacheMaxBytes', fallback.cacheMaxBytes ?? 20 * 1024 * 1024 * 1024),
@@ -58,6 +84,17 @@ function sanitizeSettings(input = {}, base = {}) {
     registrationEnabled: pick('registrationEnabled', fallback.registrationEnabled ?? true) === true,
     maintenanceMode: pick('maintenanceMode', fallback.maintenanceMode ?? false) === true,
     announcement: String(pick('announcement', fallback.announcement ?? '')).trim().slice(0, MAX_ANNOUNCEMENT),
+    transcodeMaxrateMbps: sanitizeTranscodeMaxrate(
+      pick('transcodeMaxrateMbps', defaultMaxrate),
+      defaultMaxrate,
+    ),
+    transcodeCrf: finiteInteger(
+      pick('transcodeCrf', defaultCrf),
+      finiteInteger(defaultCrf, DEFAULT_TRANSCODE_CRF, TRANSCODE_CRF_MIN, TRANSCODE_CRF_MAX),
+      TRANSCODE_CRF_MIN,
+      TRANSCODE_CRF_MAX,
+    ),
+    transcodePreset: sanitizeTranscodePreset(pick('transcodePreset', defaultPreset), defaultPreset),
     avatarStorage: sanitizeAvatarStorage(
       pick('avatarStorage', fallback.avatarStorage ?? DEFAULT_AVATAR_STORAGE),
       fallback.avatarStorage ?? DEFAULT_AVATAR_STORAGE,
@@ -79,8 +116,9 @@ function createSiteSettingsStore({
     INSERT INTO site_settings (
       id, cache_max_bytes, max_jobs, presence_ttl_ms,
       registration_enabled, maintenance_mode, announcement,
+      transcode_maxrate_mbps, transcode_crf, transcode_preset,
       avatar_repo, avatar_branch, avatar_path, avatar_cdn, avatar_token, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       cache_max_bytes = excluded.cache_max_bytes,
       max_jobs = excluded.max_jobs,
@@ -88,6 +126,9 @@ function createSiteSettingsStore({
       registration_enabled = excluded.registration_enabled,
       maintenance_mode = excluded.maintenance_mode,
       announcement = excluded.announcement,
+      transcode_maxrate_mbps = excluded.transcode_maxrate_mbps,
+      transcode_crf = excluded.transcode_crf,
+      transcode_preset = excluded.transcode_preset,
       avatar_repo = excluded.avatar_repo,
       avatar_branch = excluded.avatar_branch,
       avatar_path = excluded.avatar_path,
@@ -105,6 +146,9 @@ function createSiteSettingsStore({
       settings.registrationEnabled ? 1 : 0,
       settings.maintenanceMode ? 1 : 0,
       settings.announcement,
+      settings.transcodeMaxrateMbps,
+      settings.transcodeCrf,
+      settings.transcodePreset,
       settings.avatarStorage.repo,
       settings.avatarStorage.branch,
       settings.avatarStorage.path,
@@ -123,6 +167,9 @@ function createSiteSettingsStore({
       registrationEnabled: Number(row.registration_enabled) === 1,
       maintenanceMode: Number(row.maintenance_mode) === 1,
       announcement: row.announcement,
+      transcodeMaxrateMbps: row.transcode_maxrate_mbps,
+      transcodeCrf: row.transcode_crf,
+      transcodePreset: row.transcode_preset,
       avatarStorage: {
         repo: row.avatar_repo,
         branch: row.avatar_branch,
@@ -166,6 +213,9 @@ function createSiteSettingsStore({
       maxJobs: [MIN_JOBS, MAX_JOBS],
       presenceTtlMs: [MIN_PRESENCE_TTL_MS, MAX_PRESENCE_TTL_MS],
       maxAnnouncement: MAX_ANNOUNCEMENT,
+      transcodeMaxrateOptions: [...TRANSCODE_MAXRATE_OPTIONS],
+      transcodeCrf: [TRANSCODE_CRF_MIN, TRANSCODE_CRF_MAX],
+      transcodePresets: [...TRANSCODE_PRESETS],
     },
   };
 }
@@ -181,4 +231,11 @@ module.exports = {
   MIN_PRESENCE_TTL_MS,
   MAX_PRESENCE_TTL_MS,
   MAX_ANNOUNCEMENT,
+  TRANSCODE_MAXRATE_OPTIONS,
+  TRANSCODE_CRF_MIN,
+  TRANSCODE_CRF_MAX,
+  TRANSCODE_PRESETS,
+  DEFAULT_TRANSCODE_MAXRATE_MBPS,
+  DEFAULT_TRANSCODE_CRF,
+  DEFAULT_TRANSCODE_PRESET,
 };
