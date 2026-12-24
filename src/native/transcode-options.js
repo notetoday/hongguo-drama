@@ -2,9 +2,9 @@ const TRANSCODE_MAXRATE_OPTIONS = [2, 3, 4, 6, 8];
 const TRANSCODE_CRF_MIN = 18;
 const TRANSCODE_CRF_MAX = 28;
 const TRANSCODE_PRESETS = ['ultrafast', 'veryfast', 'fast'];
-const DEFAULT_TRANSCODE_MAXRATE_MBPS = 8;
-const DEFAULT_TRANSCODE_CRF = 20;
-const DEFAULT_TRANSCODE_PRESET = 'ultrafast';
+const DEFAULT_TRANSCODE_MAXRATE_MBPS = 3;
+const DEFAULT_TRANSCODE_CRF = 24;
+const DEFAULT_TRANSCODE_PRESET = 'veryfast';
 
 function transcodeVideoArgs({
   maxrateMbps = DEFAULT_TRANSCODE_MAXRATE_MBPS,

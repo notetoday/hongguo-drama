@@ -26,6 +26,9 @@ function detectDirectPlayback() {
 let PLAY_MODE = detectDirectPlayback() ? 'direct' : 'transcode';
 const AUTO_RETRY_PLAY_DELAYS = [1200, 2500, 4500, 7000, 10000, 14000];
 const BUFFER_RELEASE_DELAY_MS = 450;
+const PREFETCH_LEAD_MIN_SECONDS = 12;
+const PREFETCH_LEAD_MAX_SECONDS = 35;
+const PREFETCH_RETRY_MS = 5000;
 const LOCKED_PLAY_ERROR_RE = /官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/;
 // 首屏不自动播放；只有用户开始播放过一次后，才允许自动续播走静音起播兜底。
 let hasStartedPlayback = false;
@@ -594,7 +597,7 @@ const Reel = memo(function Reel({
   const [landscape, setLandscape] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
   const resumedRef = useRef(false);
-  const prefetchRef = useRef(false);
+  const prefetchRef = useRef(0);
   const lastSavedRef = useRef(0);
   const stallRef = useRef({ lastTime: 0, lastAt: 0, attempts: 0 });
   const errorRef = useRef(0);
@@ -725,7 +728,7 @@ const Reel = memo(function Reel({
 
   useEffect(() => {
     resumedRef.current = false;
-    prefetchRef.current = false;
+    prefetchRef.current = 0;
     lastSavedRef.current = 0;
     stallRef.current = { lastTime: 0, lastAt: 0, attempts: 0, lastBuffered: 0 };
     errorRef.current = 0;
@@ -951,7 +954,6 @@ const Reel = memo(function Reel({
       if (node.paused) {
         state.lastTime = node.currentTime || 0;
         state.lastAt = Date.now();
-        state.stuckSince = 0;
         state.attempts = 0;
         return;
       }
@@ -962,7 +964,6 @@ const Reel = memo(function Reel({
       if (node.currentTime !== state.lastTime) {
         state.lastTime = node.currentTime;
         state.lastAt = Date.now();
-        state.stuckSince = 0;
         state.attempts = 0;
         state.lastBuffered = 0;
         return;
@@ -980,12 +981,10 @@ const Reel = memo(function Reel({
       } catch {
         // 部分浏览器取 buffered 会抛错，按未缓冲处理
       }
-      if (!state.stuckSince) state.stuckSince = Date.now();
       const growing = bufferedAhead > (state.lastBuffered || 0) + 0.2;
-      const stuckFor = Date.now() - state.stuckSince;
       state.lastBuffered = bufferedAhead;
-      // 缓冲仍在增长时最多多等 10 秒；有缓存但时钟不前进（解码停滞）同样要恢复
-      if (growing && stuckFor < 20000) {
+      // 前几秒缓冲仍在增长说明网络还在传输，继续等待，避免 reload 后重新缓冲造成更明显的卡顿。
+      if (growing && bufferedAhead < 8) {
         state.lastAt = Date.now();
         return;
       }
@@ -1197,8 +1196,9 @@ const Reel = memo(function Reel({
   }
 
   function triggerPrefetch() {
-    if (prefetchRef.current) return;
-    prefetchRef.current = true;
+    const now = Date.now();
+    if (now - prefetchRef.current < PREFETCH_RETRY_MS) return;
+    prefetchRef.current = now;
     onPrefetch?.(reel);
   }
 
@@ -1220,7 +1220,10 @@ const Reel = memo(function Reel({
         lastSavedRef.current = now;
         onProgress?.(reel, current, total);
       }
-      if (current >= 2) triggerPrefetch();
+      if (total > 0 && current >= 2) {
+        const lead = Math.max(PREFETCH_LEAD_MIN_SECONDS, Math.min(PREFETCH_LEAD_MAX_SECONDS, total * 0.25));
+        if (total - current <= lead) triggerPrefetch();
+      }
     }
   }
 
@@ -1235,7 +1238,6 @@ const Reel = memo(function Reel({
     const state = stallRef.current;
     state.lastTime = video?.currentTime || 0;
     state.lastAt = Date.now();
-    state.stuckSince = 0;
     state.attempts = 0;
     state.lastBuffered = 0;
     syncSoundState(video);
@@ -1251,7 +1253,6 @@ const Reel = memo(function Reel({
       try { video.muted = false; } catch {}
     }
     syncSoundState(video);
-    triggerPrefetch();
   }
 
   function handleVideoVolumeChange(event) {
@@ -2489,8 +2490,8 @@ export default function App() {
     const reel = reelOverride || reelsRef.current.find((item) => item.key === key);
     if (!reel) return;
     syncCommentCount(reel);
-    if (!force && reel.play && ['ready', 'processing'].includes(reel.play.status)) return;
-    if (!force && reel.play?.status === 'queued' && !priority) return;
+    if (!force && reel.play?.status === 'ready') return;
+    if (!force && reel.play && ['processing', 'queued'].includes(reel.play.status) && !priority) return;
     preparing.current.add(key);
     if (force || reel.play?.status === 'error') {
       patchReel(key, { play: null });
@@ -2730,33 +2731,6 @@ export default function App() {
     const timer = window.setTimeout(() => prepareReel(activeKey, true, true), AUTO_RETRY_PLAY_DELAYS[attempts]);
     return () => window.clearTimeout(timer);
   }, [activeKey, activePlayStatus, activePlayError, activeVid, isSuspended, prepareReel]);
-
-  useEffect(() => {
-    if (!activeKey || isSuspended) return;
-    if (activePlayStatus !== 'ready' && activePlayStatus !== 'processing') return;
-    const current = reelsRef.current.find((item) => item.key === activeKey);
-    if (current) prefetchNextEpisode(current);
-  }, [activeKey, activePlayStatus, isSuspended, prefetchNextEpisode]);
-
-  useEffect(() => {
-    if (!activeKey || isSuspended) return undefined;
-    if (activePlayStatus !== 'ready' && activePlayStatus !== 'processing') return undefined;
-    const current = reelsRef.current.find((item) => item.key === activeKey);
-    if (!current || current.epIndex >= current.total) return undefined;
-    if (activeNextReel) {
-      prefetchRetriesRef.current.delete(`prefetch:${activeKey}`);
-      return undefined;
-    }
-    const series = seriesCache.current.get(String(current.sid));
-    const target = series?.episodes?.[current.epIndex];
-    if (target && target.webAvailable === false) return undefined;
-    const retryKey = `prefetch:${activeKey}`;
-    const attempts = prefetchRetriesRef.current.get(retryKey) || 0;
-    if (attempts >= AUTO_RETRY_PLAY_DELAYS.length) return undefined;
-    prefetchRetriesRef.current.set(retryKey, attempts + 1);
-    const timer = window.setTimeout(() => prefetchNextEpisode(current), AUTO_RETRY_PLAY_DELAYS[attempts]);
-    return () => window.clearTimeout(timer);
-  }, [activeKey, activePlayStatus, activeNextReel, isSuspended, prefetchNextEpisode]);
 
   useEffect(() => {
     if (!activeKey || !activeNextKey || isSuspended) return undefined;

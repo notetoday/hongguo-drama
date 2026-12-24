@@ -317,7 +317,7 @@ const SOURCE_RETRY_ROUNDS = Math.max(1, Math.min(8, Math.floor(Number(process.en
 const SOURCE_RETRY_DELAY_MS = Math.max(0, Math.min(10000, Math.floor(Number(process.env.WEB_SOURCE_RETRY_DELAY_MS || 1500))));
 const SOURCE_RETRY_MAX_DELAY_MS = 8000;
 const SITE_NAME = '漫潮短剧';
-const DEFAULT_TRANSCODE_VERSION = 'hq1080u20';
+const DEFAULT_TRANSCODE_VERSION = 'hq1080u24m3veryfast';
 const DIRECT_VERSION = 'direct';
 const CACHE_SWEEP_MS = Number(process.env.WEB_CACHE_SWEEP_MS || 10 * 60 * 1000);
 const JOB_TTL_MS = Number(process.env.WEB_JOB_TTL_MS || 60 * 60 * 1000);
@@ -771,7 +771,7 @@ function vidParam(value) {
 
 function transcodeCacheTag() {
   const current = settings();
-  if (current.transcodeMaxrateMbps === 8 && current.transcodeCrf === 20 && current.transcodePreset === 'ultrafast') {
+  if (current.transcodeMaxrateMbps === 3 && current.transcodeCrf === 24 && current.transcodePreset === 'veryfast') {
     return DEFAULT_TRANSCODE_VERSION;
   }
   return `hq1080u${current.transcodeCrf}m${current.transcodeMaxrateMbps}${current.transcodePreset}`;
