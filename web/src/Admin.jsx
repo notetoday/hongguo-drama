@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { requestJson } from './http';
+import { HongguoLoginPanel, useHongguoLogin } from './HongguoLoginPanel';
 import './admin.css';
 
 const TABS = [
@@ -265,8 +266,18 @@ export default function AdminApp() {
   const [notice, setNotice] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [actionBusy, setActionBusy] = useState('');
-  const [qr, setQr] = useState(null);
-  const [qrBusy, setQrBusy] = useState(false);
+
+  const hongguoLogin = useHongguoLogin({
+    api: adminApi,
+    basePath: '/api/admin/hongguo',
+    onSignedIn: () => {
+      setError('');
+      setRefreshKey((value) => value + 1);
+    },
+    notify: (message) => {
+      if (message) setNotice(message);
+    },
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -410,35 +421,6 @@ export default function AdminApp() {
     };
   }, [session.authenticated, tab]);
 
-  useEffect(() => {
-    if (!qr?.loginId) return undefined;
-    let stopped = false;
-    const timer = setInterval(async () => {
-      try {
-        const data = await adminApi('/api/admin/hongguo/login/poll', {
-          method: 'POST',
-          body: JSON.stringify({ loginId: qr.loginId }),
-        });
-        if (stopped) return;
-        if (data.status === 'signed-in') {
-          setQr(null);
-          setRefreshKey((value) => value + 1);
-        } else if (data.status === 'expired' || data.status === 'cancelled') {
-          setQr(null);
-          setError('二维码已失效，请重新获取');
-        }
-      } catch (err) {
-        if (stopped) return;
-        setQr(null);
-        setError(err.message);
-      }
-    }, 2500);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [qr?.loginId]);
-
   const updateJobStatus = updateData?.job?.status;
 
   useEffect(() => {
@@ -561,9 +543,9 @@ export default function AdminApp() {
     } catch {
       // 退出失败也清除本地登录界面，避免停留在后台。
     }
+    hongguoLogin.reset();
     setSession({ loading: false, configured: true, authenticated: false });
     setOverview(null);
-    setQr(null);
   };
 
   const runAction = async (key, action, after) => {
@@ -766,37 +748,11 @@ export default function AdminApp() {
     setAuditQuery(auditQueryDraft.trim());
   };
 
-  const startQr = async () => {
-    if (qrBusy) return;
-    setQrBusy(true);
-    setError('');
-    try {
-      const data = await adminApi('/api/admin/hongguo/login/start', { method: 'POST' });
-      setQr(data);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setQrBusy(false);
-    }
-  };
-
-  const cancelQr = async () => {
-    if (qr?.loginId) {
-      try {
-        await adminApi('/api/admin/hongguo/login/cancel', {
-          method: 'POST',
-          body: JSON.stringify({ loginId: qr.loginId }),
-        });
-      } catch {
-        // 二维码可能已经失效，取消失败不影响关闭界面。
-      }
-    }
-    setQr(null);
-  };
-
   const logoutHongguo = () => {
     if (!window.confirm('确定退出服务器共享的红果账号？')) return;
-    runAction('hongguo-logout', () => adminApi('/api/admin/hongguo/logout', { method: 'POST' }));
+    runAction('hongguo-logout', () => adminApi('/api/admin/hongguo/logout', { method: 'POST' }), () => {
+      hongguoLogin.reset('已退出红果账号。');
+    });
   };
 
   const toggleProgressSync = () => {
@@ -1483,72 +1439,66 @@ export default function AdminApp() {
         {tab === 'hongguo' && (
           <section className="admin-section">
             <article className="admin-panel admin-hongguo-panel">
-              <h2>服务器共享红果账号</h2>
               {!hongguo ? (
-                <p className="admin-muted">正在读取红果账号状态…</p>
-              ) : hongguo.signedIn ? (
                 <>
-                  <div className="admin-profile">
-                    <div className="admin-avatar">{(hongguo.account?.nickname || '红').slice(0, 1)}</div>
-                    <div>
-                      <strong>{hongguo.account?.nickname || '红果用户'}</strong>
-                      <p>{hongguo.account?.id ? `ID ${hongguo.account.id}` : '已连接红果账号'}</p>
-                    </div>
-                  </div>
-                  <dl className="admin-facts">
-                    <div><dt>状态检查</dt><dd>{formatDate(hongguo.checkedAt)}</dd></div>
-                    <div><dt>进度同步</dt><dd>{hongguo.progress?.syncId ? '已开启' : '未开启'}</dd></div>
-                    <div><dt>待同步</dt><dd>{hongguo.progress?.pending ?? 0}</dd></div>
-                    <div><dt>最近上报</dt><dd>{hongguo.progress?.lastUpload?.title || '-'}</dd></div>
-                    <div>
-                      <dt>最近同步结果</dt>
-                      <dd>
-                        {hongguo.lastSync
-                          ? `${hongguo.lastSync.ok ? '成功' : '失败'} · ${formatDate(hongguo.lastSync.at)}${hongguo.lastSync.error ? ` · ${hongguo.lastSync.error}` : ''}`
-                          : '-'}
-                      </dd>
-                    </div>
-                  </dl>
-                  <div className="admin-actions">
-                    <button type="button" className="admin-secondary" disabled={!!actionBusy} onClick={toggleProgressSync}>
-                      {hongguo.progress?.syncId ? '关闭进度同步' : '开启进度同步'}
-                    </button>
-                    <button type="button" className="admin-secondary" disabled={qrBusy || !!qr} onClick={startQr}>
-                      {qr ? '等待扫码…' : '重新扫码登录'}
-                    </button>
-                    <button type="button" className="admin-danger" disabled={!!actionBusy} onClick={logoutHongguo}>
-                      退出红果账号
-                    </button>
-                  </div>
+                  <h2>服务器共享红果账号</h2>
+                  <p className="admin-muted">正在读取红果账号状态…</p>
                 </>
               ) : (
-                <>
-                  <p className="admin-muted">当前未登录红果账号。扫码登录后，所有前台用户会共享该账号的公开信息和观看进度。</p>
-                  {hongguo.error && <div className="admin-alert">{hongguo.error}</div>}
-                  <dl className="admin-facts">
-                    <div><dt>状态检查</dt><dd>{formatDate(hongguo.checkedAt)}</dd></div>
-                    <div>
-                      <dt>最近同步结果</dt>
-                      <dd>
-                        {hongguo.lastSync
-                          ? `${hongguo.lastSync.ok ? '成功' : '失败'} · ${formatDate(hongguo.lastSync.at)}${hongguo.lastSync.error ? ` · ${hongguo.lastSync.error}` : ''}`
-                          : '-'}
-                      </dd>
-                    </div>
-                  </dl>
-                  <button type="button" className="admin-primary" disabled={qrBusy || !!qr} onClick={startQr}>
-                    {qrBusy ? '获取中…' : qr ? '等待扫码…' : '获取登录二维码'}
-                  </button>
-                </>
+                <HongguoLoginPanel
+                  login={hongguoLogin}
+                  signedIn={hongguo.signedIn}
+                  error={hongguo.error || ''}
+                  title="服务器共享红果账号"
+                  subtitle="登录后，所有前台用户会共享该账号的公开信息和观看进度"
+                  buttonClassName="admin-secondary"
+                  onLogout={logoutHongguo}
+                  logoutBusy={!!actionBusy}
+                >
+                  {hongguo.signedIn ? (
+                    <>
+                      <div className="admin-profile">
+                        <div className="admin-avatar">{(hongguo.account?.nickname || '红').slice(0, 1)}</div>
+                        <div>
+                          <strong>{hongguo.account?.nickname || '红果用户'}</strong>
+                          <p>{hongguo.account?.id ? `ID ${hongguo.account.id}` : '已连接红果账号'}</p>
+                        </div>
+                      </div>
+                      <dl className="admin-facts">
+                        <div><dt>状态检查</dt><dd>{formatDate(hongguo.checkedAt)}</dd></div>
+                        <div><dt>进度同步</dt><dd>{hongguo.progress?.syncId ? '已开启' : '未开启'}</dd></div>
+                        <div><dt>待同步</dt><dd>{hongguo.progress?.pending ?? 0}</dd></div>
+                        <div><dt>最近上报</dt><dd>{hongguo.progress?.lastUpload?.title || '-'}</dd></div>
+                        <div>
+                          <dt>最近同步结果</dt>
+                          <dd>
+                            {hongguo.lastSync
+                              ? `${hongguo.lastSync.ok ? '成功' : '失败'} · ${formatDate(hongguo.lastSync.at)}${hongguo.lastSync.error ? ` · ${hongguo.lastSync.error}` : ''}`
+                              : '-'}
+                          </dd>
+                        </div>
+                      </dl>
+                      <div className="admin-actions">
+                        <button type="button" className="admin-secondary" disabled={!!actionBusy} onClick={toggleProgressSync}>
+                          {hongguo.progress?.syncId ? '关闭进度同步' : '开启进度同步'}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <dl className="admin-facts">
+                      <div><dt>状态检查</dt><dd>{formatDate(hongguo.checkedAt)}</dd></div>
+                      <div>
+                        <dt>最近同步结果</dt>
+                        <dd>
+                          {hongguo.lastSync
+                            ? `${hongguo.lastSync.ok ? '成功' : '失败'} · ${formatDate(hongguo.lastSync.at)}${hongguo.lastSync.error ? ` · ${hongguo.lastSync.error}` : ''}`
+                            : '-'}
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
+                </HongguoLoginPanel>
               )}
-              {qr?.image && (
-                <div className="admin-qr">
-                  <img src={qr.image} alt="红果登录二维码" />
-                  <p>请使用红果 App 扫码{qr.expiresIn ? `，约 ${qr.expiresIn} 秒内有效` : ''}。</p>
-                  <button type="button" className="admin-secondary small" onClick={cancelQr}>取消扫码</button>
-                </div>
-              )}
-              <p className="admin-hint">也可以返回前台，在账号面板使用 Cookie 登录。</p>
             </article>
           </section>
         )}

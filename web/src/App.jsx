@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { requestJson } from './http';
+import { HongguoLoginPanel, useHongguoLogin } from './HongguoLoginPanel';
 
 const CATEGORIES = [
   { id: 'real-drama', label: '推荐' },
@@ -1612,19 +1613,7 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState({ announcement: '', maintenanceMode: false, registrationEnabled: true });
   const [announcementClosed, setAnnouncementClosed] = useState('');
   const [hongguoAccount, setHongguoAccount] = useState({ loading: true, signedIn: false, account: null, progress: null, error: '' });
-  const [hongguoQr, setHongguoQr] = useState(null);
   const [hongguoBusy, setHongguoBusy] = useState(false);
-  const [hongguoStatus, setHongguoStatus] = useState('');
-  const [hongguoLoginMode, setHongguoLoginMode] = useState('qr');
-  const [hongguoCookie, setHongguoCookie] = useState('');
-  const [hongguoRegions, setHongguoRegions] = useState([{ code: '86', name: '中国大陆' }]);
-  const [hongguoRegionCode, setHongguoRegionCode] = useState('86');
-  const [hongguoSmsPhone, setHongguoSmsPhone] = useState('');
-  const [hongguoSmsCode, setHongguoSmsCode] = useState('');
-  const [hongguoSmsCooldown, setHongguoSmsCooldown] = useState(0);
-  const [hongguoSmsSending, setHongguoSmsSending] = useState(false);
-  const [hongguoSmsBusy, setHongguoSmsBusy] = useState(false);
-  const [hongguoMfa, setHongguoMfa] = useState(null);
   const [toast, setToast] = useState('');
   const [seriesSheet, setSeriesSheet] = useState(null);
   const [commentsSheet, setCommentsSheet] = useState(null);
@@ -1681,8 +1670,6 @@ export default function App() {
   const progressRef = useRef(readStore('hg-progress', {}));
   const accountRef = useRef(null);
   const hongguoAccountRef = useRef(hongguoAccount);
-  const hongguoPollRef = useRef(null);
-  const hongguoLoginGenRef = useRef(0);
   const hongguoSyncRef = useRef(new Map());
   const hongguoAutoUploadRef = useRef('');
 
@@ -1870,6 +1857,22 @@ export default function App() {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(''), 2200);
   }, []);
+
+  const hongguoLogin = useHongguoLogin({
+    api,
+    onSignedIn: (data) => {
+      hongguoSyncRef.current.clear();
+      setHongguoAccount({
+        loading: false,
+        signedIn: true,
+        account: data?.account || null,
+        progress: data?.progress || null,
+        error: '',
+      });
+    },
+    notify: showToast,
+  });
+  const resetHongguoLogin = hongguoLogin.reset;
 
   const applyAccountData = useCallback((data) => {
     const nextHistory = Array.isArray(data?.history) ? data.history : [];
@@ -2146,13 +2149,14 @@ export default function App() {
       progressRef.current = {};
       setHistory([]);
       setAccountOpen(false);
+      resetHongguoLogin();
       showToast('已退出登录');
     } catch (error) {
       setAccountError(error.message || '退出登录失败');
     } finally {
       setAccountBusy(false);
     }
-  }, [accountBusy, showToast]);
+  }, [accountBusy, resetHongguoLogin, showToast]);
 
   const refreshHongguoStatus = useCallback(async () => {
     try {
@@ -2171,327 +2175,22 @@ export default function App() {
     }
   }, []);
 
-  const stopHongguoPoll = useCallback(() => {
-    if (hongguoPollRef.current) {
-      clearTimeout(hongguoPollRef.current);
-      hongguoPollRef.current = null;
-    }
-  }, []);
-
-  const cancelHongguoLogin = useCallback(() => {
-    const loginId = hongguoQr?.loginId;
-    hongguoLoginGenRef.current += 1;
-    stopHongguoPoll();
-    setHongguoQr(null);
-    setHongguoBusy(false);
-    setHongguoStatus('已取消扫码登录');
-    if (loginId) {
-      api('/api/hongguo-account/login/cancel', { method: 'POST', body: JSON.stringify({ loginId }) }).catch(() => {});
-    }
-  }, [hongguoQr, stopHongguoPoll]);
-
-  const startHongguoLogin = useCallback(async () => {
-    if (hongguoBusy) return;
-    const token = ++hongguoLoginGenRef.current;
-    setHongguoBusy(true);
-    setHongguoStatus('正在获取红果登录二维码…');
-    setHongguoAccount((prev) => ({ ...prev, error: '' }));
-    stopHongguoPoll();
-    try {
-      const data = await api('/api/hongguo-account/login/start', { method: 'POST' });
-      if (token !== hongguoLoginGenRef.current) {
-        if (data?.loginId) {
-          api('/api/hongguo-account/login/cancel', { method: 'POST', body: JSON.stringify({ loginId: data.loginId }) }).catch(() => {});
-        }
-        return;
-      }
-      setHongguoQr({ loginId: data.loginId, image: data.image, expiresIn: data.expiresIn });
-      setHongguoStatus(`请用手机红果 App 扫码，并在手机上确认登录。二维码约 ${data.expiresIn} 秒有效。`);
-      const loginId = data.loginId;
-      const poll = async () => {
-        if (token !== hongguoLoginGenRef.current) return;
-        try {
-          const result = await api('/api/hongguo-account/login/poll', { method: 'POST', body: JSON.stringify({ loginId }) });
-          if (token !== hongguoLoginGenRef.current) return;
-          if (result.status === 'signed-in') {
-            hongguoLoginGenRef.current += 1;
-            hongguoSyncRef.current.clear();
-            setHongguoQr(null);
-            setHongguoStatus('红果账号登录成功');
-            setHongguoAccount({
-              loading: false,
-              signedIn: true,
-              account: result.account || null,
-              progress: result.progress || null,
-              error: '',
-            });
-            showToast('红果账号登录成功');
-            return;
-          }
-          if (result.status === 'expired' || result.status === 'cancelled') {
-            hongguoLoginGenRef.current += 1;
-            setHongguoQr(null);
-            setHongguoStatus(result.status === 'expired' ? '二维码已过期，请重新获取。' : '扫码已取消');
-            showToast(result.status === 'expired' ? '二维码已过期，请重新获取' : '已取消登录');
-            return;
-          }
-          setHongguoStatus('等待手机确认扫码登录…');
-          hongguoPollRef.current = setTimeout(poll, 2000);
-        } catch (error) {
-          if (token !== hongguoLoginGenRef.current) return;
-          hongguoLoginGenRef.current += 1;
-          setHongguoQr(null);
-          setHongguoStatus(error.message || '红果登录状态查询失败');
-          showToast(error.message || '红果登录状态查询失败');
-        }
-      };
-      hongguoPollRef.current = setTimeout(poll, 1500);
-    } catch (error) {
-      if (token !== hongguoLoginGenRef.current) return;
-      setHongguoStatus(error.message || '获取红果登录二维码失败');
-      showToast(error.message || '获取红果登录二维码失败');
-    } finally {
-      if (token === hongguoLoginGenRef.current) setHongguoBusy(false);
-    }
-  }, [hongguoBusy, showToast, stopHongguoPoll]);
-
-  const submitHongguoCookie = useCallback(async (event) => {
-    event.preventDefault();
-    if (hongguoBusy) return;
-    const cookie = hongguoCookie.trim();
-    if (!cookie) {
-      setHongguoStatus('请粘贴红果 Cookie');
-      return;
-    }
-    const token = ++hongguoLoginGenRef.current;
-    stopHongguoPoll();
-    setHongguoQr(null);
-    setHongguoBusy(true);
-    setHongguoStatus('正在验证红果 Cookie…');
-    setHongguoAccount((prev) => ({ ...prev, error: '' }));
-    try {
-      const data = await api('/api/hongguo-account/login/cookie', {
-        method: 'POST',
-        body: JSON.stringify({ cookie }),
-      });
-      if (token !== hongguoLoginGenRef.current) return;
-      hongguoLoginGenRef.current += 1;
-      hongguoSyncRef.current.clear();
-      setHongguoCookie('');
-      setHongguoBusy(false);
-      setHongguoStatus('红果账号登录成功');
-      setHongguoAccount({
-        loading: false,
-        signedIn: true,
-        account: data.account || null,
-        progress: data.progress || null,
-        error: '',
-      });
-      showToast('红果账号登录成功');
-    } catch (error) {
-      if (token !== hongguoLoginGenRef.current) return;
-      setHongguoStatus(error.message || 'Cookie 登录失败');
-      showToast(error.message || 'Cookie 登录失败');
-    } finally {
-      if (token === hongguoLoginGenRef.current) setHongguoBusy(false);
-    }
-  }, [hongguoCookie, hongguoBusy, showToast, stopHongguoPoll]);
-
-  const switchHongguoLoginMode = useCallback((mode) => {
-    if (mode === hongguoLoginMode) return;
-    if (hongguoQr) cancelHongguoLogin();
-    if (hongguoLoginMode === 'sms') {
-      setHongguoMfa(null);
-      setHongguoSmsCode('');
-      api('/api/hongguo-account/login/sms/cancel', { method: 'POST' }).catch(() => {});
-    }
-    setHongguoLoginMode(mode);
-    setHongguoStatus('');
-    if (mode === 'sms') {
-      api('/api/hongguo-account/login/regions').then((data) => {
-        const rows = Array.isArray(data?.regions) ? data.regions : [];
-        if (!rows.length) return;
-        setHongguoRegions(rows);
-        setHongguoRegionCode((prev) => (rows.some((row) => row.code === prev) ? prev : rows[0].code));
-      }).catch(() => {});
-    }
-  }, [cancelHongguoLogin, hongguoLoginMode, hongguoQr]);
-
-  useEffect(() => {
-    if (hongguoSmsCooldown <= 0) return undefined;
-    const timer = setTimeout(() => setHongguoSmsCooldown((value) => Math.max(0, value - 1)), 1000);
-    return () => clearTimeout(timer);
-  }, [hongguoSmsCooldown]);
-
-  const sendHongguoSmsCode = useCallback(async () => {
-    if (hongguoBusy || hongguoSmsSending) return;
-    const phone = hongguoSmsPhone.trim();
-    if (!phone) {
-      setHongguoStatus('请输入手机号');
-      return;
-    }
-    setHongguoSmsSending(true);
-    setHongguoStatus('正在发送短信验证码…');
-    setHongguoAccount((prev) => ({ ...prev, error: '' }));
-    try {
-      const data = await api('/api/hongguo-account/login/sms/send', {
-        method: 'POST',
-        body: JSON.stringify({ regionCode: hongguoRegionCode, phone }),
-      });
-      if (data?.success === false) {
-        const message = data.error || '发送验证码失败';
-        setHongguoStatus(message);
-        showToast(message);
-        if (Number(data.retryAfter) > 0) setHongguoSmsCooldown(Number(data.retryAfter));
-        return;
-      }
-      const retryAfter = Number(data?.retryAfter) > 0 ? Number(data.retryAfter) : 60;
-      setHongguoSmsCooldown(retryAfter);
-      setHongguoStatus(`验证码已发送，${retryAfter} 秒后可重新获取；也可在手机红果 App 获取验证码后填回。`);
-    } catch (error) {
-      const message = error.message || '发送验证码失败';
-      setHongguoStatus(message);
-      showToast(message);
-    } finally {
-      setHongguoSmsSending(false);
-    }
-  }, [hongguoBusy, hongguoRegionCode, hongguoSmsPhone, hongguoSmsSending, showToast]);
-
-  const applyHongguoSmsSignedIn = useCallback((data) => {
-    hongguoLoginGenRef.current += 1;
-    stopHongguoPoll();
-    hongguoSyncRef.current.clear();
-    setHongguoQr(null);
-    setHongguoMfa(null);
-    setHongguoSmsCode('');
-    setHongguoStatus('红果账号登录成功');
-    setHongguoAccount({
-      loading: false,
-      signedIn: true,
-      account: data?.account || null,
-      progress: data?.progress || null,
-      error: '',
-    });
-    showToast('红果账号登录成功');
-  }, [showToast, stopHongguoPoll]);
-
-  const submitHongguoSms = useCallback(async (event) => {
-    event.preventDefault();
-    if (hongguoBusy || hongguoSmsBusy) return;
-    const phone = hongguoSmsPhone.trim();
-    const code = hongguoSmsCode.trim();
-    if (!phone) {
-      setHongguoStatus('请输入手机号');
-      return;
-    }
-    if (!/^\d{4,8}$/.test(code)) {
-      setHongguoStatus('请输入 4–8 位短信验证码');
-      return;
-    }
-    const token = ++hongguoLoginGenRef.current;
-    stopHongguoPoll();
-    setHongguoSmsBusy(true);
-    setHongguoStatus('正在进行短信登录…');
-    setHongguoAccount((prev) => ({ ...prev, error: '' }));
-    try {
-      const data = await api('/api/hongguo-account/login/sms', {
-        method: 'POST',
-        body: JSON.stringify({ regionCode: hongguoRegionCode, phone, code }),
-      });
-      if (token !== hongguoLoginGenRef.current) return;
-      if (data?.success === false) {
-        const message = data.error || '短信登录失败';
-        setHongguoStatus(message);
-        showToast(message);
-        return;
-      }
-      if (data?.status === 'mfa_required') {
-        setHongguoMfa(data.verification || null);
-        setHongguoStatus('红果要求上行短信验证，请按提示发送短信后继续验证。');
-        return;
-      }
-      if (data?.status === 'cancelled') {
-        setHongguoStatus('已取消短信登录');
-        return;
-      }
-      if (data?.status === 'signed-in' || data?.signedIn) {
-        applyHongguoSmsSignedIn(data);
-        return;
-      }
-      setHongguoStatus('短信登录未完成，请重试');
-    } catch (error) {
-      if (token !== hongguoLoginGenRef.current) return;
-      const message = error.message || '短信登录失败';
-      setHongguoStatus(message);
-      showToast(message);
-    } finally {
-      setHongguoSmsBusy(false);
-    }
-  }, [applyHongguoSmsSignedIn, hongguoBusy, hongguoRegionCode, hongguoSmsBusy, hongguoSmsCode, hongguoSmsPhone, showToast, stopHongguoPoll]);
-
-  const verifyHongguoSmsMfa = useCallback(async () => {
-    if (hongguoBusy || hongguoSmsBusy) return;
-    setHongguoSmsBusy(true);
-    setHongguoStatus('正在确认上行短信验证…');
-    try {
-      const data = await api('/api/hongguo-account/login/sms/verify', { method: 'POST' });
-      if (data?.success === false) {
-        const message = data.error || '上行短信验证失败';
-        setHongguoStatus(message);
-        showToast(message);
-        if (/没有待确认|验证会话已失效|过期/.test(message)) setHongguoMfa(null);
-        return;
-      }
-      if (data?.status === 'signed-in' || data?.signedIn) {
-        applyHongguoSmsSignedIn(data);
-        return;
-      }
-      if (data?.status === 'pending') {
-        setHongguoStatus('尚未收到上行短信确认，请稍等片刻后重试。');
-        return;
-      }
-      if (data?.status === 'expired') {
-        setHongguoMfa(null);
-        setHongguoStatus('验证已过期，请重新获取验证码并登录。');
-        showToast('验证已过期，请重新登录');
-        return;
-      }
-      if (data?.status === 'cancelled') {
-        setHongguoStatus('已取消短信登录');
-        return;
-      }
-      setHongguoStatus('短信验证未完成，请重试');
-    } catch (error) {
-      const message = error.message || '上行短信验证失败';
-      setHongguoStatus(message);
-      showToast(message);
-    } finally {
-      setHongguoSmsBusy(false);
-    }
-  }, [applyHongguoSmsSignedIn, hongguoBusy, hongguoSmsBusy, showToast]);
-
   const logoutHongguoAccount = useCallback(async () => {
     if (hongguoBusy) return;
     setHongguoBusy(true);
     try {
       const data = await api('/api/hongguo-account/logout', { method: 'POST' });
       if (data?.success === false) throw new Error(data.error || '退出红果账号失败');
-      hongguoLoginGenRef.current += 1;
-      stopHongguoPoll();
+      resetHongguoLogin('已退出红果账号，本机记录不受影响。');
       hongguoSyncRef.current.clear();
-      setHongguoQr(null);
-      setHongguoMfa(null);
-      setHongguoSmsCode('');
-      setHongguoStatus('已退出红果账号，本机记录不受影响。');
       setHongguoAccount({ loading: false, signedIn: false, account: null, progress: null, error: '' });
       showToast('已退出红果账号');
     } catch (error) {
-      setHongguoStatus(error.message || '退出红果账号失败');
       showToast(error.message || '退出红果账号失败');
     } finally {
       setHongguoBusy(false);
     }
-  }, [hongguoBusy, showToast, stopHongguoPoll]);
+  }, [hongguoBusy, resetHongguoLogin, showToast]);
 
   const importHongguoHistory = useCallback(async () => {
     if (hongguoBusy) return;
@@ -2627,11 +2326,7 @@ export default function App() {
 
   useEffect(() => {
     refreshHongguoStatus();
-    return () => {
-      hongguoLoginGenRef.current += 1;
-      stopHongguoPoll();
-    };
-  }, [refreshHongguoStatus, stopHongguoPoll]);
+  }, [refreshHongguoStatus]);
 
   useEffect(() => {
     const save = () => {
@@ -4393,7 +4088,7 @@ export default function App() {
         <div
           className="sheet-mask"
           onClick={() => {
-            if (hongguoQr) cancelHongguoLogin();
+            if (hongguoLogin.qr) hongguoLogin.cancelLogin();
             setAccountOpen(false);
           }}
         >
@@ -4403,7 +4098,7 @@ export default function App() {
               type="button"
               className="sheet-close"
               onClick={() => {
-                if (hongguoQr) cancelHongguoLogin();
+                if (hongguoLogin.qr) hongguoLogin.cancelLogin();
                 setAccountOpen(false);
               }}
               aria-label="关闭"
@@ -4536,161 +4231,14 @@ export default function App() {
                   <p className="account-tip">注册用户名仅支持英文、数字或下划线，登录后可在账号内设置中文昵称和头像；观看记录会保存到服务器并跨设备同步。</p>
                 </>
               )}
-              <div className="hongguo-section">
-                <div className="hongguo-head">
-                  <div>
-                    <h4>红果账号</h4>
-                    <p>登录后可导入红果官方观看记录，并可选同步播放进度</p>
-                  </div>
-                  {hongguoAccount.signedIn ? (
-                    <button type="button" className="account-secondary small" disabled={hongguoBusy} onClick={logoutHongguoAccount}>
-                      退出
-                    </button>
-                  ) : (
-                    <div className="hongguo-actions">
-                      {hongguoLoginMode === 'qr' ? (
-                        <button
-                          type="button"
-                          className="account-secondary small"
-                          disabled={hongguoBusy || !!hongguoQr}
-                          onClick={startHongguoLogin}
-                        >
-                          {hongguoBusy ? '处理中…' : hongguoQr ? '等待扫码' : '扫码登录'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="account-secondary small"
-                          disabled={hongguoBusy}
-                          onClick={() => switchHongguoLoginMode('qr')}
-                        >
-                          扫码登录
-                        </button>
-                      )}
-                      {hongguoLoginMode !== 'sms' && (
-                        <button
-                          type="button"
-                          className="account-secondary small"
-                          disabled={hongguoBusy}
-                          onClick={() => switchHongguoLoginMode('sms')}
-                        >
-                          短信登录
-                        </button>
-                      )}
-                      {hongguoLoginMode !== 'cookie' && (
-                        <button
-                          type="button"
-                          className="account-secondary small"
-                          disabled={hongguoBusy}
-                          onClick={() => switchHongguoLoginMode('cookie')}
-                        >
-                          Cookie 登录
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {hongguoAccount.loading && <p className="hongguo-status">正在读取红果账号状态…</p>}
-                {!hongguoAccount.loading && hongguoAccount.error && !hongguoAccount.signedIn && (
-                  <p className="hongguo-status error">{hongguoAccount.error}</p>
-                )}
-                {hongguoStatus && <p className="hongguo-status">{hongguoStatus}</p>}
-                {!hongguoAccount.signedIn && hongguoLoginMode === 'cookie' && (
-                  <form className="hongguo-cookie-form" onSubmit={submitHongguoCookie}>
-                    <label>
-                      <span>红果网页 Cookie</span>
-                      <textarea
-                        value={hongguoCookie}
-                        onChange={(event) => setHongguoCookie(event.target.value)}
-                        rows={3}
-                        maxLength={32768}
-                        spellCheck={false}
-                        placeholder="粘贴已登录红果网页的 Cookie，需包含 sessionid"
-                      />
-                    </label>
-                    <p>仅用于向红果验证登录，并加密保存在本机。</p>
-                    <button type="submit" className="account-secondary small" disabled={hongguoBusy || !hongguoCookie.trim()}>
-                      {hongguoBusy ? '验证中…' : '使用 Cookie 登录'}
-                    </button>
-                  </form>
-                )}
-                {!hongguoAccount.signedIn && hongguoLoginMode === 'sms' && (
-                  <form className="hongguo-cookie-form hongguo-sms-form" onSubmit={submitHongguoSms}>
-                    <label>
-                      <span>手机号</span>
-                      <div className="hongguo-sms-phone">
-                        <select
-                          value={hongguoRegionCode}
-                          onChange={(event) => setHongguoRegionCode(event.target.value)}
-                          disabled={hongguoBusy || hongguoSmsBusy}
-                          aria-label="国家或地区区号"
-                        >
-                          {hongguoRegions.map((region) => (
-                            <option key={region.code} value={region.code}>
-                              {region.name || `+${region.code}`} (+{region.code})
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="tel"
-                          inputMode="tel"
-                          value={hongguoSmsPhone}
-                          onChange={(event) => setHongguoSmsPhone(event.target.value)}
-                          maxLength={20}
-                          autoComplete="tel"
-                          placeholder="输入手机号"
-                        />
-                      </div>
-                    </label>
-                    <label>
-                      <span>短信验证码</span>
-                      <div className="hongguo-sms-code">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={hongguoSmsCode}
-                          onChange={(event) => setHongguoSmsCode(event.target.value)}
-                          maxLength={8}
-                          autoComplete="one-time-code"
-                          placeholder="4–8 位验证码"
-                        />
-                        <button
-                          type="button"
-                          className="account-secondary small"
-                          disabled={hongguoBusy || hongguoSmsSending || hongguoSmsCooldown > 0 || !hongguoSmsPhone.trim()}
-                          onClick={sendHongguoSmsCode}
-                        >
-                          {hongguoSmsSending ? '发送中…' : hongguoSmsCooldown > 0 ? `${hongguoSmsCooldown} 秒后重试` : '获取验证码'}
-                        </button>
-                      </div>
-                    </label>
-                    <p>验证码可用手机号接收，也可在手机红果 App 内获取后填回；短信登录会话仅保存在内存中。</p>
-                    <button
-                      type="submit"
-                      className="account-secondary small"
-                      disabled={hongguoBusy || hongguoSmsBusy || !hongguoSmsPhone.trim() || !hongguoSmsCode.trim()}
-                    >
-                      {hongguoSmsBusy ? '处理中…' : '短信登录'}
-                    </button>
-                  </form>
-                )}
-                {!hongguoAccount.signedIn && hongguoLoginMode === 'sms' && hongguoMfa && (
-                  <div className="hongguo-sms-mfa">
-                    <p>
-                      红果要求上行短信验证：请用本机 <strong>{hongguoMfa.destination}</strong> 向红果发送以下内容
-                      {hongguoMfa.expiresIn ? `（约 ${hongguoMfa.expiresIn} 秒内有效）` : ''}：
-                    </p>
-                    <p className="hongguo-sms-mfa-content">{hongguoMfa.content}</p>
-                    <button
-                      type="button"
-                      className="account-secondary small"
-                      disabled={hongguoBusy || hongguoSmsBusy}
-                      onClick={verifyHongguoSmsMfa}
-                    >
-                      {hongguoSmsBusy ? '验证中…' : '已完成发送，继续验证'}
-                    </button>
-                  </div>
-                )}
+              <HongguoLoginPanel
+                login={hongguoLogin}
+                signedIn={hongguoAccount.signedIn}
+                loading={hongguoAccount.loading}
+                error={hongguoAccount.error}
+                onLogout={logoutHongguoAccount}
+                logoutBusy={hongguoBusy}
+              >
                 {hongguoAccount.signedIn && (
                   <div className="hongguo-signed">
                     <p className="hongguo-user">已登录：{hongguoAccount.account?.nickname || '红果用户'}</p>
@@ -4719,16 +4267,7 @@ export default function App() {
                     </button>
                   </div>
                 )}
-                {hongguoQr && (
-                  <div className="hongguo-qr">
-                    <img src={hongguoQr.image} alt="红果登录二维码" />
-                    <p>请使用红果 App 扫码登录{hongguoQr.expiresIn ? `，二维码约 ${hongguoQr.expiresIn} 秒内有效` : ''}</p>
-                    <button type="button" className="account-secondary small" onClick={cancelHongguoLogin}>
-                      取消扫码
-                    </button>
-                  </div>
-                )}
-              </div>
+              </HongguoLoginPanel>
             </div>
           </div>
         </div>

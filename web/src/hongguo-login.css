@@ -1,0 +1,219 @@
+.hongguo-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  transition: filter 0.16s ease, opacity 0.16s ease;
+}
+
+.hongguo-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.44;
+}
+
+.hongguo-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.hongguo-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hongguo-head h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.hongguo-head p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted, rgba(255, 255, 255, 0.58));
+}
+
+.hongguo-signed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.hongguo-user {
+  margin: 0;
+  font-size: 13px;
+  color: #fff;
+}
+
+.hongguo-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted, rgba(255, 255, 255, 0.58));
+}
+
+.hongguo-check input {
+  accent-color: var(--accent, #fe2c55);
+}
+
+.hongguo-status {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--muted, rgba(255, 255, 255, 0.58));
+}
+
+.hongguo-status.error {
+  color: #ff6b81;
+}
+
+.hongguo-sms-phone,
+.hongguo-sms-code {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.hongguo-sms-phone select {
+  flex: 0 1 42%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  border-radius: 10px;
+  padding: 8px 8px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.06));
+  color: #fff;
+  font-size: 12px;
+}
+.hongguo-sms-phone input,
+.hongguo-sms-code input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.06));
+  color: #fff;
+  font-size: 12px;
+}
+.hongguo-sms-phone input:focus,
+.hongguo-sms-phone select:focus,
+.hongguo-sms-code input:focus {
+  box-shadow: 0 0 0 2px rgba(254, 44, 85, 0.45);
+}
+.hongguo-sms-code .hongguo-action {
+  flex: none;
+  white-space: nowrap;
+}
+.hongguo-sms-mfa {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.06));
+  font-size: 12px;
+  line-height: 1.5;
+}
+.hongguo-sms-mfa p {
+  margin: 0;
+}
+.hongguo-sms-mfa-content {
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #fff;
+}
+.hongguo-sms-mfa .hongguo-action {
+  align-self: flex-start;
+}
+.hongguo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+}
+
+.hongguo-cookie-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.hongguo-cookie-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted, rgba(255, 255, 255, 0.58));
+}
+
+.hongguo-cookie-form textarea {
+  resize: vertical;
+  min-height: 78px;
+  border: 0;
+  outline: none;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.06));
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.hongguo-cookie-form textarea:focus {
+  box-shadow: 0 0 0 2px rgba(254, 44, 85, 0.45);
+}
+
+.hongguo-cookie-form p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted, rgba(255, 255, 255, 0.58));
+}
+
+.hongguo-cookie-form .hongguo-action {
+  align-self: flex-start;
+}
+
+.hongguo-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: #fff;
+  color: #111;
+}
+
+.hongguo-qr img {
+  width: min(200px, 60vw);
+  height: min(200px, 60vw);
+  object-fit: contain;
+}
+
+.hongguo-qr p {
+  margin: 0;
+  font-size: 12px;
+  color: #333;
+}
+
+.hongguo-qr .hongguo-action {
+  background: #eee;
+  color: #111;
+}
+

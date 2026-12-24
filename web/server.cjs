@@ -2391,6 +2391,109 @@ process.on('unhandledRejection', (error) => {
   console.error(`[web] 未处理的异步异常：${safeMessage(error)}`);
 });
 
+async function handleHongguoLoginRoutes(request, response, pathname, basePath, { audit = false } = {}) {
+  const prefix = `${basePath}/login/`;
+  if (!pathname.startsWith(prefix)) return false;
+  const action = pathname.slice(prefix.length);
+  const method = request.method;
+  const recordLogin = (data) => {
+    if (!audit || !(data?.signedIn || data?.status === 'signed-in')) return;
+    recordAudit(request, 'hongguo.login', { target: data?.account?.nickname || data?.account?.userId || '红果账号' });
+  };
+  if (action === 'start' && method === 'POST') {
+    try {
+      const data = await hongguoAccount.startLogin();
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '获取红果登录二维码失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'poll' && method === 'POST') {
+    requireJson(request);
+    const body = await readJsonBody(request);
+    try {
+      const data = await hongguoAccount.pollLogin(body.loginId);
+      recordLogin(data);
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '查询红果登录状态失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'cookie' && method === 'POST') {
+    requireJson(request);
+    const body = await readJsonBody(request);
+    try {
+      const data = await hongguoAccount.completeWebLogin(body.cookie);
+      recordLogin(data);
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '红果 Cookie 登录失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'cancel' && method === 'POST') {
+    requireJson(request);
+    const body = await readJsonBody(request);
+    const data = await hongguoAccount.cancelLogin(body.loginId);
+    sendJson(response, 200, { success: true, ...data });
+    return true;
+  }
+  if (action === 'regions' && method === 'GET') {
+    try {
+      const data = await hongguoAccount.getLoginRegions();
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '获取区号列表失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'sms/send' && method === 'POST') {
+    requireJson(request);
+    const body = await readJsonBody(request);
+    try {
+      const data = await hongguoAccount.sendSmsCode(body.regionCode, body.phone);
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '发送短信验证码失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'sms' && method === 'POST') {
+    requireJson(request);
+    const body = await readJsonBody(request);
+    try {
+      const data = await hongguoAccount.loginWithSms({
+        regionCode: body.regionCode,
+        phone: body.phone,
+        code: body.code,
+      });
+      recordLogin(data);
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '红果短信登录失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'sms/verify' && method === 'POST') {
+    try {
+      const data = await hongguoAccount.verifySmsMfa();
+      recordLogin(data);
+      sendJson(response, 200, { success: true, ...data });
+      return true;
+    } catch (error) {
+      throw fail(safeMessage(error, '验证上行短信失败'), 502, 'HONGGUO_LOGIN_FAILED');
+    }
+  }
+  if (action === 'sms/cancel' && method === 'POST') {
+    const data = await hongguoAccount.cancelSmsLogin();
+    sendJson(response, 200, { success: true, ...data });
+    return true;
+  }
+  return false;
+}
+
 const server = http.createServer(async (request, response) => {
   let metricPath = '';
   try {
@@ -2518,6 +2621,7 @@ const server = http.createServer(async (request, response) => {
 
     if (pathname.startsWith('/api/admin/')) {
       requireAdmin(request);
+      if (await handleHongguoLoginRoutes(request, response, pathname, '/api/admin/hongguo', { audit: true })) return;
 
       if (request.method === 'POST' && pathname === '/api/admin/password') {
         checkAuthRate(request, 'admin-password');
@@ -3057,34 +3161,6 @@ const server = http.createServer(async (request, response) => {
         }
       }
 
-      if (request.method === 'POST' && pathname === '/api/admin/hongguo/login/start') {
-        try {
-          const data = await hongguoAccount.startLogin();
-          return sendJson(response, 200, { success: true, ...data });
-        } catch (error) {
-          throw fail(safeMessage(error, '获取红果登录二维码失败'), 502, 'HONGGUO_LOGIN_FAILED');
-        }
-      }
-
-      if (request.method === 'POST' && pathname === '/api/admin/hongguo/login/poll') {
-        requireJson(request);
-        const body = await readJsonBody(request);
-        try {
-          const data = await hongguoAccount.pollLogin(body.loginId);
-          if (data?.signedIn) recordAudit(request, 'hongguo.login', { target: data?.account?.nickname || data?.account?.userId || '红果账号' });
-          return sendJson(response, 200, { success: true, ...data });
-        } catch (error) {
-          throw fail(safeMessage(error, '查询红果登录状态失败'), 502, 'HONGGUO_LOGIN_FAILED');
-        }
-      }
-
-      if (request.method === 'POST' && pathname === '/api/admin/hongguo/login/cancel') {
-        requireJson(request);
-        const body = await readJsonBody(request);
-        const data = await hongguoAccount.cancelLogin(body.loginId);
-        return sendJson(response, 200, { success: true, ...data });
-      }
-
       if (request.method === 'POST' && pathname === '/api/admin/hongguo/progress/sync') {
         requireJson(request);
         const body = await readJsonBody(request);
@@ -3329,6 +3405,8 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 200, { success: true, signedIn: true, ...accountStore.clearHistory(account.id) });
     }
 
+    if (await handleHongguoLoginRoutes(request, response, pathname, '/api/hongguo-account')) return;
+
     if (request.method === 'GET' && pathname === '/api/hongguo-account/status') {
       try {
         const data = await hongguoAccount.status();
@@ -3336,93 +3414,6 @@ const server = http.createServer(async (request, response) => {
       } catch (error) {
         return sendJson(response, 200, { success: false, signedIn: false, account: null, error: safeMessage(error) });
       }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/start') {
-      try {
-        const data = await hongguoAccount.startLogin();
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '获取红果登录二维码失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/poll') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      try {
-        const data = await hongguoAccount.pollLogin(body.loginId);
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '查询红果登录状态失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/cookie') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      try {
-        const data = await hongguoAccount.completeWebLogin(body.cookie);
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '红果 Cookie 登录失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/cancel') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      const data = await hongguoAccount.cancelLogin(body.loginId);
-      return sendJson(response, 200, { success: true, ...data });
-    }
-
-    if (request.method === 'GET' && pathname === '/api/hongguo-account/login/regions') {
-      try {
-        const data = await hongguoAccount.getLoginRegions();
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '获取区号列表失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms/send') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      try {
-        const data = await hongguoAccount.sendSmsCode(body.regionCode, body.phone);
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '发送短信验证码失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms') {
-      requireJson(request);
-      const body = await readJsonBody(request);
-      try {
-        const data = await hongguoAccount.loginWithSms({
-          regionCode: body.regionCode,
-          phone: body.phone,
-          code: body.code,
-        });
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '红果短信登录失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms/verify') {
-      try {
-        const data = await hongguoAccount.verifySmsMfa();
-        return sendJson(response, 200, { success: true, ...data });
-      } catch (error) {
-        throw fail(safeMessage(error, '验证上行短信失败'), 502, 'HONGGUO_LOGIN_FAILED');
-      }
-    }
-
-    if (request.method === 'POST' && pathname === '/api/hongguo-account/login/sms/cancel') {
-      const data = await hongguoAccount.cancelSmsLogin();
-      return sendJson(response, 200, { success: true, ...data });
     }
 
     if (request.method === 'POST' && pathname === '/api/hongguo-account/logout') {
