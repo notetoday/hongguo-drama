@@ -14,7 +14,14 @@
 ## 环境要求
 
 - Node.js 22.5 或更高版本（使用内置 `node:sqlite`）
-- 可选：系统 `ffmpeg` / `ffprobe`，用于非标准 MP4 直链的缓存与转码
+- 必需：系统 `ffmpeg` / `ffprobe`，用于片源探测、解密封装与转码；可通过 `FFMPEG_PATH` / `FFPROBE_PATH` 指定可执行文件路径
+
+Debian / Ubuntu 安装 `ffmpeg` / `ffprobe`：
+
+```bash
+# 更新软件包索引并安装 ffmpeg（包含 ffprobe）
+apt-get update && apt-get install -y ffmpeg
+```
 
 ## 安装与运行
 

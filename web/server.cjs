@@ -283,6 +283,21 @@ const cacheTitleLookups = new Map();
 const settings = () => settingsStore.get();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
+function transcoderFailure(binary, envName, error) {
+  if (error?.code === 'ENOENT') {
+    return fail(`转码工具不可用：未找到 ${binary}，请先安装系统 ffmpeg/ffprobe（如 sudo apt-get install -y ffmpeg），或通过 ${envName} 指定可执行文件路径`, 500, 'TRANSCODER_MISSING');
+  }
+  return fail(`转码工具不可用：${safeMessage(error)}`, 500, 'TRANSCODER_MISSING');
+}
+function warnUnavailableTranscoderTools() {
+  for (const [name, binary, envName] of [['ffmpeg', FFMPEG, 'FFMPEG_PATH'], ['ffprobe', FFPROBE, 'FFPROBE_PATH']]) {
+    execFile(binary, ['-version'], { timeout: 5000 }, (error) => {
+      if (!error) return;
+      const reason = error.code === 'ENOENT' ? '未安装或不在 PATH 中' : safeMessage(error);
+      console.warn(`[web] ${name} 不可用（${binary}）：${reason}；在线播放将无法转码，请安装系统 ffmpeg 或通过 ${envName} 指定路径`);
+    });
+  }
+}
 const MAX_SOURCE_BYTES = 1024 * 1024 * 1024;
 const SOURCE_PROBE_TIMEOUT_MS = 2500;
 const SOURCE_BUDGET_MS = Number(process.env.WEB_SOURCE_BUDGET_MS || DEFAULT_SOURCE_BUDGET_MS);
@@ -1114,7 +1129,7 @@ function transcode(input, output, duration, onProgress, signal) {
     });
     child.on('error', (error) => {
       signal?.removeEventListener('abort', stop);
-      reject(signal?.aborted ? cancelledError() : fail(`转码工具不可用：${error.message}`, 500, 'TRANSCODER_MISSING'));
+      reject(signal?.aborted ? cancelledError() : transcoderFailure(FFMPEG, 'FFMPEG_PATH', error));
     });
     child.on('close', (code) => {
       signal?.removeEventListener('abort', stop);
@@ -1132,7 +1147,7 @@ function remux(input, output, tag = '') {
     child.stderr.on('data', (chunk) => {
       if (stderr.length < 4000) stderr += chunk.toString();
     });
-    child.on('error', reject);
+    child.on('error', (error) => reject(transcoderFailure(FFMPEG, 'FFMPEG_PATH', error)));
     child.on('close', (code) => {
       if (code === 0) return resolve();
       reject(new Error(`封装失败（${code}）${stderr.slice(0, 300)}`));
@@ -1245,7 +1260,7 @@ async function runStreamingJob(job, play, key, signal) {
 
   try {
     const childDone = new Promise((resolve, reject) => {
-      child.once('error', reject);
+      child.once('error', (error) => reject(transcoderFailure(FFMPEG, 'FFMPEG_PATH', error)));
       child.once('close', resolve);
     });
     const [code] = await Promise.all([childDone, outputDone]);
@@ -3791,6 +3806,7 @@ server.listen(LISTEN_OPTIONS, () => {
     listenRetryTimer = null;
   }
   console.log(`漫潮短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
+  warnUnavailableTranscoderTools();
   writeActiveServerFile();
   if (!HANDOFF_READY_FILE) return;
   handoffReady = true;
