@@ -3722,7 +3722,13 @@ if (REUSE_PORT_SUPPORTED) LISTEN_OPTIONS.reusePort = true;
 const HANDOFF_READY_FILE = String(process.env.WEB_HANDOFF_READY_FILE || '');
 const HANDOFF_TIMEOUT_MS = Math.max(1000, Number(process.env.WEB_UPDATE_HANDOFF_TIMEOUT_MS) || 20000);
 const UPDATE_DRAIN_TIMEOUT_MS = Math.max(1000, Number(process.env.WEB_UPDATE_DRAIN_TIMEOUT_MS) || 10 * 60 * 1000);
+const LISTEN_RETRY_WINDOW_MS = Math.max(0, Number(process.env.WEB_LISTEN_RETRY_MS) || 0);
+const HANDOFF_CHILD = process.env.WEB_HANDOFF_CHILD === '1';
+const ACTIVE_SERVER_FILE = path.join(CACHE, `.active-server-${PORT}.json`);
+const RESTART_LOG_FILE = path.join(CACHE, 'update-restart.log');
+const listenStartedAt = Date.now();
 let handoffReady = false;
+let listenRetryTimer = null;
 
 function writeHandoffError(error) {
   if (!HANDOFF_READY_FILE || handoffReady) return;
@@ -3734,14 +3740,66 @@ function writeHandoffError(error) {
   } catch {}
 }
 
+function writeActiveServerFile() {
+  try {
+    fs.mkdirSync(path.dirname(ACTIVE_SERVER_FILE), { recursive: true });
+    const temp = `${ACTIVE_SERVER_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, port: PORT, at: Date.now() }));
+    fs.renameSync(temp, ACTIVE_SERVER_FILE);
+  } catch {}
+}
+
+function readActiveServerPid() {
+  try {
+    const payload = JSON.parse(fs.readFileSync(ACTIVE_SERVER_FILE, 'utf8'));
+    const pid = Number(payload?.pid);
+    return Number.isInteger(pid) && pid > 0 ? pid : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function cleanupActiveServerFile() {
+  if (readActiveServerPid() !== process.pid) return;
+  try { fs.rmSync(ACTIVE_SERVER_FILE, { force: true }); } catch {}
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
 server.on('error', (error) => {
   writeHandoffError(error);
   console.error(`[server] 服务监听异常：${safeMessage(error)}`);
   if (HANDOFF_READY_FILE && !handoffReady) process.exit(1);
+  if (error?.code === 'EADDRINUSE' && !HANDOFF_READY_FILE && LISTEN_RETRY_WINDOW_MS > 0) {
+    if (Date.now() - listenStartedAt < LISTEN_RETRY_WINDOW_MS) {
+      if (!listenRetryTimer) {
+        listenRetryTimer = setTimeout(() => {
+          listenRetryTimer = null;
+          try { server.listen(LISTEN_OPTIONS); } catch (listenError) { console.error(`[server] 重试监听失败：${safeMessage(listenError)}`); }
+        }, 200);
+        listenRetryTimer.unref?.();
+      }
+      return;
+    }
+    process.exit(1);
+  }
 });
 
 server.listen(LISTEN_OPTIONS, () => {
+  if (listenRetryTimer) {
+    clearTimeout(listenRetryTimer);
+    listenRetryTimer = null;
+  }
   console.log(`漫潮短剧 · 抖音式在线播放已启动：http://localhost:${PORT}`);
+  writeActiveServerFile();
   if (!HANDOFF_READY_FILE) return;
   handoffReady = true;
   try {
@@ -3761,29 +3819,44 @@ maintenance.unref();
 setTimeout(() => sweepCache(), 5000).unref();
 
 let updateRestarting = false;
+let supervisorTimer = null;
+let supervisorShuttingDown = false;
+let supervisorSpawnedAt = 0;
 
 function spawnServiceProcess(extraEnv = null) {
-  const env = { ...process.env };
+  const env = { ...process.env, WEB_HANDOFF_CHILD: '1' };
   if (extraEnv) Object.assign(env, extraEnv);
   else delete env.WEB_HANDOFF_READY_FILE;
-  return spawn(process.execPath, [__filename], {
-    cwd: ROOT_DIR,
-    env,
-    detached: true,
-    stdio: 'ignore',
-  });
+  let logFd = null;
+  try {
+    fs.mkdirSync(path.dirname(RESTART_LOG_FILE), { recursive: true });
+    logFd = fs.openSync(RESTART_LOG_FILE, 'a');
+  } catch {}
+  try {
+    return spawn(process.execPath, [__filename], {
+      cwd: ROOT_DIR,
+      env,
+      detached: true,
+      stdio: logFd === null ? 'ignore' : ['ignore', logFd, logFd],
+    });
+  } finally {
+    if (logFd !== null) {
+      try { fs.closeSync(logFd); } catch {}
+    }
+  }
 }
 
-function stopAcceptingAndExit() {
-  let exited = false;
+function stopAccepting(onClosed) {
+  let closed = false;
   let drainTimer = null;
   const finish = () => {
-    if (exited) return;
-    exited = true;
+    if (closed) return;
+    closed = true;
     if (drainTimer) clearInterval(drainTimer);
+    cleanupActiveServerFile();
     try { metricsStore.flush(); } catch {}
     try { db.close(); } catch {}
-    process.exit(0);
+    onClosed();
   };
   try {
     server.close(finish);
@@ -3802,32 +3875,52 @@ function stopAcceptingAndExit() {
   }, UPDATE_DRAIN_TIMEOUT_MS).unref();
 }
 
-function legacyRestart() {
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    try { metricsStore.flush(); } catch {}
-    try { db.close(); } catch {}
+function stopAcceptingAndExit() {
+  stopAccepting(() => process.exit(0));
+}
+
+function becomeSupervisor(child) {
+  try { child?.unref?.(); } catch {}
+  supervisorSpawnedAt = Date.now();
+  const spawnReplacement = () => {
+    if (supervisorShuttingDown) return;
+    const activePid = readActiveServerPid();
+    if (activePid && isProcessAlive(activePid)) return;
+    if (Date.now() - supervisorSpawnedAt < 10000) return;
+    supervisorSpawnedAt = Date.now();
     try {
-      const child = spawnServiceProcess();
-      child.unref();
-      process.exit(0);
+      const replacement = spawnServiceProcess({ WEB_LISTEN_RETRY_MS: '5000' });
+      replacement.once('error', (error) => {
+        console.error(`[update] 重新拉起服务失败：${safeMessage(error)}`);
+      });
+      replacement.unref();
+      console.error('[update] 检测到服务进程已退出，正在重新拉起');
     } catch (error) {
-      console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
-      try { server.listen(LISTEN_OPTIONS); } catch {}
-      updateRestarting = false;
-      try { webUpdater.failRestart?.(`启动新服务进程失败：${safeMessage(error)}`); } catch {}
+      console.error(`[update] 重新拉起服务失败：${safeMessage(error)}`);
     }
   };
+  supervisorTimer = setInterval(spawnReplacement, 3000);
+}
+
+function legacyRestart() {
+  let child;
   try {
-    server.close(finish);
-    server.closeIdleConnections?.();
-  } catch {
-    finish();
+    child = spawnServiceProcess({ WEB_LISTEN_RETRY_MS: '5000' });
+  } catch (error) {
+    updateRestarting = false;
+    console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
+    try { webUpdater.failRestart?.(`启动新服务进程失败：${safeMessage(error)}`); } catch {}
     return;
   }
-  setTimeout(finish, 4000).unref();
+  child.once('error', (error) => {
+    console.error(`[update] 启动新服务进程失败：${safeMessage(error)}`);
+  });
+  if (HANDOFF_CHILD) {
+    try { child.unref(); } catch {}
+    stopAcceptingAndExit();
+    return;
+  }
+  stopAccepting(() => becomeSupervisor(child));
 }
 
 function restartForUpdate() {
@@ -3847,8 +3940,12 @@ function restartForUpdate() {
   waitForHandoffChild(child, readyFile, { timeoutMs: HANDOFF_TIMEOUT_MS }).then((result) => {
     cleanupHandoffFiles(readyFile);
     if (result.ok) {
-      try { child.unref(); } catch {}
-      stopAcceptingAndExit();
+      if (HANDOFF_CHILD) {
+        try { child.unref(); } catch {}
+        stopAcceptingAndExit();
+        return;
+      }
+      stopAccepting(() => becomeSupervisor(child));
       return;
     }
     if (result.code === 'EADDRINUSE') {
@@ -3863,16 +3960,37 @@ function restartForUpdate() {
   });
 }
 
-function shutdown() {
+function shutdown(signal = 'SIGTERM') {
+  if (supervisorTimer) {
+    if (supervisorShuttingDown) return;
+    supervisorShuttingDown = true;
+    clearInterval(supervisorTimer);
+    supervisorTimer = null;
+    const activePid = readActiveServerPid();
+    if (activePid && isProcessAlive(activePid)) {
+      try { process.kill(activePid, signal); } catch {}
+    }
+    const deadline = Date.now() + 8000;
+    const wait = setInterval(() => {
+      const pid = readActiveServerPid();
+      if (!pid || !isProcessAlive(pid) || Date.now() >= deadline) {
+        clearInterval(wait);
+        process.exit(0);
+      }
+    }, 200);
+    return;
+  }
   try { metricsStore.flush(); } catch {}
   const finish = () => {
+    cleanupActiveServerFile();
     try { db.close(); } catch {}
     process.exit(0);
   };
   server.close(finish);
   setTimeout(finish, 4000).unref();
 }
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGHUP', () => shutdown('SIGHUP'));
 
 module.exports = { server };
