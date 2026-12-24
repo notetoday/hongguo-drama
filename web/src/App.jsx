@@ -1728,7 +1728,7 @@ export default function App() {
   const warmedSeasons = useRef(new Set());
   const warmedEpisodes = useRef(new Set());
   const preparing = useRef(new Set());
-  const prefetching = useRef(new Set());
+  const ensuringNextRef = useRef(new Map());
   const nextReelKeyRef = useRef(new Map());
   const commentCountsRef = useRef(new Map());
   const commentCountPending = useRef(new Set());
@@ -2408,8 +2408,8 @@ export default function App() {
     }
   }, [loadSeries, patchReel, pollPlay, syncCommentCount]);
 
-  const prefetchNextEpisode = useCallback(async (reel) => {
-    if (!reel?.sid || !reel.total) return;
+  const ensureNextEpisodeReel = useCallback(async (reel) => {
+    if (!reel?.sid || !reel.total) return null;
     const seasonEnded = reel.epIndex >= reel.total;
     const nextKey = seasonEnded ? `${reel.sid}:season-next` : `${reel.sid}:${reel.epIndex + 1}`;
     if (!seasonEnded) {
@@ -2417,27 +2417,24 @@ export default function App() {
       if (existing) {
         nextReelKeyRef.current.set(reel.key, nextKey);
         syncCommentCount(existing);
-        if (!existing.play || !['ready', 'processing', 'queued'].includes(existing.play.status)) prepareReel(nextKey, false, false, existing, true);
-        return;
+        return existing;
       }
     }
-    if (prefetching.current.has(nextKey)) return;
-    prefetching.current.add(nextKey);
-    try {
+    if (ensuringNextRef.current.has(nextKey)) return ensuringNextRef.current.get(nextKey);
+    const promise = (async () => {
       if (seasonEnded) {
         const nextSeason = await findNextSeason(reel);
-        if (!nextSeason) return;
+        if (!nextSeason) return null;
         const nextSid = String(nextSeason.sid);
         const seasonKey = `${nextSid}:1`;
         const existingSeason = reelsRef.current.find((item) => item.key === seasonKey);
         if (existingSeason) {
           nextReelKeyRef.current.set(reel.key, seasonKey);
           syncCommentCount(existingSeason);
-          if (!existingSeason.play || !['ready', 'processing', 'queued'].includes(existingSeason.play.status)) prepareReel(seasonKey, false, false, existingSeason, true);
-          return;
+          return existingSeason;
         }
         const nextSeries = seriesCache.current.get(nextSid) || await loadSeries(nextSid);
-        if (!nextSeries?.episodes?.length) return;
+        if (!nextSeries?.episodes?.length) return null;
         const nextReel = makeSeriesReel(nextSid, nextSeries, 1, reel);
         setReels((prev) => {
           if (prev.some((item) => item.key === seasonKey)) return prev;
@@ -2448,14 +2445,13 @@ export default function App() {
           return copy;
         });
         nextReelKeyRef.current.set(reel.key, seasonKey);
-        prepareReel(seasonKey, false, false, nextReel, true);
-        return;
+        return nextReel;
       }
       const nextEp = reel.epIndex + 1;
       let series = seriesCache.current.get(String(reel.sid));
       if (!series) series = await loadSeries(String(reel.sid));
-      if (!series?.episodes?.[nextEp - 1]) return;
-      if (series.episodes[nextEp - 1].webAvailable === false) return;
+      if (!series?.episodes?.[nextEp - 1]) return null;
+      if (series.episodes[nextEp - 1].webAvailable === false) return null;
       const nextReel = makeSeriesReel(reel.sid, series, nextEp, reel);
       setReels((prev) => {
         if (prev.some((item) => item.key === nextKey)) return prev;
@@ -2466,13 +2462,22 @@ export default function App() {
         return copy;
       });
       nextReelKeyRef.current.set(reel.key, nextKey);
-      prepareReel(nextKey, false, false, nextReel, true);
-    } catch {
-      // 下一集信息暂不可用时保留原逻辑，结束时再插入
-    } finally {
-      prefetching.current.delete(nextKey);
+      return nextReel;
+    })().catch(() => null).finally(() => {
+      if (ensuringNextRef.current.get(nextKey) === promise) ensuringNextRef.current.delete(nextKey);
+    });
+    ensuringNextRef.current.set(nextKey, promise);
+    return promise;
+  }, [findNextSeason, loadSeries, syncCommentCount]);
+
+  const prefetchNextEpisode = useCallback(async (reel) => {
+    if (!reel?.sid || !reel.total) return;
+    const nextReel = await ensureNextEpisodeReel(reel);
+    if (!nextReel?.key) return;
+    if (!nextReel.play || !['ready', 'processing', 'queued'].includes(nextReel.play.status)) {
+      prepareReel(nextReel.key, false, false, nextReel, true);
     }
-  }, [findNextSeason, loadSeries, prepareReel, syncCommentCount]);
+  }, [ensureNextEpisodeReel, prepareReel]);
 
   const retryReel = useCallback((item) => {
     autoRetriedRef.current.delete(`${item.key}:${item.vid || ''}`);
@@ -2585,6 +2590,12 @@ export default function App() {
   useEffect(() => {
     if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
   }, [activeKey, isSuspended, prepareReel]);
+
+  useEffect(() => {
+    if (!activeKey || isSuspended) return;
+    const current = reelsRef.current.find((item) => item.key === activeKey);
+    if (current) ensureNextEpisodeReel(current);
+  }, [activeKey, activeReel?.total, activeReel?.epIndex, isSuspended, ensureNextEpisodeReel]);
 
   useEffect(() => {
     if (!activeKey || isSuspended) return undefined;
