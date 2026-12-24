@@ -4262,7 +4262,7 @@ export default function App() {
                               ? `最近上报成功：《${hongguoAccount.progress.lastUpload.title}》第${hongguoAccount.progress.lastUpload.index}集`
                               : '已开启，在线播放时每 4 秒及暂停时上报。'}
                     </p>
-                    <button type="button" className="account-secondary" disabled={hongguoBusy} onClick={importHongguoHistory}>
+                    <button type="button" className="hongguo-btn hongguo-btn-ghost hongguo-btn-block" disabled={hongguoBusy} onClick={importHongguoHistory}>
                       {hongguoBusy ? '正在处理…' : '导入红果观看记录'}
                     </button>
                   </div>

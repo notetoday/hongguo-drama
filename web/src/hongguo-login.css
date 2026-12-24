@@ -1,56 +1,563 @@
-.hongguo-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 700;
-  transition: filter 0.16s ease, opacity 0.16s ease;
-}
-
-.hongguo-action:disabled {
-  cursor: not-allowed;
-  opacity: 0.44;
-}
-
-.hongguo-section {
+.hongguo-panel {
+  --hg-accent: #fe2c55;
+  --hg-accent-2: #ff6a86;
+  --hg-text: #fff;
+  --hg-muted: rgba(255, 255, 255, 0.58);
+  --hg-border: rgba(255, 255, 255, 0.1);
+  position: relative;
   margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 16px;
+  border: 1px solid var(--hg-border);
+  border-radius: 18px;
+  background:
+    radial-gradient(120% 100% at 0% 0%, rgba(254, 44, 85, 0.16), transparent 46%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.025));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: var(--hg-text);
+  color-scheme: dark;
 }
 
-.hongguo-head {
+.hongguo-hero {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
 }
 
-.hongguo-head h4 {
-  margin: 0 0 4px;
+.hongguo-brand-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, #fe2c55, #ff7a4d);
+  box-shadow: 0 8px 18px rgba(254, 44, 85, 0.25);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.hongguo-hero-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.hongguo-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hongguo-title-row h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.hongguo-hero-text p {
+  margin: 5px 0 0;
+  color: var(--hg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.hongguo-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.hongguo-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.hongguo-badge.is-online {
+  background: rgba(57, 217, 138, 0.14);
+  color: #7ee8b1;
+}
+
+.hongguo-badge.is-online i {
+  background: #39d98a;
+  box-shadow: 0 0 8px rgba(57, 217, 138, 0.6);
+}
+
+.hongguo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--hg-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.14s ease, filter 0.16s ease, background 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.hongguo-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.hongguo-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.hongguo-btn:focus-visible,
+.hongguo-tab:focus-visible,
+.hongguo-panel input:focus-visible,
+.hongguo-panel select:focus-visible,
+.hongguo-panel textarea:focus-visible {
+  outline: 2px solid rgba(254, 44, 85, 0.62);
+  outline-offset: 2px;
+}
+
+.hongguo-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.46;
+}
+
+.hongguo-btn-primary {
+  background: linear-gradient(135deg, #fe2c55, #ff5b7f);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(254, 44, 85, 0.25);
+}
+
+.hongguo-btn-primary:disabled {
+  box-shadow: none;
+}
+
+.hongguo-btn-ghost {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.hongguo-btn-ghost:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.hongguo-btn-small {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+.hongguo-btn-block {
+  width: 100%;
+}
+
+.hongguo-btn-code {
+  flex: none;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hongguo-logout {
+  flex: none;
+  margin-top: 2px;
+  border-color: rgba(254, 44, 85, 0.22);
+  background: rgba(254, 44, 85, 0.1);
+  color: #ff9aaa;
+}
+
+.hongguo-logout:hover:not(:disabled) {
+  border-color: rgba(254, 44, 85, 0.34);
+  background: rgba(254, 44, 85, 0.16);
+}
+
+.hongguo-notice {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.hongguo-notice.is-error {
+  border-color: rgba(255, 107, 129, 0.28);
+  background: rgba(254, 44, 85, 0.1);
+  color: #ff9aaa;
+}
+
+.hongguo-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 14px;
+  padding: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.hongguo-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--hg-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hongguo-tab svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hongguo-tab:hover:not(:disabled):not(.is-active) {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.hongguo-tab.is-active {
+  background: linear-gradient(135deg, rgba(254, 44, 85, 0.96), rgba(255, 90, 120, 0.92));
+  box-shadow: 0 6px 16px rgba(254, 44, 85, 0.24);
+  color: #fff;
+}
+
+.hongguo-tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.hongguo-login-body {
+  margin-top: 12px;
+}
+
+.hongguo-qr-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 14px;
+  border: 1px dashed rgba(255, 255, 255, 0.13);
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.16);
+  text-align: center;
+}
+
+.hongguo-qr-glyph {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: rgba(254, 44, 85, 0.12);
+  color: #ff5f7e;
+}
+
+.hongguo-qr-glyph svg {
+  width: 34px;
+  height: 34px;
+  fill: currentColor;
+}
+
+.hongguo-qr-empty-text strong {
+  display: block;
+  margin-bottom: 4px;
   font-size: 14px;
   font-weight: 700;
 }
 
-.hongguo-head p {
-  margin: 0;
+.hongguo-qr-empty-text span {
+  display: block;
+  color: var(--hg-muted);
   font-size: 12px;
   line-height: 1.5;
-  color: var(--muted, rgba(255, 255, 255, 0.58));
+}
+
+.hongguo-qr-empty .hongguo-btn {
+  margin-top: 2px;
+}
+
+.hongguo-qr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.hongguo-qr-frame {
+  padding: 10px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+  line-height: 0;
+}
+
+.hongguo-qr-frame img {
+  display: block;
+  width: min(190px, 56vw);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.hongguo-qr-info {
+  text-align: center;
+}
+
+.hongguo-qr-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.hongguo-qr-wait i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hg-accent);
+  animation: hongguo-pulse 1.4s ease-in-out infinite;
+}
+
+.hongguo-qr-info p {
+  margin: 6px 0 0;
+  color: var(--hg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.hongguo-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hongguo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hongguo-field > span {
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hongguo-phone-group,
+.hongguo-code-group {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.22);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hongguo-phone-group:focus-within,
+.hongguo-code-group:focus-within {
+  border-color: rgba(254, 44, 85, 0.62);
+  box-shadow: 0 0 0 3px rgba(254, 44, 85, 0.12);
+}
+
+.hongguo-phone-group select {
+  flex: 0 1 44%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 10px;
+  border: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px 0 0 12px;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.hongguo-phone-group select option {
+  background: #1b1b20;
+  color: #fff;
+}
+
+.hongguo-phone-group input,
+.hongguo-code-group input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.hongguo-code-group {
+  align-items: center;
+  padding-right: 4px;
+}
+
+.hongguo-code-group .hongguo-btn-code {
+  margin-left: 4px;
+}
+
+.hongguo-panel input::placeholder,
+.hongguo-panel textarea::placeholder {
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.hongguo-panel textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  outline: none;
+  background: rgba(0, 0, 0, 0.22);
+  color: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  resize: vertical;
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hongguo-panel textarea:focus {
+  border-color: rgba(254, 44, 85, 0.62);
+  box-shadow: 0 0 0 3px rgba(254, 44, 85, 0.12);
+}
+
+.hongguo-hint {
+  margin: 0;
+  color: var(--hg-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.hongguo-mfa {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid rgba(254, 44, 85, 0.25);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(254, 44, 85, 0.12), rgba(254, 44, 85, 0.04));
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.hongguo-mfa p {
+  margin: 0;
+}
+
+.hongguo-mfa-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+  font-size: 13px;
+}
+
+.hongguo-mfa-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(254, 44, 85, 0.22);
+  color: #ff8da1;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.hongguo-mfa-code {
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.25);
+  color: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-all;
+  user-select: all;
+}
+
+.hongguo-extra {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.hongguo-extra:empty {
+  display: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .hongguo-signed {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.16);
 }
 
 .hongguo-user {
   margin: 0;
   font-size: 13px;
+  font-weight: 700;
   color: #fff;
 }
 
@@ -59,161 +566,66 @@
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: var(--muted, rgba(255, 255, 255, 0.58));
+  color: var(--hg-muted);
 }
 
 .hongguo-check input {
-  accent-color: var(--accent, #fe2c55);
+  width: 15px;
+  height: 15px;
+  accent-color: var(--hg-accent);
+}
+
+.hongguo-signed .hongguo-status {
+  margin: 0;
 }
 
 .hongguo-status {
   margin: 10px 0 0;
+  color: var(--hg-muted);
   font-size: 12px;
-  color: var(--muted, rgba(255, 255, 255, 0.58));
+  line-height: 1.5;
 }
 
 .hongguo-status.error {
-  color: #ff6b81;
+  color: #ff9aaa;
 }
 
-.hongguo-sms-phone,
-.hongguo-sms-code {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.hongguo-sms-phone select {
-  flex: 0 1 42%;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  border-radius: 10px;
-  padding: 8px 8px;
-  background: var(--panel-2, rgba(255, 255, 255, 0.06));
-  color: #fff;
-  font-size: 12px;
-}
-.hongguo-sms-phone input,
-.hongguo-sms-code input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  border-radius: 10px;
-  padding: 8px 10px;
-  background: var(--panel-2, rgba(255, 255, 255, 0.06));
-  color: #fff;
-  font-size: 12px;
-}
-.hongguo-sms-phone input:focus,
-.hongguo-sms-phone select:focus,
-.hongguo-sms-code input:focus {
-  box-shadow: 0 0 0 2px rgba(254, 44, 85, 0.45);
-}
-.hongguo-sms-code .hongguo-action {
-  flex: none;
-  white-space: nowrap;
-}
-.hongguo-sms-mfa {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--panel-2, rgba(255, 255, 255, 0.06));
-  font-size: 12px;
-  line-height: 1.5;
-}
-.hongguo-sms-mfa p {
-  margin: 0;
-}
-.hongguo-sms-mfa-content {
-  word-break: break-all;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #fff;
-}
-.hongguo-sms-mfa .hongguo-action {
-  align-self: flex-start;
-}
-.hongguo-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  flex: none;
+@keyframes hongguo-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.78); }
 }
 
-.hongguo-cookie-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+@media (max-width: 420px) {
+  .hongguo-panel {
+    padding: 14px;
+    border-radius: 16px;
+  }
+
+  .hongguo-tab {
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .hongguo-tab svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .hongguo-brand-mark {
+    width: 36px;
+    height: 36px;
+    border-radius: 12px;
+    font-size: 16px;
+  }
 }
 
-.hongguo-cookie-form label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted, rgba(255, 255, 255, 0.58));
-}
+@media (prefers-reduced-motion: reduce) {
+  .hongguo-btn,
+  .hongguo-tab {
+    transition: none;
+  }
 
-.hongguo-cookie-form textarea {
-  resize: vertical;
-  min-height: 78px;
-  border: 0;
-  outline: none;
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: var(--panel-2, rgba(255, 255, 255, 0.06));
-  color: #fff;
-  font-size: 12px;
-  line-height: 1.5;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  .hongguo-qr-wait i {
+    animation: none;
+  }
 }
-
-.hongguo-cookie-form textarea:focus {
-  box-shadow: 0 0 0 2px rgba(254, 44, 85, 0.45);
-}
-
-.hongguo-cookie-form p {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--muted, rgba(255, 255, 255, 0.58));
-}
-
-.hongguo-cookie-form .hongguo-action {
-  align-self: flex-start;
-}
-
-.hongguo-qr {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 12px;
-  border-radius: 14px;
-  background: #fff;
-  color: #111;
-}
-
-.hongguo-qr img {
-  width: min(200px, 60vw);
-  height: min(200px, 60vw);
-  object-fit: contain;
-}
-
-.hongguo-qr p {
-  margin: 0;
-  font-size: 12px;
-  color: #333;
-}
-
-.hongguo-qr .hongguo-action {
-  background: #eee;
-  color: #111;
-}
-

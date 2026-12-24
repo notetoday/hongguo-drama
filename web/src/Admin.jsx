@@ -1451,7 +1451,6 @@ export default function AdminApp() {
                   error={hongguo.error || ''}
                   title="服务器共享红果账号"
                   subtitle="登录后，所有前台用户会共享该账号的公开信息和观看进度"
-                  buttonClassName="admin-secondary"
                   onLogout={logoutHongguo}
                   logoutBusy={!!actionBusy}
                 >
@@ -1479,7 +1478,7 @@ export default function AdminApp() {
                         </div>
                       </dl>
                       <div className="admin-actions">
-                        <button type="button" className="admin-secondary" disabled={!!actionBusy} onClick={toggleProgressSync}>
+                        <button type="button" className="hongguo-btn hongguo-btn-ghost" disabled={!!actionBusy} onClick={toggleProgressSync}>
                           {hongguo.progress?.syncId ? '关闭进度同步' : '开启进度同步'}
                         </button>
                       </div>

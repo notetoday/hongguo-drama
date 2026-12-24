@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import './hongguo-login.css';
 
 export function useHongguoLogin({ api, basePath = '/api/hongguo-account', onSignedIn, notify }) {
   const [loginMode, setLoginMode] = useState('qr');
@@ -336,14 +337,13 @@ export function useHongguoLogin({ api, basePath = '/api/hongguo-account', onSign
 }
 
 export function HongguoLoginPanel({
-  buttonClassName = 'account-secondary',
   login,
   signedIn,
   loading = false,
   error = '',
   title = '红果账号',
   subtitle = '登录后可导入红果官方观看记录，并可选同步播放进度',
-  className = 'hongguo-section',
+  className = '',
   onLogout,
   logoutBusy = false,
   children,
@@ -354,156 +354,216 @@ export function HongguoLoginPanel({
     startLogin, cancelLogin, submitCookie, switchMode, sendSmsCode, submitSms, verifySmsMfa,
   } = login;
   return (
-    <div className={className}>
-      <div className="hongguo-head">
-        <div>
-          <h4>{title}</h4>
+    <div className={`hongguo-panel ${className}`.trim()}>
+      <div className="hongguo-hero">
+        <div className="hongguo-brand-mark" aria-hidden="true">红</div>
+        <div className="hongguo-hero-text">
+          <div className="hongguo-title-row">
+            <h4>{title}</h4>
+            <span className={`hongguo-badge ${signedIn ? 'is-online' : ''}`}>
+              <i aria-hidden="true" />
+              {signedIn ? '已连接' : '未登录'}
+            </span>
+          </div>
           <p>{subtitle}</p>
         </div>
-        {signedIn ? (
-          onLogout && (
-            <button type="button" className={`hongguo-action small ${buttonClassName}`} disabled={logoutBusy} onClick={onLogout}>
-              退出
-            </button>
-          )
-        ) : (
-          <div className="hongguo-actions">
-            {loginMode === 'qr' ? (
-              <button
-                type="button"
-                className={`hongguo-action small ${buttonClassName}`}
-                disabled={busy || !!qr}
-                onClick={startLogin}
-              >
-                {busy ? '处理中…' : qr ? '等待扫码' : '扫码登录'}
-              </button>
-            ) : (
-              <button type="button" className={`hongguo-action small ${buttonClassName}`} disabled={busy} onClick={() => switchMode('qr')}>
-                扫码登录
-              </button>
-            )}
-            {loginMode !== 'sms' && (
-              <button type="button" className={`hongguo-action small ${buttonClassName}`} disabled={busy} onClick={() => switchMode('sms')}>
-                短信登录
-              </button>
-            )}
-            {loginMode !== 'cookie' && (
-              <button type="button" className={`hongguo-action small ${buttonClassName}`} disabled={busy} onClick={() => switchMode('cookie')}>
-                Cookie 登录
-              </button>
-            )}
-          </div>
+        {signedIn && onLogout && (
+          <button type="button" className="hongguo-btn hongguo-btn-ghost hongguo-btn-small hongguo-logout" disabled={logoutBusy} onClick={onLogout}>
+            退出
+          </button>
         )}
       </div>
-      {loading && <p className="hongguo-status">正在读取红果账号状态…</p>}
-      {!loading && error && !signedIn && <p className="hongguo-status error">{error}</p>}
-      {status && <p className="hongguo-status">{status}</p>}
-      {!signedIn && loginMode === 'cookie' && (
-        <form className="hongguo-cookie-form" onSubmit={submitCookie}>
-          <label>
-            <span>红果网页 Cookie</span>
-            <textarea
-              value={cookie}
-              onChange={(event) => setCookie(event.target.value)}
-              rows={3}
-              maxLength={32768}
-              spellCheck={false}
-              placeholder="粘贴已登录红果网页的 Cookie，需包含 sessionid"
-            />
-          </label>
-          <p>仅用于向红果验证登录，并加密保存在本机。</p>
-          <button type="submit" className={`hongguo-action small ${buttonClassName}`} disabled={busy || !cookie.trim()}>
-            {busy ? '验证中…' : '使用 Cookie 登录'}
-          </button>
-        </form>
+
+      {loading && <div className="hongguo-notice">正在读取红果账号状态…</div>}
+      {!loading && error && !signedIn && <div className="hongguo-notice is-error">{error}</div>}
+      {!signedIn && status && <div className="hongguo-notice">{status}</div>}
+
+      {!signedIn && (
+        <>
+          <div className="hongguo-tabs" role="tablist" aria-label="红果登录方式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === 'qr'}
+              className={`hongguo-tab ${loginMode === 'qr' ? 'is-active' : ''}`}
+              disabled={busy}
+              onClick={() => switchMode('qr')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z" /><path d="M14 14h2.5v2.5H14zM17.5 14H20v2.5h-2.5zM14 17.5h2.5V20H14zM17.5 17.5H20V20h-2.5z" /></svg>
+              <span>扫码登录</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === 'sms'}
+              className={`hongguo-tab ${loginMode === 'sms' ? 'is-active' : ''}`}
+              disabled={busy}
+              onClick={() => switchMode('sms')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 3v-3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z" /><path d="M8 9h8M8 13h5" /></svg>
+              <span>短信登录</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === 'cookie'}
+              className={`hongguo-tab ${loginMode === 'cookie' ? 'is-active' : ''}`}
+              disabled={busy}
+              onClick={() => switchMode('cookie')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="m11 12 8-8m-3 3 2 2m-5 1 2 2" /></svg>
+              <span>Cookie 登录</span>
+            </button>
+          </div>
+
+          <div className="hongguo-login-body">
+            {loginMode === 'qr' && (
+              qr ? (
+                <div className="hongguo-qr-card">
+                  <div className="hongguo-qr-frame">
+                    <img src={qr.image} alt="红果登录二维码" />
+                  </div>
+                  <div className="hongguo-qr-info">
+                    <span className="hongguo-qr-wait"><i aria-hidden="true" />等待扫码确认</span>
+                    <p>请使用红果 App 扫码登录{qr.expiresIn ? `，二维码约 ${qr.expiresIn} 秒内有效` : ''}</p>
+                  </div>
+                  <button type="button" className="hongguo-btn hongguo-btn-ghost hongguo-btn-small" onClick={cancelLogin}>
+                    取消扫码
+                  </button>
+                </div>
+              ) : (
+                <div className="hongguo-qr-empty">
+                  <div className="hongguo-qr-glyph" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z" /><path d="M14 14h2.5v2.5H14zM17.5 14H20v2.5h-2.5zM14 17.5h2.5V20H14zM17.5 17.5H20V20h-2.5z" /></svg>
+                  </div>
+                  <div className="hongguo-qr-empty-text">
+                    <strong>使用红果 App 扫码登录</strong>
+                    <span>打开红果 App，扫一扫并在手机上确认登录</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="hongguo-btn hongguo-btn-primary hongguo-btn-block"
+                    disabled={busy || !!qr}
+                    onClick={startLogin}
+                  >
+                    {busy ? '正在获取二维码…' : '获取登录二维码'}
+                  </button>
+                </div>
+              )
+            )}
+
+            {loginMode === 'sms' && (
+              <>
+                <form className="hongguo-form" onSubmit={submitSms}>
+                  <label className="hongguo-field">
+                    <span>手机号</span>
+                    <div className="hongguo-phone-group">
+                      <select
+                        value={regionCode}
+                        onChange={(event) => setRegionCode(event.target.value)}
+                        disabled={busy || smsBusy}
+                        aria-label="国家或地区区号"
+                      >
+                        {regions.map((region) => (
+                          <option key={region.code} value={region.code}>
+                            {region.name || `+${region.code}`} (+{region.code})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        value={smsPhone}
+                        onChange={(event) => setSmsPhone(event.target.value)}
+                        maxLength={20}
+                        autoComplete="tel"
+                        placeholder="请输入手机号"
+                      />
+                    </div>
+                  </label>
+                  <label className="hongguo-field">
+                    <span>短信验证码</span>
+                    <div className="hongguo-code-group">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={smsCode}
+                        onChange={(event) => setSmsCode(event.target.value)}
+                        maxLength={8}
+                        autoComplete="one-time-code"
+                        placeholder="4–8 位验证码"
+                      />
+                      <button
+                        type="button"
+                        className="hongguo-btn hongguo-btn-ghost hongguo-btn-code"
+                        disabled={busy || smsSending || smsCooldown > 0 || !smsPhone.trim()}
+                        onClick={sendSmsCode}
+                      >
+                        {smsSending ? '发送中…' : smsCooldown > 0 ? `${smsCooldown} 秒后重试` : '获取验证码'}
+                      </button>
+                    </div>
+                  </label>
+                  <p className="hongguo-hint">验证码可用手机号接收，也可在手机红果 App 内获取后填回；短信登录会话仅保存在内存中。</p>
+                  <button
+                    type="submit"
+                    className="hongguo-btn hongguo-btn-primary hongguo-btn-block"
+                    disabled={busy || smsBusy || !smsPhone.trim() || !smsCode.trim()}
+                  >
+                    {smsBusy ? '正在登录…' : '登录红果账号'}
+                  </button>
+                </form>
+                {mfa && (
+                  <div className="hongguo-mfa">
+                    <div className="hongguo-mfa-head">
+                      <span className="hongguo-mfa-mark" aria-hidden="true">!</span>
+                      <strong>需要上行短信验证</strong>
+                    </div>
+                    <p>
+                      请用本机 <strong>{mfa.destination}</strong> 向红果发送以下内容
+                      {mfa.expiresIn ? `（约 ${mfa.expiresIn} 秒内有效）` : ''}：
+                    </p>
+                    <p className="hongguo-mfa-code">{mfa.content}</p>
+                    <button
+                      type="button"
+                      className="hongguo-btn hongguo-btn-primary hongguo-btn-block"
+                      disabled={busy || smsBusy}
+                      onClick={verifySmsMfa}
+                    >
+                      {smsBusy ? '正在验证…' : '已完成发送，继续验证'}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {loginMode === 'cookie' && (
+              <form className="hongguo-form" onSubmit={submitCookie}>
+                <label className="hongguo-field">
+                  <span>红果网页 Cookie</span>
+                  <textarea
+                    value={cookie}
+                    onChange={(event) => setCookie(event.target.value)}
+                    rows={4}
+                    maxLength={32768}
+                    spellCheck={false}
+                    placeholder="粘贴已登录红果网页的 Cookie，需包含 sessionid"
+                  />
+                </label>
+                <p className="hongguo-hint">仅用于向红果验证登录，并加密保存在本机。推荐在已登录红果网页的浏览器开发者工具中复制 Cookie。</p>
+                <button
+                  type="submit"
+                  className="hongguo-btn hongguo-btn-primary hongguo-btn-block"
+                  disabled={busy || !cookie.trim()}
+                >
+                  {busy ? '正在验证…' : '使用 Cookie 登录'}
+                </button>
+              </form>
+            )}
+          </div>
+        </>
       )}
-      {!signedIn && loginMode === 'sms' && (
-        <form className="hongguo-cookie-form hongguo-sms-form" onSubmit={submitSms}>
-          <label>
-            <span>手机号</span>
-            <div className="hongguo-sms-phone">
-              <select
-                value={regionCode}
-                onChange={(event) => setRegionCode(event.target.value)}
-                disabled={busy || smsBusy}
-                aria-label="国家或地区区号"
-              >
-                {regions.map((region) => (
-                  <option key={region.code} value={region.code}>
-                    {region.name || `+${region.code}`} (+{region.code})
-                  </option>
-                ))}
-              </select>
-              <input
-                type="tel"
-                inputMode="tel"
-                value={smsPhone}
-                onChange={(event) => setSmsPhone(event.target.value)}
-                maxLength={20}
-                autoComplete="tel"
-                placeholder="输入手机号"
-              />
-            </div>
-          </label>
-          <label>
-            <span>短信验证码</span>
-            <div className="hongguo-sms-code">
-              <input
-                type="text"
-                inputMode="numeric"
-                value={smsCode}
-                onChange={(event) => setSmsCode(event.target.value)}
-                maxLength={8}
-                autoComplete="one-time-code"
-                placeholder="4–8 位验证码"
-              />
-              <button
-                type="button"
-                className={`hongguo-action small ${buttonClassName}`}
-                disabled={busy || smsSending || smsCooldown > 0 || !smsPhone.trim()}
-                onClick={sendSmsCode}
-              >
-                {smsSending ? '发送中…' : smsCooldown > 0 ? `${smsCooldown} 秒后重试` : '获取验证码'}
-              </button>
-            </div>
-          </label>
-          <p>验证码可用手机号接收，也可在手机红果 App 内获取后填回；短信登录会话仅保存在内存中。</p>
-          <button
-            type="submit"
-            className={`hongguo-action small ${buttonClassName}`}
-            disabled={busy || smsBusy || !smsPhone.trim() || !smsCode.trim()}
-          >
-            {smsBusy ? '处理中…' : '短信登录'}
-          </button>
-        </form>
-      )}
-      {!signedIn && loginMode === 'sms' && mfa && (
-        <div className="hongguo-sms-mfa">
-          <p>
-            红果要求上行短信验证：请用本机 <strong>{mfa.destination}</strong> 向红果发送以下内容
-            {mfa.expiresIn ? `（约 ${mfa.expiresIn} 秒内有效）` : ''}：
-          </p>
-          <p className="hongguo-sms-mfa-content">{mfa.content}</p>
-          <button
-            type="button"
-            className={`hongguo-action small ${buttonClassName}`}
-            disabled={busy || smsBusy}
-            onClick={verifySmsMfa}
-          >
-            {smsBusy ? '验证中…' : '已完成发送，继续验证'}
-          </button>
-        </div>
-      )}
-      {!signedIn && qr && (
-        <div className="hongguo-qr">
-          <img src={qr.image} alt="红果登录二维码" />
-          <p>请使用红果 App 扫码登录{qr.expiresIn ? `，二维码约 ${qr.expiresIn} 秒内有效` : ''}</p>
-          <button type="button" className={`hongguo-action small ${buttonClassName}`} onClick={cancelLogin}>
-            取消扫码
-          </button>
-        </div>
-      )}
-      {children}
+
+      <div className="hongguo-extra">{children}</div>
     </div>
   );
 }
