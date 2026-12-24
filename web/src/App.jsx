@@ -28,6 +28,23 @@ const AUTO_RETRY_PLAY_DELAYS = [1200, 2500, 4500, 7000, 10000, 14000];
 const BUFFER_RELEASE_DELAY_MS = 450;
 const PREFETCH_LIVE_PROGRESS = 85;
 const PREFETCH_RETRY_MS = 5000;
+const PREFETCH_SAFETY_SECONDS = 12;
+const PREFETCH_FALLBACK_RATIO = 0.75;
+const PREFETCH_FALLBACK_MIN_SECONDS = 20;
+const PREFETCH_FALLBACK_MAX_SECONDS = 300;
+
+function estimateNextPrepSeconds(play, totalDuration) {
+  const timing = play?.timing;
+  if (timing) {
+    const actualMs = Number(timing.totalMs) || ((Number(timing.fetchMs) || 0) + (Number(timing.prepareMs) || 0));
+    if (actualMs > 1000) return Math.min(PREFETCH_FALLBACK_MAX_SECONDS, Math.max(10, actualMs / 1000));
+  }
+  if (totalDuration > 0) {
+    const estimated = totalDuration * PREFETCH_FALLBACK_RATIO;
+    return Math.min(PREFETCH_FALLBACK_MAX_SECONDS, Math.max(PREFETCH_FALLBACK_MIN_SECONDS, estimated));
+  }
+  return 60;
+}
 const LIVE_PREBUFFER_SECONDS = 5;
 const LIVE_PREBUFFER_TIMEOUT_MS = 12000;
 const LOCKED_PLAY_ERROR_RE = /官方暂未开放|需在官方 App 观看|不在剧集目录中|无法获取剧集/;
@@ -1278,7 +1295,14 @@ const Reel = memo(function Reel({
         lastSavedRef.current = now;
         onProgress?.(reel, current, total);
       }
-      if (current >= 2 && reel.play?.status === 'ready') triggerPrefetch();
+      if (current >= 2 && reel.play?.status === 'ready') {
+        if (!(total > 0)) {
+          triggerPrefetch();
+        } else {
+          const lead = estimateNextPrepSeconds(reel.play, total) + PREFETCH_SAFETY_SECONDS;
+          if (total - current <= lead) triggerPrefetch();
+        }
+      }
     }
   }
 

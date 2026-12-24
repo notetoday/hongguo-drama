@@ -880,6 +880,27 @@ function rememberMeta(sid, vid, mode, value, tag) {
   } catch {}
 }
 
+function sanitizeJobTiming(timing) {
+  if (!timing || typeof timing !== 'object') return null;
+  const pick = (value) => {
+    const ms = Math.round(Number(value) || 0);
+    return ms > 0 && ms <= 3600000 ? ms : 0;
+  };
+  const fetchMs = pick(timing.fetchMs);
+  const prepareMs = pick(timing.prepareMs);
+  const totalMs = pick(timing.totalMs) || (fetchMs + prepareMs);
+  if (!totalMs) return null;
+  return { fetchMs, prepareMs, totalMs };
+}
+
+function finishJobTiming(job) {
+  if (!job?.timing) return;
+  const fetchMs = Math.max(0, Number(job.timing.fetchMs) || 0);
+  const prepareStartedAt = Number(job.timingPrepareStartedAt) || 0;
+  const prepareMs = prepareStartedAt > 0 ? Math.max(0, Date.now() - prepareStartedAt) : (Number(job.timing.prepareMs) || 0);
+  job.timing = { fetchMs, prepareMs, totalMs: fetchMs + prepareMs };
+}
+
 function rememberJobMeta(job, play, duration) {
   rememberMeta(job.sid, job.vid, job.mode, {
     sid: job.sid,
@@ -889,6 +910,7 @@ function rememberJobMeta(job, play, duration) {
     codec: play.codec || '',
     duration,
     quality: job.mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
+    timing: sanitizeJobTiming(job.timing),
     createdAt: Date.now(),
   }, job.tag);
 }
@@ -1381,6 +1403,7 @@ async function runStreamingJob(job, play, key, signal) {
     const duration = await probeDuration(files.final);
     const codec = mode === 'direct' ? '' : await probeCodec(files.final);
     if (signal.aborted) throw cancelledError();
+    finishJobTiming(job);
     rememberJobMeta(job, play, duration);
     job.progress = 100;
     job.phase = '就绪';
@@ -1612,6 +1635,7 @@ async function preparePlaySource(job, play, signal) {
   }
   if (signal.aborted) throw cancelledError();
   await fsp.rename(files.partial, files.final);
+  finishJobTiming(job);
   rememberJobMeta(job, play, duration);
   job.progress = 100;
   job.phase = '就绪';
@@ -1627,6 +1651,9 @@ async function runJob(job) {
   const controller = new AbortController();
   job.controller = controller;
   const signal = controller.signal;
+  const timingStartedAt = Date.now();
+  job.timing = { fetchMs: 0, prepareMs: 0, totalMs: 0 };
+  job.timingPrepareStartedAt = 0;
   const selectReachablePlay = async (result, provider, probeSignal) => {
     const reachable = await pickReachable(result, { signal: probeSignal, timeoutMs: SOURCE_PROBE_TIMEOUT_MS });
     if (!reachable) {
@@ -1686,8 +1713,11 @@ async function runJob(job) {
         throw error;
       }
       job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
+      job.timing.fetchMs = Date.now() - timingStartedAt;
 
       if (play.publicFallback) {
+        job.timingPrepareStartedAt = 0;
+        finishJobTiming(job);
         job.status = 'ready';
         job.progress = 100;
         job.phase = '就绪（官方公开片源）';
@@ -1700,6 +1730,7 @@ async function runJob(job) {
 
       const candidates = playSourceCandidates(play);
       if (!candidates.length) throw fail('未取得可播放片源', 502, 'NO_SOURCE');
+      job.timingPrepareStartedAt = Date.now();
       let retryableError = null;
       for (let index = 0; index < candidates.length; index += 1) {
         if (signal.aborted) throw cancelledError();
@@ -1868,6 +1899,7 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', p
       progress: 100,
       phase: '就绪',
       error: null,
+      timing: sanitizeJobTiming(cached.timing),
       updatedAt: Date.now(),
       cached: true,
       clients: new Set(),
@@ -1982,6 +2014,7 @@ function publicJob(job) {
     directUrl: job.directUrl || null,
     streamUrl,
     url: ready ? (job.remoteUrl || streamBase) : null,
+    timing: sanitizeJobTiming(job.timing),
   };
 }
 
@@ -3951,7 +3984,7 @@ const server = http.createServer(async (request, response) => {
       const job = jobs.get(`${statusMatch[1]}_${statusMatch[2]}_${modeParam}`);
       if (!job) {
         const meta = getCachedMeta(statusMatch[1], statusMatch[2], modeParam);
-        if (meta) return sendJson(response, 200, { success: true, play: { ...publicJob({ sid: statusMatch[1], vid: statusMatch[2], mode: modeParam, status: 'ready', progress: 100, phase: '就绪' }) } });
+        if (meta) return sendJson(response, 200, { success: true, play: { ...publicJob({ sid: statusMatch[1], vid: statusMatch[2], mode: modeParam, status: 'ready', progress: 100, phase: '就绪', timing: meta.timing }) } });
         throw fail('尚未开始准备该分集', 404);
       }
       return sendJson(response, 200, { success: true, play: publicJob(job) });
