@@ -50,6 +50,7 @@ async function fetchPlaySourceStaged({
   maxExtractions = DEFAULT_MAX_EXTRACTIONS,
   fetchPlayUrlSingle,
   selectPlay,
+  preferH264 = false,
   onFallback = () => {},
   onError = () => {},
 }) {
@@ -77,6 +78,7 @@ async function fetchPlaySourceStaged({
         force: options.force === true,
         signal: extractSignal,
         selectPlay,
+        ...(preferH264 ? { preferH264: true } : {}),
         ...(options.web ? { webOnly: true } : { excludeWeb: true }),
       });
       result = await settleWithSignal(request, extractSignal);

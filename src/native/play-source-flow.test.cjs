@@ -159,3 +159,23 @@ test('staged source flow propagates caller cancellation', async () => {
   controller.abort();
   await assert.rejects(pending, error => error.code === 'ERR_CANCELED');
 });
+
+test('staged source flow forwards preferH264 to every extraction', async () => {
+  const calls = [];
+  const result = await fetchPlaySourceStaged({
+    vid: '1',
+    sid: '2',
+    signal: new AbortController().signal,
+    preferH264: true,
+    fetchPlayUrlSingle: async (vid, sid, options) => {
+      calls.push(options);
+      if (options.webOnly) return { url: 'https://web.example.com/1.mp4', source: 'web' };
+      if (options.quality === '720p' && !options.force) return null;
+      return new Promise(() => {});
+    },
+    budgetMs: 3200,
+  });
+  assert.equal(result.play.url, 'https://web.example.com/1.mp4');
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(call => call.preferH264 === true));
+});

@@ -1677,6 +1677,7 @@ async function runJob(job) {
       budgetMs: SOURCE_BUDGET_MS,
       fetchPlayUrlSingle: hongguo.fetchPlayUrlSingle,
       selectPlay: selectReachablePlay,
+      preferH264: mode !== 'direct',
       onFallback: () => {
         job.phase = '并行重新获取片源';
         job.progress = 3;
