@@ -1283,7 +1283,7 @@ async function finalizeHlsOutput(job, files) {
   try {
     names = await fsp.readdir(files.hlsPartialDir);
   } catch {}
-  if (!names.includes('index.m3u8') || !names.includes('init.mp4') || !names.some((name) => /^seg_\d+\.m4s$/.test(name))) {
+  if (!names.includes('index.m3u8') || !names.some((name) => /^seg_\d+\.ts$/.test(name))) {
     throw fail('转码未生成完整的 m3u8 分片', 500, 'EMPTY_OUTPUT');
   }
   let playlist = '';
@@ -2421,6 +2421,7 @@ const MIME = {
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
   '.m3u8': 'application/vnd.apple.mpegurl',
+  '.ts': 'video/mp2t',
   '.m4s': 'video/iso.segment',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
@@ -2439,7 +2440,7 @@ function sendFile(response, request, file, options = {}) {
   const stat = fs.statSync(file);
   const range = request.headers.range;
   const ext = path.extname(file).toLowerCase();
-  const cacheControl = options.cacheControl || (['.mp4', '.m4s'].includes(ext)
+  const cacheControl = options.cacheControl || (['.mp4', '.ts', '.m4s'].includes(ext)
     ? 'public, max-age=3600'
     : file.includes(`${path.sep}assets${path.sep}`)
       ? 'public, max-age=31536000, immutable'
@@ -3889,7 +3890,7 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 200, { success: true, ...result });
     }
 
-    const hlsMatch = /^\/api\/hls\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(index\.m3u8|init\.mp4|seg_\d{1,8}\.m4s)$/.exec(pathname);
+    const hlsMatch = /^\/api\/hls\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(index\.m3u8|init\.mp4|seg_\d{1,8}\.(?:ts|m4s))$/.exec(pathname);
     if ((request.method === 'GET' || request.method === 'HEAD') && hlsMatch) {
       const [, sid, vid, file] = hlsMatch;
       const cache = cacheFiles(sid, vid, modeParam);

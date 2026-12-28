@@ -45,13 +45,14 @@ test('transcodeVideoArgs limits encoder threads when requested', () => {
   assert.equal(transcodeVideoArgs({ threads: -1 }).includes('-threads'), false);
 });
 
-test('hlsOutputArgs builds fMP4 event playlist output args', () => {
+test('hlsOutputArgs builds TS event playlist output args', () => {
   const args = hlsOutputArgs('/tmp/hls-out');
   assert.ok(args.includes('hls'));
   assert.ok(args.includes('event'));
-  assert.ok(args.includes('fmp4'));
+  assert.ok(args.includes('mpegts'));
   assert.ok(args.includes('independent_segments+temp_file'));
-  assert.ok(args.includes('/tmp/hls-out/seg_%05d.m4s'));
+  assert.ok(args.includes('/tmp/hls-out/seg_%05d.ts'));
+  assert.equal(args.includes('init.mp4'), false);
   assert.equal(args[args.length - 1], '/tmp/hls-out/index.m3u8');
-  assert.equal(args[args.indexOf('-hls_segment_type') + 1], 'fmp4');
+  assert.equal(args[args.indexOf('-hls_segment_type') + 1], 'mpegts');
 });

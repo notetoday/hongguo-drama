@@ -42,9 +42,8 @@ function hlsOutputArgs(outputDir) {
     '-hls_init_time', '0',
     '-hls_list_size', '0',
     '-hls_playlist_type', 'event',
-    '-hls_segment_type', 'fmp4',
-    '-hls_fmp4_init_filename', 'init.mp4',
-    '-hls_segment_filename', path.join(dir, 'seg_%05d.m4s'),
+    '-hls_segment_type', 'mpegts',
+    '-hls_segment_filename', path.join(dir, 'seg_%05d.ts'),
     '-hls_flags', 'independent_segments+temp_file',
     path.join(dir, 'index.m3u8'),
   ];
