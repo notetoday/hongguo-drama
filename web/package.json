@@ -1,7 +1,7 @@
 {
   "name": "hongguo-reels-web",
   "private": true,
-  "version": "9.5.81",
+  "version": "9.5.82",
   "description": "漫潮短剧 · 抖音式在线播放 Web",
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "hls.js": "^1.7.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

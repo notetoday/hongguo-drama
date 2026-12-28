@@ -159,6 +159,14 @@ function playCandidates(play) {
   return list;
 }
 
+function directPlaybackUrl(mode, candidate) {
+  if (!candidate?.url || candidate.contentKey || !/^https?:\/\//i.test(candidate.url)) return null;
+  if (mode === 'direct') return candidate.url;
+  const codec = String(candidate.codec || '').toLowerCase();
+  if (!codec || ['h264', 'avc', 'avc1'].includes(codec)) return candidate.url;
+  return null;
+}
+
 function selectPlayCandidate(base, candidate) {
   const next = { ...base, ...candidate };
   if (!Object.hasOwn(candidate, 'contentKey')) delete next.contentKey;
@@ -257,6 +265,7 @@ module.exports = {
   probePlayHost,
   playCandidates,
   playSourceCandidates,
+  directPlaybackUrl,
   selectPlayCandidate,
   pickReachable,
 };

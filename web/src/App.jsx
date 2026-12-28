@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { requestJson } from './http';
+import { attachVideoSource, clearVideoSource, hasVideoSource, restartVideoSource, usesHlsJs } from './video-source';
 
 const CATEGORIES = [
   { id: 'real-drama', label: '推荐' },
@@ -114,9 +115,18 @@ function adoptPreloadedVideo(reelKey, src) {
 
 function playSourceUrl(play) {
   if (!play) return '';
+  const local = play.streamUrl || (play.status === 'ready' ? (play.url || '') : '');
+  if (play.status === 'ready' && local) return local;
   if (play.directUrl) return play.directUrl;
-  if (play.streamUrl) return play.streamUrl;
-  return play.status === 'ready' ? (play.url || '') : '';
+  return local;
+}
+
+function resetPreloadVideo(video) {
+  video.dataset.preloadKey = '';
+  video.dataset.preloadSrc = '';
+  video.dataset.preloadStatus = '';
+  video.dataset.preloadReady = '';
+  clearVideoSource(video);
 }
 
 const CLIENT_ID = (() => {
@@ -595,6 +605,7 @@ const Reel = memo(function Reel({
   const lastSavedRef = useRef(0);
   const stallRef = useRef({ lastTime: 0, lastAt: 0, attempts: 0 });
   const switchResumeRef = useRef(null);
+  const failedSrcRef = useRef('');
   const errorRef = useRef(0);
   const pressTimerRef = useRef(null);
   const pressActiveRef = useRef(false);
@@ -615,8 +626,9 @@ const Reel = memo(function Reel({
   const directSrc = directUrl && failedDirect !== directUrl ? directUrl : '';
   const streamUrl = reel.play?.streamUrl || '';
   const streamSrc = streamUrl && failedStream !== streamUrl ? streamUrl : '';
-  const localSrc = reel.play?.status === 'ready' ? reel.play.url : null;
-  const src = directSrc || streamSrc || localSrc;
+  const localSrc = reel.play?.status === 'ready' && reel.play.url && failedStream !== reel.play.url ? reel.play.url : null;
+  const readySrc = reel.play?.status === 'ready' ? (streamSrc || localSrc) : '';
+  const src = readySrc || directSrc || streamSrc || localSrc;
   const waitingLiveBuffer = Boolean(src && src.includes('?live=1') && liveBufferedSrc !== src);
   srcRef.current = src;
   const loading = !src && reel.play?.status !== 'error';
@@ -671,18 +683,18 @@ const Reel = memo(function Reel({
     if (reel.cover && !hasStartedPlayback) video.poster = coverUrl(reel.cover);
     else video.removeAttribute('poster');
     if (!src) {
-      if (video.hasAttribute('src')) {
+      if (hasVideoSource(video) || video.dataset.preloadSrc) {
         video.dataset.preloadKey = '';
         video.dataset.preloadSrc = '';
         video.dataset.preloadStatus = '';
         video.dataset.preloadReady = '';
-        video.removeAttribute('src');
-        video.load();
+        clearVideoSource(video);
       }
       return;
     }
-    if (video.getAttribute('src') !== src) {
-      const previousSrc = video.getAttribute('src') || '';
+    const onFatalError = () => videoHandlersRef.current.error?.();
+    const previousSrc = video.dataset.preloadSrc || video.getAttribute('src') || '';
+    if (previousSrc !== src) {
       const sameReel = video.dataset.preloadKey === reel.key;
       if (sameReel && previousSrc.includes('?live=1') && !src.includes('?live=1') && video.currentTime > 0.5) {
         switchResumeRef.current = {
@@ -697,10 +709,11 @@ const Reel = memo(function Reel({
       video.dataset.preloadSrc = src;
       video.dataset.preloadStatus = '';
       video.dataset.preloadReady = '';
-      video.src = src;
+      attachVideoSource(video, src, { onFatalError });
     } else {
       video.dataset.preloadKey = reel.key;
       video.dataset.preloadSrc = src;
+      attachVideoSource(video, src, { onFatalError });
       if (video.readyState >= 2) video.dataset.preloadReady = '1';
     }
   }, [active, src, reel.key, reel.cover, preload, landscape]);
@@ -770,6 +783,7 @@ const Reel = memo(function Reel({
     prefetchRef.current = 0;
     lastSavedRef.current = 0;
     stallRef.current = { lastTime: 0, lastAt: 0, attempts: 0, lastBuffered: 0 };
+    failedSrcRef.current = '';
     errorRef.current = 0;
     pressActiveRef.current = false;
     suppressTapRef.current = false;
@@ -1068,19 +1082,17 @@ const Reel = memo(function Reel({
         }
       } else {
         state.attempts = 0;
-        if (directSrc) {
-          fallbackFromDirect();
-          return;
+        const current = srcRef.current;
+        if (fallbackFromCurrentSource()) {
+          if (!hasFallbackAfterSource(current)) window.setTimeout(() => onRetry?.(reel), 800);
+        } else {
+          onRetry?.(reel);
         }
-        if (streamSrc) {
-          fallbackFromStream();
-          return;
-        }
-        onRetry?.(reel);
+        return;
       }
     }, 2500);
     return () => clearInterval(timer);
-  }, [active, suspended, src, reel, onRetry, directSrc, streamSrc]);
+  }, [active, suspended, src, reel, onRetry, directSrc, streamSrc, localSrc]);
 
   function savePlaybackProgress() {
     const node = videoRef.current;
@@ -1098,14 +1110,62 @@ const Reel = memo(function Reel({
     setFailedStream(streamUrl);
   }
 
-  function handleVideoError() {
-    setPaused(true);
+  function fallbackFromCurrentSource() {
+    const current = srcRef.current;
+    if (directSrc && current === directSrc) {
+      fallbackFromDirect();
+      return true;
+    }
+    if (streamSrc && current === streamSrc) {
+      fallbackFromStream();
+      return true;
+    }
+    if (localSrc && current === localSrc) {
+      fallbackFromStream();
+      return true;
+    }
     if (directSrc) {
       fallbackFromDirect();
-      return;
+      return true;
     }
     if (streamSrc) {
       fallbackFromStream();
+      return true;
+    }
+    return false;
+  }
+
+  function hasFallbackAfterSource(current) {
+    return Boolean(
+      (directSrc && directSrc !== current)
+      || (streamSrc && streamSrc !== current)
+      || (localSrc && localSrc !== current)
+    );
+  }
+
+  function retryCurrentSource() {
+    const node = videoRef.current;
+    const current = srcRef.current;
+    if (!node || !current) return;
+    if (usesHlsJs(current)) {
+      restartVideoSource(node, current, { onFatalError: () => videoHandlersRef.current.error?.() });
+    } else {
+      try { node.load(); } catch {}
+    }
+    try {
+      Promise.resolve(node.play()).catch(() => {});
+    } catch {
+      // 忽略，下一步重新取源
+    }
+  }
+
+  function handleVideoError() {
+    setPaused(true);
+    const current = srcRef.current;
+    if (current && failedSrcRef.current === current) return;
+    if (fallbackFromCurrentSource()) {
+      failedSrcRef.current = current;
+      if (!hasFallbackAfterSource(current)) window.setTimeout(() => onRetry?.(reel), 800);
       return;
     }
     const node = videoRef.current;
@@ -1114,14 +1174,8 @@ const Reel = memo(function Reel({
     const attempt = errorRef.current;
     if (attempt === 1) {
       window.setTimeout(() => {
-        const video = videoRef.current;
-        if (!video) return;
-        try {
-          video.load();
-          Promise.resolve(video.play()).catch(() => {});
-        } catch {
-          // 忽略，下一步重新取源
-        }
+        if (!videoRef.current) return;
+        retryCurrentSource();
       }, 1200);
     } else if (attempt === 2) {
       window.setTimeout(() => onRetry?.(reel), 1200);
@@ -1849,6 +1903,7 @@ export default function App() {
         if (video.parentNode) video.parentNode.removeChild(video);
         host.appendChild(video);
       }
+      attachVideoSource(video, activeNextSrc, { onFatalError: () => resetPreloadVideo(video) });
       return undefined;
     }
     let cancelled = false;
@@ -1866,12 +1921,7 @@ export default function App() {
     };
     const onError = () => {
       if (cancelled) return;
-      video.dataset.preloadKey = '';
-      video.dataset.preloadSrc = '';
-      video.dataset.preloadStatus = '';
-      video.dataset.preloadReady = '';
-      video.removeAttribute('src');
-      try { video.load(); } catch {}
+      resetPreloadVideo(video);
     };
     const start = () => {
       if (cancelled) return;
@@ -1888,11 +1938,9 @@ export default function App() {
         video.defaultMuted = true;
         video.setAttribute('muted', '');
         video.preload = 'auto';
-        video.src = activeNextSrc;
-        try { video.load(); } catch {}
-      } else if (video.readyState >= 2) {
-        onReady();
       }
+      attachVideoSource(video, activeNextSrc, { onFatalError: () => onError() });
+      if (same && video.readyState >= 2) onReady();
     };
     if (video.parentNode) timer = window.setTimeout(start, BUFFER_RELEASE_DELAY_MS);
     else start();

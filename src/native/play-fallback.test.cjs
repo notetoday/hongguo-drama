@@ -6,6 +6,7 @@ const {
   probePlayHost,
   playCandidates,
   playSourceCandidates,
+  directPlaybackUrl,
   selectPlayCandidate,
   pickReachable,
   clearPlayHostBlacklist,
@@ -306,4 +307,16 @@ test('pickReachable blacklists failed hosts for the TTL and retries after expiry
     'https://b.example.com/1.mp4',
   ]);
   clearPlayHostBlacklist();
+});
+
+test('directPlaybackUrl keeps transcoded clients on H.264 sources only', () => {
+  const hevc = { url: 'https://cdn.example.com/a.mp4', codec: 'hevc' };
+  const h264 = { url: 'https://cdn.example.com/b.mp4', codec: 'h264' };
+  const web = { url: 'https://cdn.example.com/c.mp4', codec: '' };
+  assert.equal(directPlaybackUrl('transcode', hevc), null);
+  assert.equal(directPlaybackUrl('transcode', h264), h264.url);
+  assert.equal(directPlaybackUrl('transcode', web), web.url);
+  assert.equal(directPlaybackUrl('direct', hevc), hevc.url);
+  assert.equal(directPlaybackUrl('direct', { ...hevc, contentKey: 'secret' }), null);
+  assert.equal(directPlaybackUrl('transcode', { url: 'file:///tmp/a.mp4', codec: 'h264' }), null);
 });

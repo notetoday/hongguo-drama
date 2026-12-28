@@ -5,7 +5,6 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
-const { pipeline } = require('node:stream/promises');
 const axios = require('axios');
 
 const hongguo = require('../src/native/hongguo');
@@ -29,8 +28,8 @@ const { createSecretBox } = require('../src/native/secret-box');
 const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-update');
 const { waitForHandoffChild, cleanupHandoffFiles } = require('../src/native/update-handoff');
 const { ensureMediaTools } = require('../src/native/media-tools');
-const { transcodeVideoArgs } = require('../src/native/transcode-options');
-const { pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
+const { transcodeVideoArgs, hlsOutputArgs } = require('../src/native/transcode-options');
+const { directPlaybackUrl, pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
 const { isLockedEpisodeFailure, isRetryableSourceFetchFailure } = require('../src/native/source-failure-policy');
 const hongguoAccount = require('./account.cjs');
@@ -288,6 +287,19 @@ const cacheTitleLookups = new Map();
 const settings = () => settingsStore.get();
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
+const FFMPEG_LOW_PRIORITY = os.constants?.priority?.PRIORITY_LOW ?? 19;
+const FFMPEG_BELOW_NORMAL_PRIORITY = os.constants?.priority?.PRIORITY_BELOW_NORMAL ?? 10;
+function backgroundTranscodeThreads() {
+  const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  return Math.max(1, Math.min(2, Math.floor(cores || 1)));
+}
+function lowerFfmpegPriority(child, background = false) {
+  try {
+    os.setPriority(child.pid, background ? FFMPEG_LOW_PRIORITY : FFMPEG_BELOW_NORMAL_PRIORITY);
+  } catch {
+    // 无权限或平台不支持时保持默认优先级
+  }
+}
 function transcoderFailure(binary, envName, error) {
   if (error?.code === 'ENOENT') {
     return fail(`转码工具不可用：未找到 ${binary}，请先安装系统 ffmpeg/ffprobe（如 sudo apt-get install -y ffmpeg），或通过 ${envName} 指定可执行文件路径`, 500, 'TRANSCODER_MISSING');
@@ -341,6 +353,17 @@ const CACHEABLE = new Map();
 const jobs = new Map();
 const queue = [];
 const activeStreams = new Map();
+const hlsSessions = new Map();
+const HLS_SESSION_TTL_MS = 10 * 60 * 1000;
+
+function trackActiveStream(base, response) {
+  activeStreams.set(base, (activeStreams.get(base) || 0) + 1);
+  response.on('close', () => {
+    const count = (activeStreams.get(base) || 1) - 1;
+    if (count > 0) activeStreams.set(base, count);
+    else activeStreams.delete(base);
+  });
+}
 let adminSetupBusy = false;
 const onlineClients = new Map();
 let running = 0;
@@ -785,12 +808,18 @@ function cacheTag(mode) {
 
 function cacheFiles(sid, vid, mode = 'transcode', tag = cacheTag(mode)) {
   const base = path.join(CACHE, `${sid}_${vid}_${tag}`);
+  const hlsDir = `${base}.hls`;
+  const hlsPartialDir = `${base}.part.hls`;
   return {
     base,
     final: `${base}.mp4`,
     decrypted: `${base}.dec.mp4`,
     partial: `${base}.part.mp4`,
     meta: `${base}.json`,
+    hlsDir,
+    hlsPartialDir,
+    hlsPlaylist: path.join(hlsDir, 'index.m3u8'),
+    hlsLivePlaylist: path.join(hlsPartialDir, 'index.m3u8'),
   };
 }
 
@@ -798,8 +827,94 @@ function jobCacheFiles(job) {
   return cacheFiles(job.sid, job.vid, job.mode || 'transcode', job.tag);
 }
 
+function hasHlsOutput(files) {
+  return fs.existsSync(files.hlsPlaylist);
+}
+
+function hasCachedOutput(files) {
+  return hasHlsOutput(files) || fs.existsSync(files.final);
+}
+
 function cacheBaseOf(name) {
+  if (name.endsWith('.part.hls')) return name.slice(0, -'.part.hls'.length);
+  if (name.endsWith('.hls')) return name.slice(0, -'.hls'.length);
   return name.replace(/\.(dec\.mp4|part\.mp4|mp4|json)$/, '');
+}
+
+async function walkCacheDir(dir, out) {
+  let entries;
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) await walkCacheDir(full, out);
+    else if (entry.isFile()) out.push(full);
+  }
+}
+
+async function collectCacheGroups() {
+  let entries;
+  try {
+    entries = await fsp.readdir(CACHE, { withFileTypes: true });
+  } catch {
+    return new Map();
+  }
+  const groups = new Map();
+  const ensure = (base) => {
+    let group = groups.get(base);
+    if (!group) {
+      group = {
+        base, sid: '', vid: '', mode: 'transcode', tag: '', title: '', createdAt: 0,
+        size: 0, files: 0, updatedAt: 0, ready: false, paths: [],
+      };
+      groups.set(base, group);
+    }
+    return group;
+  };
+  for (const entry of entries) {
+    const name = entry.name;
+    const full = path.join(CACHE, name);
+    if (entry.isDirectory() && /\.(?:part\.)?hls$/.test(name)) {
+      const base = cacheBaseOf(name);
+      if (!base) continue;
+      const group = ensure(base);
+      group.paths.push(full);
+      const files = [];
+      await walkCacheDir(full, files);
+      for (const file of files) {
+        let stat;
+        try {
+          stat = await fsp.stat(file);
+        } catch {
+          continue;
+        }
+        group.size += stat.size;
+        group.files += 1;
+        group.updatedAt = Math.max(group.updatedAt, stat.mtimeMs);
+      }
+      if (name.endsWith('.hls') && fs.existsSync(path.join(full, 'index.m3u8'))) group.ready = true;
+      continue;
+    }
+    if (!entry.isFile() || !/\.(mp4|json)$/.test(name)) continue;
+    const base = cacheBaseOf(name);
+    if (!base) continue;
+    let stat;
+    try {
+      stat = await fsp.stat(full);
+    } catch {
+      continue;
+    }
+    const group = ensure(base);
+    group.paths.push(full);
+    group.size += stat.size;
+    group.files += 1;
+    group.updatedAt = Math.max(group.updatedAt, stat.mtimeMs);
+    if (name.endsWith('.mp4') && !name.endsWith('.part.mp4') && !name.endsWith('.dec.mp4')) group.ready = true;
+  }
+  return groups;
 }
 
 async function sweepCache() {
@@ -807,27 +922,14 @@ async function sweepCache() {
   if (sweeping || !(maxCacheBytes > 0)) return;
   sweeping = true;
   try {
-    const names = await fsp.readdir(CACHE);
-    const groups = new Map();
-    for (const name of names) {
-      if (!/\.(mp4|json)$/.test(name)) continue;
-      const base = cacheBaseOf(name);
-      if (!base) continue;
-      const file = path.join(CACHE, name);
-      let stat;
-      try {
-        stat = await fsp.stat(file);
-      } catch {
-        continue;
-      }
-      const group = groups.get(base) || { base, size: 0, mtime: 0, files: [] };
-      group.size += stat.size;
-      group.mtime = Math.max(group.mtime, stat.mtimeMs);
-      group.files.push(file);
-      groups.set(base, group);
+    const groups = await collectCacheGroups();
+    const protectedBases = new Set();
+    const now = Date.now();
+    for (const key of activeStreams.keys()) protectedBases.add(path.basename(key));
+    for (const [key, expires] of hlsSessions) {
+      if (expires > now) protectedBases.add(path.basename(key));
+      else hlsSessions.delete(key);
     }
-
-    const protectedBases = new Set([...activeStreams.keys()].map((key) => path.basename(key)));
     for (const job of jobs.values()) {
       if (job.status !== 'error') {
         protectedBases.add(path.basename(jobCacheFiles(job).base));
@@ -838,16 +940,15 @@ async function sweepCache() {
     for (const group of groups.values()) total += group.size;
     if (total <= maxCacheBytes) return;
 
-    const now = Date.now();
     const candidates = [...groups.values()]
-      .filter((group) => !protectedBases.has(group.base) && now - group.mtime > 60000)
-      .sort((a, b) => a.mtime - b.mtime);
+      .filter((group) => !protectedBases.has(path.basename(group.base)) && now - group.updatedAt > 60000)
+      .sort((a, b) => a.updatedAt - b.updatedAt);
 
     let removed = 0;
     for (const group of candidates) {
       if (total <= maxCacheBytes) break;
-      for (const file of group.files) {
-        await fsp.rm(file, { force: true }).catch(() => {});
+      for (const target of group.paths) {
+        await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
       }
       total -= group.size;
       removed += group.size;
@@ -911,6 +1012,7 @@ function rememberJobMeta(job, play, duration) {
     title: job.title || play.title || '',
     codec: play.codec || '',
     duration,
+    format: job.hls ? 'hls' : 'mp4',
     quality: job.mode === 'direct' ? `${play.codec || 'source'}-copy` : `${play.quality || '720p'}-hq`,
     timing: sanitizeJobTiming(job.timing),
     createdAt: Date.now(),
@@ -918,31 +1020,7 @@ function rememberJobMeta(job, play, duration) {
 }
 
 async function scanCache() {
-  const names = await fsp.readdir(CACHE);
-  const groups = new Map();
-  for (const name of names) {
-    if (!/\.(mp4|json)$/.test(name)) continue;
-    const base = cacheBaseOf(name);
-    if (!base) continue;
-    let stat;
-    try {
-      stat = await fsp.stat(path.join(CACHE, name));
-    } catch {
-      continue;
-    }
-    const group = groups.get(base) || {
-      base, sid: '', vid: '', mode: 'transcode', tag: '', title: '', createdAt: 0,
-      size: 0, files: 0, updatedAt: 0, ready: false,
-    };
-    group.size += stat.size;
-    group.files += 1;
-    group.updatedAt = Math.max(group.updatedAt, stat.mtimeMs);
-    if (name.endsWith('.mp4') && !name.endsWith('.part.mp4') && !name.endsWith('.dec.mp4')) {
-      group.ready = true;
-    }
-    groups.set(base, group);
-  }
-
+  const groups = await collectCacheGroups();
   for (const group of groups.values()) {
     const name = path.basename(group.base);
     const split = name.lastIndexOf('_');
@@ -962,7 +1040,10 @@ async function scanCache() {
       group.mode = meta.mode === 'direct' ? 'direct' : 'transcode';
       group.title = String(meta.title || '');
       group.createdAt = Number(meta.createdAt || 0);
+      if (meta.format === 'hls' && group.ready) group.format = 'hls';
+      else if (group.ready) group.format = 'mp4';
     } catch {}
+    delete group.paths;
   }
 
   return [...groups.values()].sort((left, right) => right.updatedAt - left.updatedAt);
@@ -1107,6 +1188,7 @@ async function releaseCachedFiles(sid, vid, mode = 'transcode', tag = '') {
   if (!/^[A-Za-z0-9]{1,40}$/.test(resolvedTag)) return { released: false, reason: 'invalid' };
   const files = cacheFiles(sid, vid, mode, resolvedTag);
   if (activeStreams.get(files.base)) return { released: false, reason: 'streaming' };
+  if ((hlsSessions.get(files.base) || 0) > Date.now()) return { released: false, reason: 'streaming' };
   const jobKey = `${sid}_${vid}_${mode}`;
   const job = jobs.get(jobKey);
   const jobTag = job ? (job.tag || cacheTag(job.mode)) : '';
@@ -1118,7 +1200,10 @@ async function releaseCachedFiles(sid, vid, mode = 'transcode', tag = '') {
     fsp.rm(files.decrypted, { force: true }),
     fsp.rm(files.partial, { force: true }),
     fsp.rm(files.meta, { force: true }),
+    fsp.rm(files.hlsDir, { recursive: true, force: true }),
+    fsp.rm(files.hlsPartialDir, { recursive: true, force: true }),
   ]);
+  hlsSessions.delete(files.base);
   if (job && jobTag === resolvedTag) jobs.delete(jobKey);
   return { released: true };
 }
@@ -1142,30 +1227,29 @@ function probeCodec(file) {
   });
 }
 
-function transcode(input, output, duration, onProgress, signal) {
+function transcodeHls(input, outputDir, duration, onProgress, signal, { copyVideo = false, threads = 0, background = false } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(cancelledError());
     const current = settings();
     const args = [
       '-y', '-v', 'error', '-nostdin',
+      ...(threads ? ['-threads', String(threads)] : []),
       '-i', input,
-      ...transcodeVideoArgs({
+      '-map', '0:v:0', '-map', '0:a?',
+      ...(copyVideo ? ['-c', 'copy'] : transcodeVideoArgs({
         maxrateMbps: current.transcodeMaxrateMbps,
         crf: current.transcodeCrf,
         preset: current.transcodePreset,
-      }),
-      '-movflags', '+faststart',
+        keyframe: true,
+        threads,
+      })),
       '-progress', 'pipe:1',
-      output,
+      ...hlsOutputArgs(outputDir),
     ];
     const child = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const stop = () => { try { child.kill('SIGKILL'); } catch {} };
     signal?.addEventListener('abort', stop, { once: true });
-    try {
-      os.setPriority(child.pid, 10);
-    } catch {
-      // 无权限或平台不支持时保持默认优先级
-    }
+    lowerFfmpegPriority(child, background);
     let stderr = '';
     let lastReport = 0;
     child.stdout.on('data', (chunk) => {
@@ -1189,9 +1273,31 @@ function transcode(input, output, duration, onProgress, signal) {
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) return reject(cancelledError());
       if (code === 0) return resolve();
-      reject(fail(`视频转码失败（${code}）${stderr ? '' : ''}`, 500, 'TRANSCODE_FAILED'));
+      reject(fail(`视频转码失败（${code}）${stderr ? `：${stderr.slice(0, 200)}` : ''}`, 500, 'TRANSCODE_FAILED'));
     });
   });
+}
+
+async function finalizeHlsOutput(job, files) {
+  let names = [];
+  try {
+    names = await fsp.readdir(files.hlsPartialDir);
+  } catch {}
+  if (!names.includes('index.m3u8') || !names.includes('init.mp4') || !names.some((name) => /^seg_\d+\.m4s$/.test(name))) {
+    throw fail('转码未生成完整的 m3u8 分片', 500, 'EMPTY_OUTPUT');
+  }
+  let playlist = '';
+  try {
+    playlist = await fsp.readFile(files.hlsLivePlaylist, 'utf8');
+  } catch {}
+  if (!playlist.includes('#EXT-X-ENDLIST')) {
+    throw fail('转码生成的 m3u8 播放列表未完整结束', 500, 'EMPTY_OUTPUT');
+  }
+  await fsp.rm(files.hlsDir, { recursive: true, force: true }).catch(() => {});
+  await fsp.rename(files.hlsPartialDir, files.hlsDir);
+  job.hls = true;
+  job.streaming = false;
+  job.hlsLivePlaylist = null;
 }
 
 function remux(input, output, tag = '') {
@@ -1275,15 +1381,17 @@ function remuxFaststart(input, output, signal) {
   });
 }
 
-function streamFfmpegArgs(mode, key, { copyVideo = false } = {}) {
+function streamFfmpegArgs(mode, key, outputDir, { copyVideo = false, threads = 0 } = {}) {
+  const copy = mode === 'direct' || copyVideo;
   const args = [
     '-y', '-v', 'error', '-nostdin',
+    ...(!copy && threads ? ['-threads', String(threads)] : []),
     '-protocol_whitelist', 'file,pipe',
     '-decryption_key', key,
     '-i', 'pipe:0',
     '-map', '0:v:0', '-map', '0:a?',
   ];
-  if (mode === 'direct' || copyVideo) {
+  if (copy) {
     args.push('-c', 'copy');
   } else {
     const current = settings();
@@ -1292,16 +1400,17 @@ function streamFfmpegArgs(mode, key, { copyVideo = false } = {}) {
       crf: current.transcodeCrf,
       preset: current.transcodePreset,
       keyframe: true,
+      threads,
     }));
   }
-  args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+  args.push(...hlsOutputArgs(outputDir));
   return args;
 }
 
 async function runStreamingJob(job, play, key, signal) {
   const { sid, vid, mode = 'transcode' } = job;
   const files = jobCacheFiles(job);
-  job.phase = mode === 'direct' ? '流式解密' : '流式转码';
+  job.phase = mode === 'direct' ? '流式解密' : '流式转码（m3u8）';
   job.progress = 8;
 
   const headers = {
@@ -1338,16 +1447,16 @@ async function runStreamingJob(job, play, key, signal) {
 
   const sourceCodec = String(play.codec || '').toLowerCase();
   const copyVideo = ['h264', 'avc', 'avc1'].includes(sourceCodec);
-  const child = spawn(FFMPEG, streamFfmpegArgs(mode, key, { copyVideo }), { stdio: ['pipe', 'pipe', 'pipe'] });
-  try {
-    os.setPriority(child.pid, 10);
-  } catch {
-    // 无权限或平台不支持时保持默认优先级
-  }
+  const background = job.prefetch === true;
+  const threads = background ? backgroundTranscodeThreads() : 0;
+  await fsp.rm(files.hlsPartialDir, { recursive: true, force: true }).catch(() => {});
+  await fsp.mkdir(files.hlsPartialDir, { recursive: true, mode: 0o700 });
+  const child = spawn(FFMPEG, streamFfmpegArgs(mode, key, files.hlsPartialDir, { copyVideo, threads }), { stdio: ['pipe', 'ignore', 'pipe'] });
+  lowerFfmpegPriority(child, background);
   job.streamChild = child;
-  const out = fs.createWriteStream(files.partial, { flags: 'w', mode: 0o600 });
   job.streaming = true;
-  job.streamPath = files.partial;
+  job.hls = mode !== 'direct';
+  job.hlsLivePlaylist = job.hls ? files.hlsLivePlaylist : null;
   let stderr = '';
   let inputError = null;
   child.stderr.on('data', (chunk) => {
@@ -1370,7 +1479,6 @@ async function runStreamingJob(job, play, key, signal) {
   response.data.on('error', (error) => { if (!inputError) inputError = error; });
   child.stdin.on('error', () => {});
   response.data.pipe(child.stdin);
-  const outputDone = pipeline(child.stdout, out);
 
   const abort = () => {
     try { response.data.destroy(); } catch {}
@@ -1383,27 +1491,17 @@ async function runStreamingJob(job, play, key, signal) {
       child.once('error', (error) => reject(transcoderFailure(FFMPEG, 'FFMPEG_PATH', error)));
       child.once('close', resolve);
     });
-    const [code] = await Promise.all([childDone, outputDone]);
+    const code = await childDone;
     if (signal.aborted) throw cancelledError();
     if (code !== 0) {
       if (inputError) throw inputError;
       throw fail(`视频流式转码失败（${code}）${stderr ? `：${stderr.slice(0, 200)}` : ''}`, 500, 'TRANSCODE_FAILED');
     }
     job.progress = 96;
-    const output = await fsp.stat(files.partial);
-    if (!output.size) throw fail('流式转码输出为空', 500, 'EMPTY_OUTPUT');
     if (signal.aborted) throw cancelledError();
     job.phase = '整理片源';
-    try {
-      await remuxFaststart(files.partial, files.final, signal);
-      await fsp.rm(files.partial, { force: true }).catch(() => {});
-    } catch (error) {
-      if (signal.aborted) throw cancelledError();
-      console.warn(`[web] 流式片源整理失败，保留分片文件 sid=${sid} vid=${vid}: ${safeMessage(error)}`);
-      await fsp.rename(files.partial, files.final);
-    }
-    const duration = await probeDuration(files.final);
-    const codec = mode === 'direct' ? '' : await probeCodec(files.final);
+    await finalizeHlsOutput(job, files);
+    const duration = await probeDuration(files.hlsPlaylist);
     if (signal.aborted) throw cancelledError();
     finishJobTiming(job);
     rememberJobMeta(job, play, duration);
@@ -1411,104 +1509,20 @@ async function runStreamingJob(job, play, key, signal) {
     job.phase = '就绪';
     job.status = 'ready';
     job.streaming = false;
-    job.streamPath = null;
+    job.hlsLivePlaylist = null;
     job.clients = new Set();
   } catch (error) {
     try { child.kill('SIGKILL'); } catch {}
     try { response.data.destroy(); } catch {}
-    await fsp.rm(files.partial, { force: true }).catch(() => {});
+    await fsp.rm(files.hlsPartialDir, { recursive: true, force: true }).catch(() => {});
+    job.hls = false;
+    job.hlsLivePlaylist = null;
+    job.streaming = false;
     throw error;
   } finally {
     signal.removeEventListener('abort', abort);
     job.streamChild = null;
     try { response.data.destroy(); } catch {}
-  }
-}
-
-function waitForDrain(response) {
-  return new Promise((resolve) => {
-    const done = () => {
-      response.off('drain', done);
-      response.off('close', done);
-      resolve();
-    };
-    response.on('drain', done);
-    response.on('close', done);
-  });
-}
-
-async function followPartial(response, request, job, files) {
-  const start = Date.now();
-  let fd = null;
-  try {
-    while (!fd) {
-      if (response.destroyed) return;
-      if (job.status === 'error' || job.status === 'cancelled') throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
-      if (job.status === 'ready' && fs.existsSync(files.final)) return sendFile(response, request, files.final);
-      if (!job.streaming) throw fail('片源准备已回退，请稍候重试', 409, 'NOT_READY');
-      try { fd = await fsp.open(files.partial, 'r'); } catch { fd = null; }
-      if (!fd) {
-        if (Date.now() - start > 20000) throw fail('片源准备超时', 504, 'STREAM_TIMEOUT');
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-    let pos = 0;
-    while (pos === 0) {
-      if (response.destroyed) return;
-      const stat = await fd.stat();
-      if (stat.size > 0) break;
-      if (job.status === 'error' || job.status === 'cancelled') throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
-      if (job.status === 'ready') {
-        await fd.close();
-        fd = null;
-        return sendFile(response, request, files.final);
-      }
-      if (!job.streaming) throw fail('片源准备已回退，请稍候重试', 409, 'NOT_READY');
-      if (Date.now() - start > 25000) throw fail('片源准备超时', 504, 'STREAM_TIMEOUT');
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    response.writeHead(200, {
-      'Content-Type': 'video/mp4',
-      'Cache-Control': 'no-store',
-      'Accept-Ranges': 'none',
-    });
-    if (request.method === 'HEAD') {
-      response.end();
-      return;
-    }
-    let closed = response.destroyed;
-    response.on('close', () => { closed = true; });
-    response.on('error', () => { closed = true; });
-    const buffer = Buffer.alloc(256 * 1024);
-    while (!closed) {
-      const stat = await fd.stat();
-      if (stat.size > pos) {
-        const toRead = Math.min(buffer.length, stat.size - pos);
-        const { bytesRead } = await fd.read(buffer, 0, toRead, pos);
-        if (bytesRead > 0) {
-          pos += bytesRead;
-          try {
-            if (!response.write(Buffer.from(buffer.subarray(0, bytesRead)))) await waitForDrain(response);
-          } catch {
-            closed = true;
-            break;
-          }
-        }
-        continue;
-      }
-      if (job.status === 'ready') {
-        if (pos >= stat.size) break;
-        continue;
-      }
-      if (job.status === 'error' || job.status === 'cancelled' || !job.streaming) break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (!response.destroyed) response.end();
-  } catch (error) {
-    if (!response.headersSent) throw error;
-    try { response.destroy(error); } catch {}
-  } finally {
-    if (fd) { try { await fd.close(); } catch {} }
   }
 }
 
@@ -1569,7 +1583,8 @@ async function preparePlaySource(job, play, signal) {
     } catch (error) {
       if (isCancelled(job, error)) throw cancelledError();
       job.streaming = false;
-      job.streamPath = null;
+      job.hlsLivePlaylist = null;
+      job.hls = false;
       job.streamCapable = false;
       if (error?.response?.status || error?.code === 'BAD_SOURCE_RESPONSE') throw error;
       console.warn(`[web] 流式播放失败，改用本地准备 sid=${sid} vid=${vid} mode=${mode}: ${safeMessage(error)}`);
@@ -1618,7 +1633,8 @@ async function preparePlaySource(job, play, signal) {
   const duration = await probeDuration(files.decrypted);
   const codec = await probeCodec(files.decrypted);
   if (signal.aborted) throw cancelledError();
-  if (mode === 'direct' || codec === 'h264') {
+  if (mode === 'direct') {
+    job.hls = false;
     job.phase = '整理片源';
     job.progress = 55;
     try {
@@ -1627,16 +1643,34 @@ async function preparePlaySource(job, play, signal) {
     } catch {
       await fsp.rename(files.decrypted, files.partial);
     }
+    if (signal.aborted) throw cancelledError();
+    await fsp.rename(files.partial, files.final);
   } else {
-    job.phase = '转码适配';
-    job.progress = 34;
-    await transcode(files.decrypted, files.partial, duration, (ratio) => {
-      job.progress = 34 + Math.floor(ratio * 64);
-    }, signal);
-    await fsp.rm(files.decrypted, { force: true });
+    const copyVideo = codec === 'h264';
+    const background = job.prefetch === true;
+    const threads = background ? backgroundTranscodeThreads() : 0;
+    job.phase = copyVideo ? '整理片源' : '转码适配';
+    job.progress = copyVideo ? 55 : 34;
+    await fsp.rm(files.hlsPartialDir, { recursive: true, force: true }).catch(() => {});
+    await fsp.mkdir(files.hlsPartialDir, { recursive: true, mode: 0o700 });
+    try {
+      await transcodeHls(files.decrypted, files.hlsPartialDir, duration, (ratio) => {
+        const base = copyVideo ? 55 : 34;
+        const span = copyVideo ? 40 : 64;
+        job.progress = base + Math.floor(ratio * span);
+      }, signal, { copyVideo, threads, background });
+      if (signal.aborted) throw cancelledError();
+      await finalizeHlsOutput(job, files);
+      await fsp.rm(files.final, { force: true }).catch(() => {});
+      await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+    } catch (error) {
+      await fsp.rm(files.hlsPartialDir, { recursive: true, force: true }).catch(() => {});
+      await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+      job.hls = false;
+      throw error;
+    }
   }
   if (signal.aborted) throw cancelledError();
-  await fsp.rename(files.partial, files.final);
   finishJobTiming(job);
   rememberJobMeta(job, play, duration);
   job.progress = 100;
@@ -1715,7 +1749,7 @@ async function runJob(job) {
         if (Array.isArray(failure.sources)) error.sources = failure.sources;
         throw error;
       }
-      job.directUrl = !play.contentKey && /^https?:\/\//i.test(play.url) ? play.url : null;
+      job.directUrl = directPlaybackUrl(mode, play);
       job.timing.fetchMs = Date.now() - timingStartedAt;
 
       if (play.publicFallback) {
@@ -1738,7 +1772,7 @@ async function runJob(job) {
       for (let index = 0; index < candidates.length; index += 1) {
         if (signal.aborted) throw cancelledError();
         const candidate = candidates[index];
-        job.directUrl = !candidate.contentKey && /^https?:\/\//i.test(candidate.url) ? candidate.url : null;
+        job.directUrl = directPlaybackUrl(mode, candidate);
         try {
           await preparePlaySource(job, candidate, signal);
           return;
@@ -1747,10 +1781,12 @@ async function runJob(job) {
           if (!isRetryablePlaySourceError(error)) throw error;
           retryableError = error;
           job.streaming = false;
-          job.streamPath = null;
+          job.hlsLivePlaylist = null;
+          job.hls = false;
           job.streamCapable = false;
           await fsp.rm(files.partial, { force: true }).catch(() => {});
           await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+          await fsp.rm(files.hlsPartialDir, { recursive: true, force: true }).catch(() => {});
           if (index === candidates.length - 1) break;
           job.phase = '切换片源节点';
           job.progress = 3;
@@ -1777,11 +1813,13 @@ async function runJob(job) {
     }
     job.directUrl = null;
     job.streaming = false;
-    job.streamPath = null;
+    job.hlsLivePlaylist = null;
+    job.hls = false;
     job.streamCapable = false;
     if (jobs.get(key) === job) {
       await fsp.rm(files.partial, { force: true }).catch(() => {});
       await fsp.rm(files.decrypted, { force: true }).catch(() => {});
+      await fsp.rm(files.hlsPartialDir, { recursive: true, force: true }).catch(() => {});
     }
   } finally {
     running -= 1;
@@ -1891,12 +1929,14 @@ function ensureJob(sid, vid, mode = 'transcode', priority = false, owner = '', p
     retrySource = failedExisting.status === 'error';
   }
   const cached = getCachedMeta(sid, vid, mode);
-  if (!refresh && cached && fs.existsSync(cacheFiles(sid, vid, mode).final)) {
+  const cachedFiles = cacheFiles(sid, vid, mode);
+  if (!refresh && cached && hasCachedOutput(cachedFiles)) {
     const ready = {
       sid,
       vid,
       mode,
       tag: cacheTag(mode),
+      hls: hasHlsOutput(cachedFiles),
       title: String(cached.title || ''),
       status: 'ready',
       progress: 100,
@@ -1998,25 +2038,33 @@ function cancelJobForAdmin(sid, vid, mode = 'transcode') {
 
 function publicJob(job) {
   const ready = job.status === 'ready';
-  const suffix = job.mode === 'direct' ? '?mode=direct' : '';
+  const mode = job.mode || 'transcode';
+  const suffix = mode === 'direct' ? '?mode=direct' : '';
   const streamBase = `/api/stream/${job.sid}/${job.vid}${suffix}`;
-  let streamUrl = null;
-  if (job.streamCapable) {
+  const files = cacheFiles(job.sid, job.vid, mode, job.tag);
+  const hlsStatic = ready && (job.hls === true || hasHlsOutput(files));
+  const hlsLive = job.streaming === true && job.hls === true;
+  const hlsBase = `/api/hls/${job.sid}/${job.vid}/index.m3u8`;
+  const hlsUrl = hlsStatic ? hlsBase : hlsLive ? `${hlsBase}?live=1` : null;
+  let streamUrl = hlsUrl;
+  if (!streamUrl && job.streamCapable) {
     if (ready) streamUrl = streamBase;
     else if (job.streaming) streamUrl = `${streamBase}${suffix ? '&' : '?'}live=1`;
   }
   return {
     sid: job.sid,
     vid: job.vid,
-    mode: job.mode || 'transcode',
+    mode,
+    protocol: hlsUrl ? 'hls' : 'mp4',
     status: job.status,
     progress: Math.round(job.progress || 0),
     phase: job.phase,
     error: job.error || null,
     code: job.code || null,
     directUrl: job.directUrl || null,
+    hlsUrl,
     streamUrl,
-    url: ready ? (job.remoteUrl || streamBase) : null,
+    url: ready ? (job.remoteUrl || hlsUrl || streamBase) : null,
     timing: sanitizeJobTiming(job.timing),
   };
 }
@@ -2372,6 +2420,8 @@ const MIME = {
   '.webp': 'image/webp',
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
+  '.m3u8': 'application/vnd.apple.mpegurl',
+  '.m4s': 'video/iso.segment',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
@@ -2385,15 +2435,15 @@ function sendJson(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-function sendFile(response, request, file) {
+function sendFile(response, request, file, options = {}) {
   const stat = fs.statSync(file);
   const range = request.headers.range;
   const ext = path.extname(file).toLowerCase();
-  const cacheControl = ext === '.mp4'
+  const cacheControl = options.cacheControl || (['.mp4', '.m4s'].includes(ext)
     ? 'public, max-age=3600'
     : file.includes(`${path.sep}assets${path.sep}`)
       ? 'public, max-age=31536000, immutable'
-      : 'no-cache';
+      : 'no-cache');
   const baseHeaders = {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': cacheControl,
@@ -2762,7 +2812,7 @@ const server = http.createServer(async (request, response) => {
       response.setHeader('Referrer-Policy', 'no-referrer');
       response.setHeader('Cache-Control', 'no-store');
       response.setHeader('X-Robots-Tag', 'noindex, nofollow');
-      response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+      response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
     }
     if (pathname.startsWith('/api/admin/')) {
       response.setHeader('X-Frame-Options', 'DENY');
@@ -3798,7 +3848,7 @@ const server = http.createServer(async (request, response) => {
               meta.title = titleParam;
               rememberMeta(playMatch[1], playMatch[2], modeParam, meta);
             }
-          } else if (fs.existsSync(cacheFiles(playMatch[1], playMatch[2], modeParam).final)) {
+          } else if (hasCachedOutput(cacheFiles(playMatch[1], playMatch[2], modeParam))) {
             rememberMeta(playMatch[1], playMatch[2], modeParam, {
               sid: playMatch[1],
               vid: playMatch[2],
@@ -3839,22 +3889,70 @@ const server = http.createServer(async (request, response) => {
       return sendJson(response, 200, { success: true, ...result });
     }
 
+    const hlsMatch = /^\/api\/hls\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})\/(index\.m3u8|init\.mp4|seg_\d{1,8}\.m4s)$/.exec(pathname);
+    if ((request.method === 'GET' || request.method === 'HEAD') && hlsMatch) {
+      const [, sid, vid, file] = hlsMatch;
+      const cache = cacheFiles(sid, vid, modeParam);
+      const job = jobs.get(`${sid}_${vid}_${modeParam}`);
+      const liveRequested = url.searchParams.get('live') === '1';
+      let dir = null;
+      let live = false;
+      const pick = () => {
+        const liveReady = job && job.streaming && job.hls && fs.existsSync(cache.hlsLivePlaylist);
+        if (liveRequested && liveReady) { dir = cache.hlsPartialDir; live = true; return true; }
+        if (!liveRequested && hasHlsOutput(cache)) { dir = cache.hlsDir; live = false; return true; }
+        if (liveReady) { dir = cache.hlsPartialDir; live = true; return true; }
+        if (liveRequested && hasHlsOutput(cache)) { dir = cache.hlsDir; live = false; return true; }
+        return false;
+      };
+      if (!pick()) {
+        const waiting = job && (job.streaming || job.status === 'queued' || job.status === 'processing');
+        if (waiting) {
+          const deadline = Date.now() + 10000;
+          while (!pick() && Date.now() < deadline) {
+            if (job.status === 'error' || job.status === 'cancelled') break;
+            if (!job.streaming && job.status !== 'queued' && job.status !== 'processing') break;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        }
+      }
+      if (!dir) {
+        if (job && (job.status === 'error' || job.status === 'cancelled')) {
+          throw fail(job.error || '片源准备失败', 502, job.code || 'PLAY_FAILED');
+        }
+        throw fail('分集尚未准备好', 409, 'NOT_READY');
+      }
+      const target = path.join(dir, file);
+      if (!target.startsWith(`${dir}${path.sep}`) || !fs.existsSync(target)) {
+        throw fail('分片尚未生成', 404, live ? 'NOT_READY' : 'NOT_FOUND');
+      }
+      hlsSessions.set(cache.base, Date.now() + HLS_SESSION_TTL_MS);
+      if (!live) metricsStore.touchCacheAccess(`${sid}_${vid}_${modeParam}`, { hit: true });
+      trackActiveStream(cache.base, response);
+      try {
+        return sendFile(response, request, target, live ? { cacheControl: 'no-store' } : undefined);
+      } catch (error) {
+        if (error?.code === 'ENOENT') throw fail('分片尚未生成', 404, live ? 'NOT_READY' : 'NOT_FOUND');
+        throw error;
+      }
+    }
+
     const streamMatch = /^\/api\/stream\/(\d{1,30})\/([A-Za-z0-9_-]{1,80})$/.exec(pathname);
     if ((request.method === 'GET' || request.method === 'HEAD') && streamMatch) {
       const cache = cacheFiles(streamMatch[1], streamMatch[2], modeParam);
       if (fs.existsSync(cache.final)) {
         metricsStore.touchCacheAccess(`${streamMatch[1]}_${streamMatch[2]}_${modeParam}`, { hit: true });
-        activeStreams.set(cache.base, (activeStreams.get(cache.base) || 0) + 1);
-        response.on('close', () => {
-          const count = (activeStreams.get(cache.base) || 1) - 1;
-          if (count > 0) activeStreams.set(cache.base, count);
-          else activeStreams.delete(cache.base);
-        });
+        trackActiveStream(cache.base, response);
         return sendFile(response, request, cache.final);
       }
+      if (hasHlsOutput(cache)) {
+        response.writeHead(302, { Location: `/api/hls/${streamMatch[1]}/${streamMatch[2]}/index.m3u8${modeParam === 'direct' ? '?mode=direct' : ''}` });
+        return response.end();
+      }
       const job = jobs.get(`${streamMatch[1]}_${streamMatch[2]}_${modeParam}`);
-      if (job && job.streaming && job.streamPath) {
-        return await followPartial(response, request, job, cache);
+      if (job && job.hls && job.streaming) {
+        response.writeHead(302, { Location: `/api/hls/${streamMatch[1]}/${streamMatch[2]}/index.m3u8?live=1` });
+        return response.end();
       }
       throw fail('分集尚未准备好', 409, 'NOT_READY');
     }
