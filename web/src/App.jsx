@@ -1644,6 +1644,7 @@ export default function App() {
     return [makeSeriesReel(sid, null, epIndex, { title, cover, description })];
   });
   const [activeIndex, setActiveIndex] = useState(0);
+  const [openingKey, setOpeningKey] = useState('');
   const [feedPage, setFeedPage] = useState(1);
   const [hasMore, setHasMore] = useState(() => !standaloneRef.current);
   const [feedLoading, setFeedLoading] = useState(false);
@@ -2585,7 +2586,12 @@ export default function App() {
     fetchBrowsePage(CATEGORIES[0].id, 1, '');
   }, [fetchBrowsePage]);
 
-  const isSuspended = !!browse || searchOpen || historyOpen || (!!seriesSheet && seriesSheet.suspendBackground === true);
+  const openingPending = Boolean(openingKey) && activeKey !== openingKey;
+  const isSuspended = !!browse || searchOpen || historyOpen || (!!seriesSheet && seriesSheet.suspendBackground === true) || openingPending;
+
+  useEffect(() => {
+    if (openingKey && activeKey === openingKey) setOpeningKey('');
+  }, [openingKey, activeKey]);
 
   useEffect(() => {
     if (activeKey && !isSuspended) prepareReel(activeKey, false, true);
@@ -2867,6 +2873,8 @@ export default function App() {
 
   const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
     const seq = ++openEpisodeSeqRef.current;
+    const targetKey = `${String(sid)}:${epIndex}`;
+    setOpeningKey(targetKey);
     closeOverlays();
     loadSeasons(sid).catch(() => {});
     let series = seriesCache.current.get(sid);
@@ -2874,7 +2882,10 @@ export default function App() {
       try {
         series = await loadSeries(sid);
       } catch (error) {
-        if (seq === openEpisodeSeqRef.current) showToast(error.message);
+        if (seq === openEpisodeSeqRef.current) {
+          setOpeningKey((current) => (current === targetKey ? '' : current));
+          showToast(error.message);
+        }
         return;
       }
       if (seq !== openEpisodeSeqRef.current) return;
@@ -2898,6 +2909,7 @@ export default function App() {
 
   const openItemReel = useCallback((item) => {
     openEpisodeSeqRef.current += 1;
+    setOpeningKey(`${String(item.sid)}:1`);
     closeOverlays();
     const reel = makeSeriesReel(item.sid, null, 1, {
       title: item.title,
@@ -3801,6 +3813,13 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {openingPending && (
+        <div className="feed-opening" role="status">
+          <div className="spinner" />
+          <p className="state-sub">正在加载剧集</p>
+        </div>
+      )}
 
       {browse && (
         <div className="browse-page" role="dialog" aria-label={`${browse.label}剧集列表`}>
