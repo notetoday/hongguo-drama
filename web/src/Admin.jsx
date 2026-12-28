@@ -560,9 +560,9 @@ export default function AdminApp() {
     setError('');
     setNotice('');
     try {
-      await action();
+      const result = await action();
       setRefreshKey((value) => value + 1);
-      if (after) after();
+      if (after) after(result);
     } catch (err) {
       if (err.status === 401 && key !== 'admin-password') {
         setSession({ loading: false, configured: true, authenticated: false });
@@ -688,14 +688,58 @@ export default function AdminApp() {
     });
   };
 
+  const cacheResultNotice = (data, fallback) => {
+    const released = Number(data?.released) || 0;
+    const skipped = Number(data?.skipped) || 0;
+    const freed = data?.freedBytes ? `，释放 ${formatBytes(data.freedBytes)}` : '';
+    setNotice(`${fallback}：已清理 ${released} 项${skipped ? `，跳过 ${skipped} 项` : ''}${freed}`);
+  };
+
+  const syncCacheSummary = (data) => {
+    const bytes = Math.max(0, Number(data?.bytes) || 0);
+    const total = Math.max(0, Number(data?.total) || 0);
+    setCache((current) => ({
+      ...current,
+      total: Math.min(Number(current.total) || 0, total),
+      allTotal: Math.min(Number(current.allTotal ?? current.total) || 0, total),
+      filteredBytes: Math.min(Number(current.filteredBytes) || 0, bytes),
+      bytes,
+    }));
+  };
+
   const deleteCache = (entry) => {
+    if (!entry.sid || !entry.vid) {
+      setError('该缓存缺少剧集标识，无法单独删除，请使用清空缓存');
+      return;
+    }
     if (!window.confirm(`确定删除 ${entry.sid} / ${entry.vid} 的缓存？`)) return;
     const tagQuery = entry.tag ? `?tag=${encodeURIComponent(entry.tag)}` : '';
     runAction(`cache-${cacheKey(entry)}`, () => adminApi(
       `/api/admin/cache/${encodeURIComponent(entry.sid)}/${encodeURIComponent(entry.vid)}/${entry.mode}${tagQuery}`,
       { method: 'DELETE' },
-    ), () => {
+    ), (data) => {
       setSelectedCache((keys) => keys.filter(key => key !== cacheKey(entry)));
+      if (data?.released) {
+        setCache((current) => {
+          const entries = current.entries.filter(item => cacheKey(item) !== cacheKey(entry));
+          const total = Math.max(0, (Number(current.total) || 0) - 1);
+          const allTotal = Math.max(0, (Number(current.allTotal ?? current.total) || 0) - 1);
+          const bytes = Math.max(0, (Number(current.bytes) || 0) - (Number(entry.size) || 0));
+          return {
+            ...current,
+            entries,
+            total,
+            allTotal,
+            bytes,
+            filteredBytes: Math.min(Math.max(0, (Number(current.filteredBytes) || 0) - (Number(entry.size) || 0)), bytes),
+          };
+        });
+        setNotice(`删除缓存完成：已清理 1 项，释放 ${formatBytes(entry.size)}`);
+      } else if (data?.reason === 'streaming' || data?.reason === 'busy') {
+        setError('该缓存正在播放或转码，暂时无法删除');
+      } else {
+        setError('缓存未能删除，请刷新后重试');
+      }
     });
   };
 
@@ -707,21 +751,60 @@ export default function AdminApp() {
     runAction('cache-batch', () => adminApi('/api/admin/cache/batch-delete', {
       method: 'POST',
       body: JSON.stringify({ items: items.map(({ sid, vid, mode, tag, size }) => ({ sid, vid, mode, tag, size })) }),
-    }), () => setSelectedCache([]));
+    }), (data) => {
+      setSelectedCache([]);
+      if (data?.released) {
+        setCache((current) => ({
+          ...current,
+          entries: current.entries.filter(item => !keys.has(cacheKey(item))),
+        }));
+        syncCacheSummary(data);
+      }
+      if (!data?.matched) setNotice('批量删除缓存完成：没有可删除的缓存');
+      else cacheResultNotice(data, '批量删除缓存完成');
+    });
   };
 
   const sweepCache = () => {
-    runAction('sweep', () => adminApi('/api/admin/cache/sweep', { method: 'POST' }));
+    runAction('sweep', () => adminApi('/api/admin/cache/sweep', { method: 'POST' }), (data) => {
+      setNotice(`超额缓存清理完成：剩余 ${data.total} 项 / ${formatBytes(data.bytes)}`);
+    });
   };
 
   const clearCache = (scope) => {
-    if (scope === 'all' && !window.confirm('确定清空全部播放缓存？正在播放或转码中的条目会被跳过。')) return;
     if (scope === 'mode' && cacheMode === 'all') return;
     const payload = scope === 'expired' ? { scope, hours: 168 } : scope === 'mode' ? { scope, mode: cacheMode } : { scope };
-    runAction(`cache-clear-${scope}`, () => adminApi('/api/admin/cache/clear', {
+    const label = scope === 'all' ? '清空缓存完成' : scope === 'expired' ? '清理 7 天前缓存完成' : '清理当前模式缓存完成';
+    const execute = () => runAction(`cache-clear-${scope}`, () => adminApi('/api/admin/cache/clear', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }), () => setSelectedCache([]));
+    }), (data) => {
+      setSelectedCache([]);
+      if (!data?.matched) {
+        setNotice(`${label}：当前没有可清理的缓存`);
+        return;
+      }
+      cacheResultNotice(data, label);
+      if (scope === 'all') {
+        setCache((current) => ({
+          ...current,
+          entries: [],
+          total: 0,
+          filteredBytes: 0,
+          bytes: Math.max(0, Number(data.bytes) || 0),
+        }));
+      } else if (scope === 'mode') {
+        setCache((current) => ({
+          ...current,
+          entries: current.entries.filter(item => item.mode !== payload.mode),
+        }));
+        syncCacheSummary(data);
+      } else {
+        syncCacheSummary(data);
+      }
+    });
+    if (scope === 'all' && !window.confirm('确定清空全部播放缓存？正在播放或转码中的条目会被跳过。')) return;
+    execute();
   };
 
   const cancelJob = (job) => {

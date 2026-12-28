@@ -29,6 +29,7 @@ const { resolveUpdateConfig, createWebUpdater } = require('../src/native/web-upd
 const { waitForHandoffChild, cleanupHandoffFiles } = require('../src/native/update-handoff');
 const { ensureMediaTools } = require('../src/native/media-tools');
 const { transcodeVideoArgs, hlsOutputArgs } = require('../src/native/transcode-options');
+const { cacheBaseOf, parseCacheBase, isValidCacheIdentity } = require('../src/native/cache-files');
 const { directPlaybackUrl, pickReachable, playSourceCandidates, selectPlayCandidate, playHostTarget } = require('../src/native/play-fallback');
 const { fetchPlaySourceStaged, DEFAULT_SOURCE_BUDGET_MS } = require('../src/native/play-source-flow');
 const { isLockedEpisodeFailure, isRetryableSourceFetchFailure } = require('../src/native/source-failure-policy');
@@ -835,12 +836,6 @@ function hasCachedOutput(files) {
   return hasHlsOutput(files) || fs.existsSync(files.final);
 }
 
-function cacheBaseOf(name) {
-  if (name.endsWith('.part.hls')) return name.slice(0, -'.part.hls'.length);
-  if (name.endsWith('.hls')) return name.slice(0, -'.hls'.length);
-  return name.replace(/\.(dec\.mp4|part\.mp4|mp4|json)$/, '');
-}
-
 async function walkCacheDir(dir, out) {
   let entries;
   try {
@@ -879,7 +874,7 @@ async function collectCacheGroups() {
     const full = path.join(CACHE, name);
     if (entry.isDirectory() && /\.(?:part\.)?hls$/.test(name)) {
       const base = cacheBaseOf(name);
-      if (!base) continue;
+      if (!base || !parseCacheBase(base)) continue;
       const group = ensure(base);
       group.paths.push(full);
       const files = [];
@@ -900,7 +895,7 @@ async function collectCacheGroups() {
     }
     if (!entry.isFile() || !/\.(mp4|json)$/.test(name)) continue;
     const base = cacheBaseOf(name);
-    if (!base) continue;
+    if (!base || !parseCacheBase(base)) continue;
     let stat;
     try {
       stat = await fsp.stat(full);
@@ -1022,17 +1017,12 @@ function rememberJobMeta(job, play, duration) {
 async function scanCache() {
   const groups = await collectCacheGroups();
   for (const group of groups.values()) {
-    const name = path.basename(group.base);
-    const split = name.lastIndexOf('_');
-    const left = split > 0 ? name.slice(0, split) : '';
-    const separator = left.indexOf('_');
-    const tag = split > 0 ? name.slice(split + 1) : '';
-    if (left && separator > 0) {
-      group.sid = left.slice(0, separator);
-      group.vid = left.slice(separator + 1);
-      group.mode = tag === DIRECT_VERSION ? 'direct' : 'transcode';
-      group.tag = tag;
-    }
+    const parsed = parseCacheBase(path.basename(group.base));
+    if (!parsed) continue;
+    group.sid = parsed.sid;
+    group.vid = parsed.vid;
+    group.tag = parsed.tag;
+    group.mode = parsed.tag === DIRECT_VERSION ? 'direct' : 'transcode';
     try {
       const meta = JSON.parse(await fsp.readFile(`${group.base}.json`, 'utf8'));
       group.sid = String(meta.sid || group.sid);
@@ -1185,7 +1175,7 @@ function adminJobList() {
 
 async function releaseCachedFiles(sid, vid, mode = 'transcode', tag = '') {
   const resolvedTag = tag ? String(tag) : cacheTag(mode);
-  if (!/^[A-Za-z0-9]{1,40}$/.test(resolvedTag)) return { released: false, reason: 'invalid' };
+  if (!isValidCacheIdentity(sid, vid, resolvedTag)) return { released: false, reason: 'invalid' };
   const files = cacheFiles(sid, vid, mode, resolvedTag);
   if (activeStreams.get(files.base)) return { released: false, reason: 'streaming' };
   if ((hlsSessions.get(files.base) || 0) > Date.now()) return { released: false, reason: 'streaming' };
@@ -3021,7 +3011,7 @@ const server = http.createServer(async (request, response) => {
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/overview') {
-        const cacheEntries = await scanCache();
+        const cacheEntries = (await scanCache()).filter(entry => isValidCacheIdentity(entry.sid, entry.vid, entry.tag));
         const cacheBytes = cacheEntries.reduce((total, entry) => total + entry.size, 0);
         metricsStore.setCacheBytes(cacheBytes);
         const jobRows = adminJobList();
@@ -3263,7 +3253,7 @@ const server = http.createServer(async (request, response) => {
       }
 
       if (request.method === 'GET' && pathname === '/api/admin/cache') {
-        const entries = await scanCache();
+        const entries = (await scanCache()).filter(entry => isValidCacheIdentity(entry.sid, entry.vid, entry.tag));
         await hydrateCacheTitles(entries);
         const bytes = entries.reduce((total, entry) => total + entry.size, 0);
         metricsStore.setCacheBytes(bytes);
@@ -3272,7 +3262,7 @@ const server = http.createServer(async (request, response) => {
 
       if (request.method === 'POST' && pathname === '/api/admin/cache/sweep') {
         await sweepCache();
-        const entries = await scanCache();
+        const entries = (await scanCache()).filter(entry => isValidCacheIdentity(entry.sid, entry.vid, entry.tag));
         const bytes = entries.reduce((total, entry) => total + entry.size, 0);
         metricsStore.setCacheBytes(bytes);
         recordAudit(request, 'cache.sweep', { target: '缓存清理', detail: `清理后剩余 ${entries.length} 项 / ${bytes} 字节` });
@@ -3295,10 +3285,6 @@ const server = http.createServer(async (request, response) => {
           const sid = String(item?.sid || '');
           const vid = String(item?.vid || '');
           const mode = item?.mode === 'direct' ? 'direct' : 'transcode';
-          if (!/^\d{1,30}$/.test(sid) || !/^[A-Za-z0-9_-]{1,80}$/.test(vid)) {
-            skipped += 1;
-            continue;
-          }
           const tag = typeof item?.tag === 'string' ? item.tag : '';
           const result = await releaseCachedFiles(sid, vid, mode, tag);
           if (result.released) {
@@ -3308,7 +3294,7 @@ const server = http.createServer(async (request, response) => {
             skipped += 1;
           }
         }
-        const entries = await scanCache();
+        const entries = (await scanCache()).filter(entry => isValidCacheIdentity(entry.sid, entry.vid, entry.tag));
         const bytes = entries.reduce((total, entry) => total + entry.size, 0);
         metricsStore.setCacheBytes(bytes);
         recordAudit(request, 'cache.delete', { target: `${items.length} 项缓存`, detail: `已清理 ${released} 项，跳过 ${skipped} 项` });
@@ -3319,7 +3305,7 @@ const server = http.createServer(async (request, response) => {
         requireJson(request);
         const body = await readJsonBody(request);
         const scope = ['all', 'expired', 'mode'].includes(body.scope) ? body.scope : 'all';
-        let targets = await scanCache();
+        let targets = (await scanCache()).filter(entry => isValidCacheIdentity(entry.sid, entry.vid, entry.tag));
         let scopeLabel = '全部缓存';
         if (scope === 'mode') {
           const mode = body.mode;
@@ -3346,7 +3332,7 @@ const server = http.createServer(async (request, response) => {
           }
         }
         await sweepCache();
-        const entries = await scanCache();
+        const entries = (await scanCache()).filter(entry => isValidCacheIdentity(entry.sid, entry.vid, entry.tag));
         const bytes = entries.reduce((total, entry) => total + entry.size, 0);
         metricsStore.setCacheBytes(bytes);
         recordAudit(request, 'cache.delete', { target: scopeLabel, detail: `匹配 ${targets.length} 项，已清理 ${released} 项，跳过 ${skipped} 项` });
