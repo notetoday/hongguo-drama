@@ -1777,6 +1777,7 @@ export default function App() {
   const feedAnimRef = useRef(0);
   const pendingReelJumpRef = useRef('');
   const pendingAnchorKeyRef = useRef('');
+  const jumpSeqRef = useRef(0);
   const openEpisodeSeqRef = useRef(0);
   const seriesPromises = useRef(new Map());
   const seriesCache = useRef(new Map());
@@ -2948,12 +2949,14 @@ export default function App() {
       cancelAnimationFrame(feedAnimRef.current);
       feedAnimRef.current = 0;
     }
+    const seq = ++jumpSeqRef.current;
     let attempts = 0;
     const finish = (container) => {
       container.classList.remove('feed-transitioning');
       programmaticJumpRef.current = performance.now() + 260;
     };
     const enforce = (container, remaining) => {
+      if (jumpSeqRef.current !== seq) return;
       const height = container.clientHeight || 1;
       const target = index * height;
       container.scrollTop = target;
@@ -2962,6 +2965,7 @@ export default function App() {
         return;
       }
       requestAnimationFrame(() => {
+        if (jumpSeqRef.current !== seq) return;
         const current = containerRef.current;
         if (!current) return;
         const currentHeight = current.clientHeight || 1;
@@ -2974,6 +2978,7 @@ export default function App() {
       });
     };
     const apply = () => {
+      if (jumpSeqRef.current !== seq) return;
       const container = containerRef.current;
       if (!container) {
         if (attempts < 30) {
@@ -3078,6 +3083,7 @@ export default function App() {
       const container = containerRef.current;
       const height = container?.clientHeight || 0;
       if (container && height > 0) {
+        jumpSeqRef.current += 1;
         container.classList.add('feed-transitioning');
         programmaticJumpRef.current = performance.now() + 400;
         container.scrollTop = anchorIndex * height;
