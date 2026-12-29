@@ -3089,10 +3089,13 @@ export default function App() {
     }
     const pendingKey = pendingReelJumpRef.current;
     if (!pendingKey) return;
-    const index = reels.findIndex((item) => item.key === pendingKey);
     pendingReelJumpRef.current = '';
-    if (index < 0) return;
-    requestAnimationFrame(() => jumpToIndex(index));
+    if (!reels.some((item) => item.key === pendingKey)) return;
+    requestAnimationFrame(() => {
+      const latestIndex = reelsRef.current.findIndex((item) => item.key === pendingKey);
+      if (latestIndex < 0) return;
+      jumpToIndex(latestIndex);
+    });
   }, [reels, jumpToIndex]);
 
   const openEpisode = useCallback(async (sid, epIndex, fallback = {}) => {
