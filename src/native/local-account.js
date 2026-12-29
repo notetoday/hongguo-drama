@@ -599,12 +599,13 @@ function createLocalAccountStore({
     }, current);
     if (!progressEntry) throw accountError('播放进度无效', 'BAD_PROGRESS', 400);
     return mutate(() => {
-      const rest = (Array.isArray(record.history) ? record.history : []).filter(item => item?.sid !== entry.sid);
-      record.history = [entry, ...rest]
-        .sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0))
-        .slice(0, MAX_HISTORY);
-      const progressMap = new Map(Object.entries(record.progress && typeof record.progress === 'object' ? record.progress : {}));
-      progressMap.set(`${entry.sid}:${entry.epIndex}`, progressEntry);
+      record.history = mergeHistory(record.history, [entry], current);
+      const progressMap = new Map(Object.entries(record.progress && typeof record.progress === 'object' && !Array.isArray(record.progress) ? record.progress : {}));
+      const progressKey = `${entry.sid}:${entry.epIndex}`;
+      const existingProgress = progressMap.get(progressKey);
+      if (!existingProgress || progressEntry.updatedAt >= Number(existingProgress.updatedAt || 0)) {
+        progressMap.set(progressKey, progressEntry);
+      }
       record.progress = trimProgress(progressMap);
       record.updatedAt = current;
       return historyOf(record);

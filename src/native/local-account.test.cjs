@@ -183,6 +183,33 @@ test('local account syncs history and progress by latest timestamp', () => {
   assert.ok(store.authenticate(token));
 });
 
+test('local account keeps newer progress when an older device reports after cross-device sync', () => {
+  const { store } = tempStore();
+  const { account } = store.register({ username: 'sync_regression', password: 'secret123' });
+  store.syncHistory(account.id, {
+    history: [{ sid: '2001', epIndex: 5, title: '最新进度', total: 30, time: 420, duration: 600, updatedAt: 5000 }],
+    progress: { '2001:5': { time: 420, duration: 600, updatedAt: 5000 } },
+  });
+  const stale = store.recordProgress(account.id, {
+    entry: { sid: '2001', epIndex: 5, title: '旧设备进度', total: 30, time: 120, duration: 600, updatedAt: 3000 },
+    progress: { time: 120, duration: 600, updatedAt: 3000 },
+  });
+  assert.equal(stale.history[0].epIndex, 5);
+  assert.equal(stale.history[0].title, '最新进度');
+  assert.equal(stale.history[0].time, 420);
+  assert.equal(stale.progress['2001:5'].time, 420);
+  assert.equal(stale.progress['2001:5'].updatedAt, 5000);
+
+  const newer = store.recordProgress(account.id, {
+    entry: { sid: '2001', epIndex: 6, title: '新设备进度', total: 30, time: 50, duration: 600, updatedAt: 6000 },
+    progress: { time: 50, duration: 600, updatedAt: 6000 },
+  });
+  assert.equal(newer.history[0].epIndex, 6);
+  assert.equal(newer.history[0].title, '新设备进度');
+  assert.equal(newer.progress['2001:5'].time, 420);
+  assert.equal(newer.progress['2001:6'].time, 50);
+});
+
 test('local account admin lists accounts, revokes sessions and deletes accounts', () => {
   const { store } = tempStore();
   const first = store.register({ username: 'alice_user', password: 'secret123' });

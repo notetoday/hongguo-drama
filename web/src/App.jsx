@@ -1798,6 +1798,7 @@ export default function App() {
   const accountOpenRef = useRef(false);
   const progressRef = useRef(readStore('hg-progress', {}));
   const accountRef = useRef(null);
+  const accountDataSeqRef = useRef(0);
 
   useEffect(() => {
     reelsRef.current = reels;
@@ -1979,22 +1980,53 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(''), 2200);
   }, []);
 
-  const applyAccountData = useCallback((data) => {
+  const applyAccountData = useCallback((data, expectedSeq) => {
+    if (expectedSeq !== undefined && expectedSeq !== accountDataSeqRef.current) return false;
     const nextHistory = Array.isArray(data?.history) ? data.history : [];
     const nextProgress = data?.progress && typeof data.progress === 'object' && !Array.isArray(data.progress) ? data.progress : {};
     historyRef.current = nextHistory;
     progressRef.current = nextProgress;
     setHistory(nextHistory);
+    return true;
   }, []);
+
+  const refreshAccountHistory = useCallback(async () => {
+    if (!accountRef.current) return;
+    const seq = ++accountDataSeqRef.current;
+    try {
+      const data = await api('/api/account/history');
+      applyAccountData(data, seq);
+    } catch (error) {
+      if (error.status === 401) {
+        accountRef.current = null;
+        setAccount(null);
+      }
+    }
+  }, [applyAccountData]);
+
+  const openHistory = useCallback(() => {
+    setBrowse(null);
+    setHistoryOpen(true);
+    refreshAccountHistory();
+  }, [refreshAccountHistory]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshAccountHistory();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [refreshAccountHistory]);
 
   const syncGuestHistory = useCallback(async () => {
     const guestHistory = readStore('hg-history', []);
     const guestProgress = readStore('hg-progress', {});
+    const seq = ++accountDataSeqRef.current;
     const data = await api('/api/account/history/sync', {
       method: 'POST',
       body: JSON.stringify({ history: guestHistory, progress: guestProgress }),
     });
-    applyAccountData(data);
+    applyAccountData(data, seq);
     writeStore('hg-history', []);
     writeStore('hg-progress', {});
     return data;
@@ -2037,10 +2069,13 @@ export default function App() {
     if (historyOpenRef.current) setHistory(trimmed);
 
     if (accountRef.current) {
+      const seq = ++accountDataSeqRef.current;
       api('/api/account/history/progress', {
         method: 'POST',
         keepalive: true,
         body: JSON.stringify({ entry, progress: progressEntry }),
+      }).then((data) => {
+        applyAccountData(data, seq);
       }).catch((error) => {
         if (error.status === 401) {
           accountRef.current = null;
@@ -2052,13 +2087,14 @@ export default function App() {
     }
     writeStore('hg-progress', progress);
     writeStore('hg-history', trimmed);
-  }, [showToast]);
+  }, [applyAccountData, showToast]);
 
   const clearHistory = useCallback(async () => {
     if (accountRef.current) {
+      const seq = ++accountDataSeqRef.current;
       try {
         const data = await api('/api/account/history', { method: 'DELETE' });
-        applyAccountData(data);
+        applyAccountData(data, seq);
         showToast('观看记录已清空');
       } catch (error) {
         if (error.status === 401) {
@@ -3740,7 +3776,7 @@ export default function App() {
           <button
             type="button"
             className={historyOpen ? 'active' : ''}
-            onClick={() => { setBrowse(null); setHistoryOpen(true); }}
+            onClick={openHistory}
           >
             观看记录
           </button>
@@ -3776,7 +3812,7 @@ export default function App() {
           <button type="button" className="search-entry" aria-label="搜索" onClick={openSearch}>
             <SearchIcon />
           </button>
-          <button type="button" className="search-entry" aria-label="观看记录" onClick={() => { setBrowse(null); setHistoryOpen(true); }}>
+          <button type="button" className="search-entry" aria-label="观看记录" onClick={openHistory}>
             <HistoryIcon />
           </button>
           <button
@@ -4083,7 +4119,7 @@ export default function App() {
                     <button
                       type="button"
                       className="account-secondary"
-                      onClick={() => { setAccountOpen(false); setBrowse(null); setHistoryOpen(true); }}
+                      onClick={() => { setAccountOpen(false); openHistory(); }}
                     >
                       查看观看记录
                     </button>
