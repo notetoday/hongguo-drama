@@ -2646,16 +2646,21 @@ export default function App() {
         prevReel = makeSeriesReel(prevSid, prevSeries, lastEp, prevSeason);
       }
       if (!prevReel) return null;
-      if (reelsRef.current.some((item) => item.key === prevReel.key)) return prevReel;
-      pendingAnchorKeyRef.current = reel.key;
-      setReels((prev) => {
-        if (prev.some((item) => item.key === prevReel.key)) return prev;
-        const at = prev.findIndex((item) => item.key === reel.key);
-        if (at < 0) return prev;
-        const copy = prev.slice();
-        copy.splice(at, 0, prevReel);
-        return copy;
-      });
+      const list = reelsRef.current;
+      if (list.some((item) => item.key === prevReel.key)) return prevReel;
+      const anchorIndex = activeIndexRef.current;
+      const anchorKey = list[anchorIndex]?.key;
+      if (!anchorKey || anchorKey !== reel.key) return null;
+      const at = list.findIndex((item) => item.key === reel.key);
+      if (at < 0) return null;
+      const nextList = list.slice();
+      nextList.splice(at, 0, prevReel);
+      const nextActiveIndex = anchorIndex + (at <= anchorIndex ? 1 : 0);
+      reelsRef.current = nextList;
+      activeIndexRef.current = nextActiveIndex;
+      pendingAnchorKeyRef.current = anchorKey;
+      setActiveIndex(nextActiveIndex);
+      setReels(nextList);
       syncCommentCount(prevReel);
       return prevReel;
     })().catch(() => null).finally(() => {
@@ -2794,8 +2799,9 @@ export default function App() {
   useEffect(() => {
     if (!activeKey || isSuspended) return;
     const current = reelsRef.current.find((item) => item.key === activeKey);
-    if (current) {
-      ensureNextEpisodeReel(current);
+    if (!current) return;
+    ensureNextEpisodeReel(current);
+    if (activeIndexRef.current === reelsRef.current.indexOf(current)) {
       prefetchPreviousEpisode(current);
     }
   }, [activeKey, activeReel?.total, activeReel?.epIndex, isSuspended, ensureNextEpisodeReel, prefetchPreviousEpisode]);
@@ -3059,21 +3065,26 @@ export default function App() {
     });
   }, [jumpToIndex, patchReel]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const anchorKey = pendingAnchorKeyRef.current;
     if (anchorKey) {
-      const anchorIndex = reels.findIndex((item) => item.key === anchorKey);
       pendingAnchorKeyRef.current = '';
+      const anchorIndex = reels.findIndex((item) => item.key === anchorKey);
       if (anchorIndex < 0) return;
-      activeIndexRef.current = anchorIndex;
-      setActiveIndex((prev) => (prev === anchorIndex ? prev : anchorIndex));
-      requestAnimationFrame(() => {
-        const container = containerRef.current;
-        const height = container?.clientHeight || 0;
-        if (!container || height <= 0) return;
+      if (activeIndexRef.current !== anchorIndex) {
+        activeIndexRef.current = anchorIndex;
+        setActiveIndex(anchorIndex);
+      }
+      const container = containerRef.current;
+      const height = container?.clientHeight || 0;
+      if (container && height > 0) {
+        container.classList.add('feed-transitioning');
         programmaticJumpRef.current = performance.now() + 400;
         container.scrollTop = anchorIndex * height;
-      });
+        window.setTimeout(() => {
+          container.classList.remove('feed-transitioning');
+        }, 120);
+      }
       return;
     }
     const pendingKey = pendingReelJumpRef.current;
