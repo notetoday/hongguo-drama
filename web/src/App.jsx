@@ -1776,6 +1776,7 @@ export default function App() {
   const programmaticJumpRef = useRef(0);
   const feedAnimRef = useRef(0);
   const pendingReelJumpRef = useRef('');
+  const pendingAnchorKeyRef = useRef('');
   const openEpisodeSeqRef = useRef(0);
   const seriesPromises = useRef(new Map());
   const seriesCache = useRef(new Map());
@@ -1784,6 +1785,7 @@ export default function App() {
   const warmedEpisodes = useRef(new Set());
   const preparing = useRef(new Set());
   const ensuringNextRef = useRef(new Map());
+  const ensuringPreviousRef = useRef(new Map());
   const nextReelKeyRef = useRef(new Map());
   const commentCountsRef = useRef(new Map());
   const commentCountPending = useRef(new Set());
@@ -2457,6 +2459,14 @@ export default function App() {
     return ordered[index + 1];
   }, [familySeasons]);
 
+  const findPrevSeason = useCallback(async (reel) => {
+    const ordered = await familySeasons(reel);
+    if (ordered.length < 2) return null;
+    const index = ordered.findIndex((season) => String(season.sid) === String(reel.sid));
+    if (index <= 0) return null;
+    return ordered[index - 1];
+  }, [familySeasons]);
+
   const pollPlay = useCallback((key, sid, vid) => {
     if (pollers.current.has(key)) return;
     let failures = 0;
@@ -2607,6 +2617,63 @@ export default function App() {
     }
   }, [ensureNextEpisodeReel, prepareReel]);
 
+  const ensurePreviousEpisodeReel = useCallback(async (reel) => {
+    if (!reel?.sid || !reel.epIndex) return null;
+    const hasPrevEpisode = reel.epIndex > 1;
+    const prevKey = hasPrevEpisode ? `${reel.sid}:${reel.epIndex - 1}` : `${reel.sid}:season-prev`;
+    if (hasPrevEpisode) {
+      const existing = reelsRef.current.find((item) => item.key === prevKey);
+      if (existing) return existing;
+    }
+    if (ensuringPreviousRef.current.has(prevKey)) return ensuringPreviousRef.current.get(prevKey);
+    const promise = (async () => {
+      let prevReel = null;
+      if (hasPrevEpisode) {
+        const series = seriesCache.current.get(String(reel.sid)) || await loadSeries(String(reel.sid));
+        const prevEp = reel.epIndex - 1;
+        if (!series?.episodes?.[prevEp - 1]) return null;
+        if (series.episodes[prevEp - 1].webAvailable === false) return null;
+        prevReel = makeSeriesReel(reel.sid, series, prevEp, reel);
+      } else {
+        const prevSeason = await findPrevSeason(reel);
+        if (!prevSeason) return null;
+        const prevSid = String(prevSeason.sid);
+        const prevSeries = seriesCache.current.get(prevSid) || await loadSeries(prevSid);
+        const total = Number(prevSeries?.total ?? prevSeason.total) || 0;
+        if (!total || !prevSeries?.episodes?.length) return null;
+        const lastEp = Math.min(total, prevSeries.episodes.length);
+        if (prevSeries.episodes[lastEp - 1]?.webAvailable === false) return null;
+        prevReel = makeSeriesReel(prevSid, prevSeries, lastEp, prevSeason);
+      }
+      if (!prevReel) return null;
+      if (reelsRef.current.some((item) => item.key === prevReel.key)) return prevReel;
+      pendingAnchorKeyRef.current = reel.key;
+      setReels((prev) => {
+        if (prev.some((item) => item.key === prevReel.key)) return prev;
+        const at = prev.findIndex((item) => item.key === reel.key);
+        if (at < 0) return prev;
+        const copy = prev.slice();
+        copy.splice(at, 0, prevReel);
+        return copy;
+      });
+      syncCommentCount(prevReel);
+      return prevReel;
+    })().catch(() => null).finally(() => {
+      if (ensuringPreviousRef.current.get(prevKey) === promise) ensuringPreviousRef.current.delete(prevKey);
+    });
+    ensuringPreviousRef.current.set(prevKey, promise);
+    return promise;
+  }, [findPrevSeason, loadSeries, syncCommentCount]);
+
+  const prefetchPreviousEpisode = useCallback(async (reel) => {
+    if (!reel?.sid || !reel.epIndex) return;
+    const prevReel = await ensurePreviousEpisodeReel(reel);
+    if (!prevReel?.key) return;
+    if (!prevReel.play || !['ready', 'processing', 'queued'].includes(prevReel.play.status)) {
+      prepareReel(prevReel.key, false, false, prevReel, true);
+    }
+  }, [ensurePreviousEpisodeReel, prepareReel]);
+
   const retryReel = useCallback((item) => {
     autoRetriedRef.current.delete(`${item.key}:${item.vid || ''}`);
     if (PLAY_MODE === 'direct') PLAY_MODE = 'transcode';
@@ -2727,8 +2794,11 @@ export default function App() {
   useEffect(() => {
     if (!activeKey || isSuspended) return;
     const current = reelsRef.current.find((item) => item.key === activeKey);
-    if (current) ensureNextEpisodeReel(current);
-  }, [activeKey, activeReel?.total, activeReel?.epIndex, isSuspended, ensureNextEpisodeReel]);
+    if (current) {
+      ensureNextEpisodeReel(current);
+      prefetchPreviousEpisode(current);
+    }
+  }, [activeKey, activeReel?.total, activeReel?.epIndex, isSuspended, ensureNextEpisodeReel, prefetchPreviousEpisode]);
 
   useEffect(() => {
     if (!activeKey || isSuspended) return undefined;
@@ -2990,6 +3060,22 @@ export default function App() {
   }, [jumpToIndex, patchReel]);
 
   useEffect(() => {
+    const anchorKey = pendingAnchorKeyRef.current;
+    if (anchorKey) {
+      const anchorIndex = reels.findIndex((item) => item.key === anchorKey);
+      pendingAnchorKeyRef.current = '';
+      if (anchorIndex < 0) return;
+      activeIndexRef.current = anchorIndex;
+      setActiveIndex((prev) => (prev === anchorIndex ? prev : anchorIndex));
+      requestAnimationFrame(() => {
+        const container = containerRef.current;
+        const height = container?.clientHeight || 0;
+        if (!container || height <= 0) return;
+        programmaticJumpRef.current = performance.now() + 400;
+        container.scrollTop = anchorIndex * height;
+      });
+      return;
+    }
     const pendingKey = pendingReelJumpRef.current;
     if (!pendingKey) return;
     const index = reels.findIndex((item) => item.key === pendingKey);
