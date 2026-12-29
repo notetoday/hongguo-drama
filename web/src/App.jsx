@@ -1787,6 +1787,9 @@ export default function App() {
   const nextReelKeyRef = useRef(new Map());
   const commentCountsRef = useRef(new Map());
   const commentCountPending = useRef(new Set());
+  const commentPageCacheRef = useRef(new Map());
+  const commentPagePendingRef = useRef(new Map());
+  const prefetchedCommentKeysRef = useRef(new Set());
   const commentsListRef = useRef(null);
   const loadMoreCommentsRef = useRef(null);
   const pollers = useRef(new Map());
@@ -2309,6 +2312,48 @@ export default function App() {
     }));
   }, []);
 
+  const fetchCommentPage = useCallback((sid, vid, cursor = '') => {
+    if (!/^\d{6,30}$/.test(String(sid || '')) || !/^\d{6,30}$/.test(String(vid || ''))) {
+      return Promise.resolve({ comments: [], total: null, nextCursor: null, hasMore: false, notice: '' });
+    }
+    const pageKey = `${sid}:${vid}:${cursor}`;
+    const cached = commentPageCacheRef.current.get(pageKey);
+    if (cached) return Promise.resolve(cached);
+    const inFlight = commentPagePendingRef.current.get(pageKey);
+    if (inFlight) return inFlight;
+    const query = `limit=30${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const promise = api(`/api/comments/${sid}/${vid}?${query}`)
+      .then((data) => {
+        const total = data.total == null ? null : Number(data.total);
+        const validTotal = Number.isFinite(total) && total >= 0 ? total : null;
+        const nextCursor = typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null;
+        const page = {
+          comments: mapRemoteComments(data.comments),
+          notice: data.notice || '',
+          total: validTotal,
+          nextCursor,
+          hasMore: data.hasMore === true && nextCursor != null,
+        };
+        commentPageCacheRef.current.set(pageKey, page);
+        if (page.total != null) commentCountsRef.current.set(`${sid}:${vid}`, page.total);
+        return page;
+      })
+      .finally(() => {
+        commentPagePendingRef.current.delete(pageKey);
+      });
+    commentPagePendingRef.current.set(pageKey, promise);
+    return promise;
+  }, []);
+
+  const prefetchComments = useCallback((sid, vid) => {
+    const targetKey = `${sid}:${vid}`;
+    if (prefetchedCommentKeysRef.current.has(targetKey)) return;
+    prefetchedCommentKeysRef.current.add(targetKey);
+    fetchCommentPage(sid, vid).catch(() => {
+      prefetchedCommentKeysRef.current.delete(targetKey);
+    });
+  }, [fetchCommentPage]);
+
   const syncCommentCount = useCallback((reel) => {
     if (!reel || !/^\d{6,30}$/.test(String(reel.sid || '')) || !/^\d{6,30}$/.test(String(reel.vid || ''))) return;
     if (reel.commentCount != null) return;
@@ -2319,19 +2364,16 @@ export default function App() {
     }
     if (commentCountPending.current.has(cacheKey)) return;
     commentCountPending.current.add(cacheKey);
-    api(`/api/comments/${reel.sid}/${reel.vid}?limit=1`)
-      .then((data) => {
-        if (data.total == null) return;
-        const total = Number(data.total);
-        if (!Number.isFinite(total) || total < 0) return;
-        commentCountsRef.current.set(cacheKey, total);
-        patchReel(reel.key, { commentCount: total });
+    fetchCommentPage(reel.sid, reel.vid)
+      .then((page) => {
+        if (page.total == null) return;
+        patchReel(reel.key, { commentCount: page.total });
       })
       .catch(() => {})
       .finally(() => {
         commentCountPending.current.delete(cacheKey);
       });
-  }, [patchReel]);
+  }, [fetchCommentPage, patchReel]);
 
   const loadSeries = useCallback((sid) => {
     if (seriesPromises.current.has(sid)) return seriesPromises.current.get(sid);
@@ -2472,6 +2514,7 @@ export default function App() {
         });
         syncCommentCount({ ...reel, vid });
       }
+      prefetchComments(reel.sid, vid);
       const target = series?.episodes?.[reel.epIndex - 1];
       if (target && target.webAvailable === false) {
         patchReel(key, { play: { status: 'error', error: '该集需在官方 App 观看' } });
@@ -2491,7 +2534,7 @@ export default function App() {
     } finally {
       preparing.current.delete(key);
     }
-  }, [loadSeries, patchReel, pollPlay, syncCommentCount]);
+  }, [loadSeries, patchReel, pollPlay, prefetchComments, syncCommentCount]);
 
   const ensureNextEpisodeReel = useCallback(async (reel) => {
     if (!reel?.sid || !reel.total) return null;
@@ -3189,65 +3232,60 @@ export default function App() {
       reel, comments: stored, draft: '', loading: true, loadingMore: false,
       notice: '', total: null, cursor: null, hasMore: false,
     });
-    if (!/^\d{6,30}$/.test(String(reel.vid || ''))) {
+    const requestVid = reel.vid;
+    if (!/^\d{6,30}$/.test(String(requestVid || ''))) {
       setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false } : sheet));
       return;
     }
-    api(`/api/comments/${reel.sid}/${reel.vid}?limit=30`)
-      .then((data) => {
-        const remote = mapRemoteComments(data.comments);
-        const total = data.total == null ? null : Number(data.total);
-        const validTotal = Number.isFinite(total) && total >= 0 ? total : null;
-        const nextCursor = typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null;
-        const hasMore = data.hasMore === true && nextCursor != null;
-        if (validTotal != null) {
-          commentCountsRef.current.set(`${reel.sid}:${reel.vid}`, validTotal);
-          patchReel(reel.key, { commentCount: validTotal });
-        }
+    fetchCommentPage(reel.sid, requestVid)
+      .then((page) => {
+        if (page.total != null) patchReel(reel.key, { commentCount: page.total });
         setCommentsSheet((sheet) => {
           if (!sheet || sheet.reel.key !== reel.key) return sheet;
           const locals = readStore(`hg-comments:${reel.key}`, []);
+          const seen = new Set(locals.map((item) => item.id));
           return {
-            ...sheet, loading: false, loadingMore: false, comments: [...locals, ...remote],
-            notice: data.notice || '', total: validTotal ?? remote.length, cursor: nextCursor, hasMore,
+            ...sheet,
+            loading: false,
+            loadingMore: false,
+            comments: [...locals, ...page.comments.filter((item) => !seen.has(item.id))],
+            notice: page.notice,
+            total: page.total ?? page.comments.length,
+            cursor: page.nextCursor,
+            hasMore: page.hasMore,
           };
         });
       })
       .catch(() => {
         setCommentsSheet((sheet) => (sheet && sheet.reel.key === reel.key ? { ...sheet, loading: false, loadingMore: false } : sheet));
       });
-  }, [patchReel]);
+  }, [fetchCommentPage, patchReel]);
 
   const loadMoreComments = useCallback(() => {
     const sheet = commentsSheet;
     if (!sheet || sheet.loadingMore || !sheet.hasMore || !sheet.cursor) return;
     const { reel, cursor } = sheet;
     setCommentsSheet((current) => (current && current.reel.key === reel.key ? { ...current, loadingMore: true } : current));
-    api(`/api/comments/${reel.sid}/${reel.vid}?limit=30&cursor=${encodeURIComponent(cursor)}`)
-      .then((data) => {
-        const remote = mapRemoteComments(data.comments);
-        const total = data.total == null ? null : Number(data.total);
-        const validTotal = Number.isFinite(total) && total >= 0 ? total : null;
-        const nextCursor = typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null;
-        const hasMore = data.hasMore === true && nextCursor != null;
+    fetchCommentPage(reel.sid, reel.vid, cursor)
+      .then((page) => {
         setCommentsSheet((current) => {
           if (!current || current.reel.key !== reel.key) return current;
           const seen = new Set(current.comments.map((item) => item.id));
           return {
             ...current,
             loadingMore: false,
-            comments: [...current.comments, ...remote.filter((item) => !seen.has(item.id))],
-            total: validTotal ?? current.total,
-            cursor: nextCursor,
-            hasMore,
-            notice: data.notice || current.notice,
+            comments: [...current.comments, ...page.comments.filter((item) => !seen.has(item.id))],
+            total: page.total ?? current.total,
+            cursor: page.nextCursor,
+            hasMore: page.hasMore,
+            notice: page.notice || current.notice,
           };
         });
       })
       .catch(() => {
         setCommentsSheet((current) => (current && current.reel.key === reel.key ? { ...current, loadingMore: false } : current));
       });
-  }, [commentsSheet]);
+  }, [commentsSheet, fetchCommentPage]);
   loadMoreCommentsRef.current = loadMoreComments;
 
   const handleCommentsScroll = useCallback((event) => {

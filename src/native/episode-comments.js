@@ -17,7 +17,8 @@ const USER_AGENT =
 const FALLBACK_NOTICE = '评论接口暂时无法加载更多评论，仅展示官网预览的部分评论，请稍后重试。';
 const MAX_LIMIT = 30;
 const MAX_CURSOR_LENGTH = 8192;
-const REQUEST_TIMEOUT = 20000;
+const REQUEST_TIMEOUT = 6000;
+const FALLBACK_DELAY_MS = 2000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const CACHE_TTL = 60 * 1000;
 const CACHE_MAX = 128;
@@ -194,12 +195,14 @@ function parseAppPage(payload, seriesId, episodeId, previousOffset) {
 }
 
 async function fetchAppPage({ seriesId, episodeId, cursor, limit, post }) {
-  const key = `${seriesId}:${episodeId}:${limit}:${cursor}`;
+  const key = `${seriesId}:${episodeId}:${cursor}`;
   const cached = cacheGet(key);
   if (cached) return cached;
   if (pending.has(key)) return pending.get(key);
   const request = (async () => {
-    const payload = await requestAppPage({ seriesId, episodeId, cursor, count: limit, post });
+    // Always request the max page size so comment-count and comment-list
+    // requests share one cached first page and one upstream call.
+    const payload = await requestAppPage({ seriesId, episodeId, cursor, count: MAX_LIMIT, post });
     return parseAppPage(payload, seriesId, episodeId, parseCursor(cursor).offset);
   })();
   pending.set(key, request);
@@ -213,7 +216,7 @@ async function fetchAppPage({ seriesId, episodeId, cursor, limit, post }) {
 }
 
 async function fetchPublicComments(seriesId, episodeId, limit) {
-  const details = await fetchPublicDetails(seriesId, episodeId);
+  const details = await fetchPublicDetails(seriesId, episodeId, { reviewsLimit: MAX_LIMIT });
   if (!details.success) return details;
   const seen = new Set();
   const items = [];
@@ -245,28 +248,68 @@ async function fetchPublicComments(seriesId, episodeId, limit) {
   };
 }
 
+function officialResult(seriesId, episodeId, page, limit) {
+  return {
+    success: true,
+    series_id: seriesId,
+    episode_id: episodeId,
+    items: page.items.slice(0, limit),
+    total: page.total,
+    next_cursor: page.has_more ? page.next_cursor : null,
+    has_more: page.has_more,
+    source_limited: false,
+    notice: '',
+  };
+}
+
+async function fetchPageWithFallback({ seriesId, episodeId, cursor, limit, post, delay }) {
+  let timer;
+  let fallbackPromise = null;
+  const fallback = () => {
+    if (!fallbackPromise) {
+      fallbackPromise = fetchPublicComments(seriesId, episodeId, limit)
+        .catch(() => ({ success: false, error: '评论加载失败' }));
+    }
+    return fallbackPromise;
+  };
+  try {
+    const official = fetchAppPage({ seriesId, episodeId, cursor, limit, post })
+      .then((page) => officialResult(seriesId, episodeId, page, limit))
+      .catch(() => fallback());
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        fallback().then(resolve);
+      }, delay);
+    });
+    return await Promise.race([official, timeout]);
+  } catch {
+    return fallback();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchEpisodeComments(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return { success: false, error: '评论请求无效' };
-  const { seriesId, episodeId, cursor = null, limit = 30, post = axios.post } = options;
+  const {
+    seriesId, episodeId, cursor = null, limit = 30, post = axios.post,
+    allowFallbackDelay = false, fallbackDelayMs = FALLBACK_DELAY_MS,
+  } = options;
   if (!validId(seriesId) || !validId(episodeId) ||
       !Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
     return { success: false, error: '评论请求编号或条数无效' };
   }
   const parsedCursor = parseCursor(cursor);
   if (!parsedCursor) return { success: false, error: '评论游标无效' };
+  if (allowFallbackDelay && !parsedCursor.value) {
+    const delay = Number.isFinite(Number(fallbackDelayMs))
+      ? Math.max(0, Number(fallbackDelayMs))
+      : FALLBACK_DELAY_MS;
+    return fetchPageWithFallback({ seriesId, episodeId, cursor: '', limit, post, delay });
+  }
   try {
     const page = await fetchAppPage({ seriesId, episodeId, cursor: parsedCursor.value, limit, post });
-    return {
-      success: true,
-      series_id: seriesId,
-      episode_id: episodeId,
-      items: page.items.slice(0, limit),
-      total: page.total,
-      next_cursor: page.has_more ? page.next_cursor : null,
-      has_more: page.has_more,
-      source_limited: false,
-      notice: '',
-    };
+    return officialResult(seriesId, episodeId, page, limit);
   } catch {
     return fetchPublicComments(seriesId, episodeId, limit);
   }

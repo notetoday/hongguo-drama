@@ -3800,7 +3800,10 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'GET' && commentsMatch) {
       const limit = Math.max(1, Math.min(30, Number(url.searchParams.get('limit') || 30)));
       const cursor = url.searchParams.get('cursor');
-      const data = await fetchEpisodeComments({ seriesId: commentsMatch[1], episodeId: commentsMatch[2], limit, cursor });
+      const data = await fetchEpisodeComments({
+        seriesId: commentsMatch[1], episodeId: commentsMatch[2], limit, cursor,
+        allowFallbackDelay: !cursor,
+      });
       if (!data.success) throw fail(data.error || '评论加载失败', 502, 'COMMENTS_FAILED');
       return sendJson(response, 200, {
         success: true,

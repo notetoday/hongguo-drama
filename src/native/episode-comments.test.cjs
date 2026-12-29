@@ -197,5 +197,51 @@ function usePublicFallback() {
   assert.equal(empty.total, 0);
   assert.equal(empty.source_limited, false, 'an empty official page is a valid result, not a fallback');
 
+  clearEpisodeCommentsCache();
+  const sharedEpisode = nextEpisodeId();
+  const sharedPost = respondingPost(() => appPayload({
+    group: sharedEpisode,
+    rows: Array.from({ length: 30 }, (_, index) => row(`shared-${index}`, `共享评论${index}`, { group: sharedEpisode })),
+    total: 1234,
+    hasMore: false,
+  }));
+  const countPage = await fetchEpisodeComments({ seriesId, episodeId: sharedEpisode, limit: 1, post: sharedPost });
+  assert.equal(countPage.total, 1234);
+  assert.equal(postCalls[postCalls.length - 1].body.count, 30, 'count requests fetch the full shared page');
+  const callsBeforeList = postCalls.length;
+  const listPage = await fetchEpisodeComments({ seriesId, episodeId: sharedEpisode, limit: 30, post: sharedPost });
+  assert.equal(listPage.items.length, 30);
+  assert.equal(postCalls.length, callsBeforeList, 'comment list reuses the cached first page from count lookup');
+
+  clearEpisodeCommentsCache();
+  const slowEpisode = nextEpisodeId();
+  usePublicFallback();
+  let releaseSlow;
+  const slowStarted = Date.now();
+  const slow = await fetchEpisodeComments({
+    seriesId, episodeId: slowEpisode, limit: 30,
+    allowFallbackDelay: true, fallbackDelayMs: 40,
+    post: () => new Promise((resolve) => { releaseSlow = resolve; }),
+  });
+  assert.equal(slow.success, true);
+  assert.equal(slow.source_limited, true);
+  assert.equal(slow.items[0].content, '公开评论');
+  assert.ok(Date.now() - slowStarted < 1500, 'slow official response must race the public preview');
+  if (releaseSlow) releaseSlow({ status: 200, data: '{}' });
+
+  clearEpisodeCommentsCache();
+  const failedFastEpisode = nextEpisodeId();
+  usePublicFallback();
+  let failFastCalls = 0;
+  const failedFast = await fetchEpisodeComments({
+    seriesId, episodeId: failedFastEpisode, limit: 30,
+    allowFallbackDelay: true, fallbackDelayMs: 40,
+    post: async () => { failFastCalls += 1; throw new Error('boom'); },
+  });
+  assert.equal(failedFast.success, true);
+  assert.equal(failedFast.source_limited, true);
+  assert.ok(failFastCalls >= 1);
+  assert.equal(failedFast.items[0].content, '公开评论');
+
   console.log('episode comments: validation, official pagination, cursor guards, cache and public fallback passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
