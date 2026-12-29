@@ -222,6 +222,7 @@ export default function AdminApp() {
   const [accountDetail, setAccountDetail] = useState(null);
   const [banTarget, setBanTarget] = useState(null);
   const [passwordTarget, setPasswordTarget] = useState(null);
+  const [upgradeTarget, setUpgradeTarget] = useState(null);
   const [cache, setCache] = useState({ entries: [], total: 0, allTotal: 0, bytes: 0, filteredBytes: 0, maxBytes: 0, page: 1, pageSize: 20 });
   const [cacheQueryDraft, setCacheQueryDraft] = useState('');
   const [cacheQuery, setCacheQuery] = useState('');
@@ -1013,7 +1014,14 @@ export default function AdminApp() {
   const upgradeWeb = () => {
     if (actionBusy) return;
     const latest = updateData?.check?.latestVersion || updateData?.currentVersion || '';
-    if (!window.confirm(`确定升级到 v${latest}？升级会拉取代码、安装依赖、构建前端并重启服务。`)) return;
+    setUpgradeTarget({ version: latest });
+  };
+
+  const confirmUpgradeWeb = () => {
+    if (actionBusy || !upgradeTarget) return;
+    const latest = upgradeTarget.version || updateData?.currentVersion || '';
+    if (!latest) return;
+    setUpgradeTarget(null);
     setActionBusy('update-upgrade');
     setError('');
     setNotice('正在准备升级…');
@@ -2180,6 +2188,26 @@ export default function AdminApp() {
                 {actionBusy === 'ban' ? '处理中…' : '确认封禁'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {upgradeTarget && (
+        <div className="admin-modal-backdrop" role="dialog" aria-modal="true" aria-label="确认在线升级">
+          <div className="admin-modal admin-modal-small">
+            <div className="admin-modal-head">
+              <h2>确认在线升级</h2>
+              <button type="button" className="admin-secondary small" disabled={!!actionBusy} onClick={() => setUpgradeTarget(null)}>关闭</button>
+            </div>
+            <p className="admin-muted">
+              确定升级到 v{upgradeTarget.version}？升级会拉取代码、安装依赖、构建前端并重启服务，期间页面可能短暂断开。
+            </p>
+            <div className="admin-actions admin-modal-actions">
+              <button type="button" className="admin-secondary" disabled={!!actionBusy} onClick={() => setUpgradeTarget(null)}>取消</button>
+              <button type="button" className="admin-primary" disabled={!!actionBusy} onClick={confirmUpgradeWeb}>
+                {actionBusy === 'update-upgrade' ? '升级中…' : '确认升级'}
+              </button>
+            </div>
           </div>
         </div>
       )}
