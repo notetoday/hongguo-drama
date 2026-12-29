@@ -2575,14 +2575,15 @@ export default function App() {
         const nextSeries = seriesCache.current.get(nextSid) || await loadSeries(nextSid);
         if (!nextSeries?.episodes?.length) return null;
         const nextReel = makeSeriesReel(nextSid, nextSeries, 1, reel);
-        setReels((prev) => {
-          if (prev.some((item) => item.key === seasonKey)) return prev;
-          const at = prev.findIndex((item) => item.key === reel.key);
-          if (at < 0) return prev;
-          const copy = prev.slice();
-          copy.splice(at + 1, 0, nextReel);
-          return copy;
-        });
+        const list = reelsRef.current;
+        if (list[activeIndexRef.current]?.key !== reel.key) return null;
+        if (list.some((item) => item.key === seasonKey)) return nextReel;
+        const at = list.findIndex((item) => item.key === reel.key);
+        if (at < 0) return null;
+        const nextList = list.slice();
+        nextList.splice(at + 1, 0, nextReel);
+        reelsRef.current = nextList;
+        setReels(nextList);
         nextReelKeyRef.current.set(reel.key, seasonKey);
         return nextReel;
       }
@@ -2592,14 +2593,15 @@ export default function App() {
       if (!series?.episodes?.[nextEp - 1]) return null;
       if (series.episodes[nextEp - 1].webAvailable === false) return null;
       const nextReel = makeSeriesReel(reel.sid, series, nextEp, reel);
-      setReels((prev) => {
-        if (prev.some((item) => item.key === nextKey)) return prev;
-        const at = prev.findIndex((item) => item.key === reel.key);
-        if (at < 0) return prev;
-        const copy = prev.slice();
-        copy.splice(at + 1, 0, nextReel);
-        return copy;
-      });
+      const list = reelsRef.current;
+      if (list[activeIndexRef.current]?.key !== reel.key) return null;
+      if (list.some((item) => item.key === nextKey)) return nextReel;
+      const at = list.findIndex((item) => item.key === reel.key);
+      if (at < 0) return null;
+      const nextList = list.slice();
+      nextList.splice(at + 1, 0, nextReel);
+      reelsRef.current = nextList;
+      setReels(nextList);
       nextReelKeyRef.current.set(reel.key, nextKey);
       return nextReel;
     })().catch(() => null).finally(() => {
